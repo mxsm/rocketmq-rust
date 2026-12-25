@@ -17,22 +17,23 @@
 use crate::{
     components::{
         figures::{self, fact},
+        form_dialog::{self, CommandForm, FormResult},
         states::{self, NoticeTone},
+        target_picker::{self, TargetOption},
     },
     features::consumers::render_consumer_outcome,
-    i18n::{Message, editable_dialog_title, tr, tr_format},
+    i18n::{Message, tr, tr_format},
     theme::ActivePalette as _,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Window, div,
 };
 use gpui_component::{
-    Disableable as _, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariant, ButtonVariants as _},
+    Disableable as _, Sizable as _,
+    button::Button,
     checkbox::Checkbox,
-    dialog::{Dialog, DialogButtonProps},
     input::{Input, InputState},
 };
 use rocketmq_dashboard_common::{
@@ -161,7 +162,11 @@ impl ConsumerDialogForm {
         let numbers = number_values(&entries)
             .into_iter()
             .map(|value| {
-                let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .validate(form_dialog::single_line)
+                        .default_value(value)
+                });
                 // The form shows the Broker value next to a changed number.
                 cx.observe(&input, |_, _, cx| cx.notify()).detach();
                 input
@@ -183,23 +188,6 @@ impl ConsumerDialogForm {
             status: None,
             outcome: None,
             conflicted: false,
-        }
-    }
-    pub fn title(&self) -> &'static str {
-        match self.kind {
-            ConsumerDialogKind::Create { .. } => "Create Consumer group",
-            ConsumerDialogKind::Edit(_) => "Edit Consumer configuration",
-            ConsumerDialogKind::Delete { .. } => "Delete Consumer group",
-        }
-    }
-    pub fn can_cancel(&self) -> bool {
-        !self.busy
-    }
-    fn confirm_label(&self) -> &'static str {
-        match self.kind {
-            ConsumerDialogKind::Create { .. } => "Create",
-            ConsumerDialogKind::Edit(_) => "Apply",
-            ConsumerDialogKind::Delete { .. } => "Delete",
         }
     }
     /// Whether the reviewed command was handed over. The same form never sends it again.
@@ -360,9 +348,6 @@ impl ConsumerDialogForm {
     }
 }
 
-/// A fixed width, because a scrolled form otherwise shrinks to its content.
-const FORM_WIDTH: gpui::Pixels = px(572.);
-
 const FLAGS: [&str; 4] = [
     "Consume enabled",
     "Consume from minimum",
@@ -380,100 +365,28 @@ impl ConsumerDialogForm {
     }
 
     fn render_targets(&self, targets: &[ConsumerTargetIdentity], cx: &mut Context<Self>) -> gpui::Div {
-        let locked = self.is_submitted();
-        let palette = cx.palette();
-        let mut clusters = targets.iter().map(|target| target.cluster_name()).collect::<Vec<_>>();
-        clusters.sort_unstable();
-        clusters.dedup();
-        let selected = self.selected_targets.iter().filter(|selected| **selected).count();
-        let mut list = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(figures::section(
-                tr("Brokers"),
-                Some(div().text_sm().text_color(palette.auxiliary_text).child(tr_format!(
-                    "%{selected} of %{total} selected",
-                    selected = selected,
-                    total = targets.len(),
-                ))),
-                cx,
-            ));
-        for (cluster_index, cluster) in clusters.into_iter().enumerate() {
-            let members = targets
-                .iter()
-                .enumerate()
-                .filter(|(_, target)| target.cluster_name() == cluster)
-                .map(|(index, _)| index)
-                .collect::<Vec<_>>();
-            let all_selected = members.iter().all(|index| self.selected_targets[*index]);
-            let rows = members
-                .iter()
-                .map(|&index| {
-                    let target = &targets[index];
-                    Checkbox::new(("consumer-target", index))
-                        .debug_selector(move || format!("consumer-target-{index}"))
-                        .label(format!("{} · {}", target.broker_name(), target.broker_address()))
-                        .checked(self.selected_targets[index])
-                        .disabled(locked)
-                        .on_click(cx.listener(move |form, checked, _, cx| {
-                            if !form.is_submitted() {
-                                form.selected_targets[index] = *checked;
-                                cx.notify();
-                            }
-                        }))
-                })
-                .collect::<Vec<_>>();
-            list = list.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .p_3()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(palette.rule)
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_sm()
-                                    .font_medium()
-                                    .text_color(palette.heading)
-                                    .child(cluster.to_owned()),
-                            )
-                            .child(
-                                Button::new(("consumer-select-cluster", cluster_index))
-                                    .debug_selector(move || format!("consumer-select-cluster-{cluster_index}"))
-                                    .label(if all_selected { tr("Clear") } else { tr("Select all") })
-                                    .xsmall()
-                                    .ghost()
-                                    .disabled(locked)
-                                    .on_click(cx.listener(move |form, _, _, cx| {
-                                        if !form.is_submitted() {
-                                            for index in &members {
-                                                form.selected_targets[*index] = !all_selected;
-                                            }
-                                            cx.notify();
-                                        }
-                                    })),
-                            ),
-                    )
-                    .children(rows),
-            );
-        }
-        list
+        let options = targets
+            .iter()
+            .zip(&self.selected_targets)
+            .map(|(target, selected)| TargetOption {
+                cluster: target.cluster_name().to_owned(),
+                label: format!("{} · {}", target.broker_name(), target.broker_address()),
+                selected: *selected,
+            })
+            .collect::<Vec<_>>();
+        target_picker::render(
+            "consumer",
+            &options,
+            self.is_submitted(),
+            |form: &mut Self, targets, selected, _| {
+                if !form.is_submitted() {
+                    for index in targets {
+                        form.selected_targets[*index] = selected;
+                    }
+                }
+            },
+            cx,
+        )
     }
 
     fn render_entries(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -571,6 +484,40 @@ impl ConsumerDialogForm {
     }
 }
 
+impl CommandForm for ConsumerDialogForm {
+    fn title(&self) -> &'static str {
+        match self.kind {
+            ConsumerDialogKind::Create { .. } => "Create Consumer group",
+            ConsumerDialogKind::Edit(_) => "Edit Consumer configuration",
+            ConsumerDialogKind::Delete { .. } => "Delete Consumer group",
+        }
+    }
+
+    fn confirm_label(&self) -> &'static str {
+        match self.kind {
+            ConsumerDialogKind::Create { .. } => "Create",
+            ConsumerDialogKind::Edit(_) => "Apply",
+            ConsumerDialogKind::Delete { .. } => "Delete",
+        }
+    }
+
+    fn is_destructive(&self) -> bool {
+        matches!(self.kind, ConsumerDialogKind::Delete { .. })
+    }
+
+    fn is_submitted(&self) -> bool {
+        self.is_submitted()
+    }
+
+    fn can_close(&self) -> bool {
+        !self.busy
+    }
+
+    fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+}
+
 impl Render for ConsumerDialogForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette();
@@ -582,7 +529,7 @@ impl Render for ConsumerDialogForm {
                 .text_color(palette.auxiliary_text)
                 .child(tr(text))
         };
-        let body = div().w(FORM_WIDTH).max_w_full().min_w_0().flex().flex_col().gap_4();
+        let body = div();
         let body = match &self.kind {
             ConsumerDialogKind::Create { targets } => {
                 let targets = targets.clone();
@@ -643,25 +590,8 @@ impl Render for ConsumerDialogForm {
                     ))
             }
         };
-        // Reserve the dialog title, footer, padding and window margins outside the form. The result
-        // stays visible below the fields, wherever they are scrolled to.
-        let room = (window.viewport_size().height - px(200.)).max(px(120.));
-        let form_room = if self.status.is_some() {
-            room * 0.5 - px(12.)
-        } else {
-            room
-        };
         let result = self.status.as_ref().map(|(tone, status)| {
             div()
-                .id("consumer-dialog-result")
-                .debug_selector(|| "consumer-dialog-result".to_owned())
-                .flex_none()
-                .w_full()
-                .max_h(room * 0.5)
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap_2()
                 .child(
                     states::notice(*tone, status.to_string(), cx).when(self.conflicted, |notice| {
                         notice.child(
@@ -686,86 +616,11 @@ impl Render for ConsumerDialogForm {
                     )
                 }))
         });
-        div()
-            .track_focus(&self.focus)
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .id("consumer-mutation-form")
-                    .debug_selector(|| "consumer-mutation-form".to_owned())
-                    .flex_none()
-                    .w(FORM_WIDTH)
-                    .max_w_full()
-                    .max_h(form_room)
-                    .overflow_y_scroll()
-                    .child(body),
-            )
-            .children(result)
+        let result = match result {
+            None => FormResult::None,
+            Some(result) if self.conflicted || self.outcome.is_some() => FormResult::Report(result),
+            Some(result) => FormResult::Notice(result),
+        };
+        form_dialog::body("consumer-dialog", &self.focus, Some(body), result, window)
     }
-}
-
-/// Builds the dialog around a form. `submit` never closes it, because the form shows the result.
-pub(super) fn consumer_dialog(
-    dialog: Dialog,
-    form: &Entity<ConsumerDialogForm>,
-    submit: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    window: &Window,
-    cx: &App,
-) -> Dialog {
-    let (title, confirm, destructive) = {
-        let form = form.read(cx);
-        let destructive = matches!(form.kind, ConsumerDialogKind::Delete { .. });
-        (form.title(), form.confirm_label(), destructive)
-    };
-    let footer_form = form.clone();
-    let cancel_form = form.clone();
-    let submitted_form = form.clone();
-    dialog
-        .title(editable_dialog_title(title))
-        .w(FORM_WIDTH + px(48.))
-        .margin_top(px(16.))
-        .max_h(window.viewport_size().height - px(32.))
-        .confirm()
-        .child(form.clone())
-        .button_props(
-            DialogButtonProps::default()
-                .ok_text(tr(confirm))
-                .ok_variant(if destructive {
-                    ButtonVariant::Danger
-                } else {
-                    ButtonVariant::Primary
-                })
-                .cancel_text(tr("Close")),
-        )
-        .footer(move |ok, cancel, window, cx| {
-            // The disabled button keeps its place. A second click must not reach the Close button.
-            let ok = if footer_form.read(cx).is_submitted() {
-                Button::new("consumer-dialog-submitted")
-                    .label(tr(confirm))
-                    .disabled(true)
-                    .into_any_element()
-            } else {
-                ok(window, cx)
-            };
-            vec![
-                div()
-                    .debug_selector(|| "consumer-dialog-close".to_owned())
-                    .child(cancel(window, cx)),
-                div().debug_selector(|| "consumer-dialog-confirm".to_owned()).child(ok),
-            ]
-        })
-        .on_ok(move |event, window, cx| {
-            submit(event, window, cx);
-            let form = submitted_form.read(cx);
-            if form.is_submitted() {
-                window.focus(&form.focus);
-            }
-            false
-        })
-        .on_cancel(move |_, _, cx| cancel_form.read(cx).can_cancel())
-        .on_close(close)
 }

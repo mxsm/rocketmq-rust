@@ -263,10 +263,14 @@ impl ConsumersView {
 
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
         let keyword = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(crate::i18n::placeholder("Search Consumer group", window, cx))
+            InputState::new(window, cx)
+                .validate(crate::components::form_dialog::single_line)
+                .placeholder(crate::i18n::placeholder("Search Consumer group", window, cx))
         });
         let create_group = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(crate::i18n::placeholder("New Consumer group", window, cx))
+            InputState::new(window, cx)
+                .validate(crate::components::form_dialog::single_line)
+                .placeholder(crate::i18n::placeholder("New Consumer group", window, cx))
         });
         let connection = picker(
             vec![

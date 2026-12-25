@@ -14,23 +14,18 @@
 
 //! Exact-target Consumer mutation and D4 offset-action coordination.
 
-use crate::i18n::{Message, editable_dialog_title, tr};
+use crate::i18n::Message;
 
-use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _, Window, px,
-};
-use gpui_component::{
-    Disableable as _, WindowExt as _,
-    button::{Button, ButtonVariant},
-    dialog::{Dialog, DialogButtonProps},
-};
+use gpui::{AppContext as _, Context, Entity, Window};
+use gpui_component::{WindowExt as _, dialog::Dialog};
 use rocketmq_dashboard_common::{ConsumerConfigPersistence, ConsumerDeleteCommand, ConsumerObservation, TopicIdentity};
 
 use super::{ConsumerDetail, ConsumerDetailIntent};
 use crate::{
+    components::form_dialog::form_dialog,
     components::states::NoticeTone,
     features::consumer_dialogs::{
-        ConsumerDialogForm, ConsumerDialogKind, PreparedConsumerCommand, ReloadConflictedDraft, consumer_dialog,
+        ConsumerDialogForm, ConsumerDialogKind, PreparedConsumerCommand, ReloadConflictedDraft,
     },
     features::topic_dialogs::{
         PreparedTopicCommand, TopicDialogForm, TopicDialogKind, TopicSubmissionState, current_epoch_millis,
@@ -101,7 +96,8 @@ impl ConsumerDetail {
         window.open_dialog(cx, move |dialog: Dialog, window, cx| {
             let submit = owner.clone();
             let close = owner.clone();
-            consumer_dialog(
+            form_dialog(
+                "consumer-dialog",
                 dialog,
                 &form,
                 move |_, _, cx| {
@@ -454,67 +450,28 @@ impl ConsumerDetail {
             }
         };
         let form = cx.new(|cx| TopicDialogForm::new(kind, window, cx));
-        let title = form.read(cx).title();
-        let confirm_label = form.read(cx).confirm_label();
         self.offset_dialog = Some(form.clone());
         let owner = cx.entity().downgrade();
-        let on_ok = owner.clone();
-        let on_close = owner;
-        window.open_dialog(cx, move |dialog: Dialog, _, _| {
-            let on_ok = on_ok.clone();
-            let on_close = on_close.clone();
-            let cancel_form = form.clone();
-            let close_form = form.clone();
-            let footer_form = form.clone();
-            let focus_form = form.clone();
-            dialog
-                .title(editable_dialog_title(title))
-                .w(px(520.))
-                .confirm()
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text(tr(confirm_label))
-                        .ok_variant(if skip {
-                            ButtonVariant::Danger
-                        } else {
-                            ButtonVariant::Primary
-                        })
-                        .cancel_text(tr("Close")),
-                )
-                .child(form.clone())
-                .footer(move |ok, cancel, window, cx| {
-                    // The disabled button keeps its place. A second click must not reach the Close button.
-                    let ok = if matches!(footer_form.read(cx).state.submission, TopicSubmissionState::Idle) {
-                        ok(window, cx)
-                    } else {
-                        Button::new("consumer-offset-dialog-submitted")
-                            .label(tr(confirm_label))
-                            .disabled(true)
-                            .into_any_element()
-                    };
-                    vec![
-                        gpui::div()
-                            .debug_selector(|| "consumer-offset-dialog-close".to_owned())
-                            .child(cancel(window, cx)),
-                        gpui::div()
-                            .debug_selector(|| "consumer-offset-dialog-confirm".to_owned())
-                            .child(ok),
-                    ]
-                })
-                .on_ok(move |_, window, cx| {
-                    let _ = on_ok.update(cx, |detail, cx| detail.submit_offset_dialog(window, cx));
-                    focus_form.read(cx).keep_focus(window);
-                    false
-                })
-                .on_cancel(move |_, _, cx| cancel_form.read(cx).can_cancel())
-                .on_close(move |_, window, cx| {
-                    close_form.update(cx, |form, cx| form.clear_sensitive(window, cx));
-                    let _ = on_close.update(cx, |detail, cx| {
+        window.open_dialog(cx, move |dialog: Dialog, window, cx| {
+            let submit = owner.clone();
+            let close = owner.clone();
+            form_dialog(
+                "consumer-offset-dialog",
+                dialog,
+                &form,
+                move |_, window, cx| {
+                    let _ = submit.update(cx, |detail, cx| detail.submit_offset_dialog(window, cx));
+                },
+                move |_, _, cx| {
+                    let _ = close.update(cx, |detail, cx| {
                         detail.offset_dialog = None;
                         detail.mutation_replay_blocked = false;
                         cx.notify();
                     });
-                })
+                },
+                window,
+                cx,
+            )
         });
         cx.notify();
     }
@@ -530,11 +487,13 @@ impl ConsumerDetail {
             Ok(PreparedTopicCommand::Reset(command)) => (command, false),
             Ok(PreparedTopicCommand::Skip(command)) => (command, true),
             Ok(_) => {
-                form.update(cx, |form, cx| form.set_status("Unexpected offset command type.", cx));
+                form.update(cx, |form, cx| {
+                    form.set_invalid("The requested Topic operation is invalid.", cx)
+                });
                 return;
             }
             Err(error) => {
-                form.update(cx, |form, cx| form.set_status(error.summary(), cx));
+                form.update(cx, |form, cx| form.set_invalid(error.summary(), cx));
                 return;
             }
         };

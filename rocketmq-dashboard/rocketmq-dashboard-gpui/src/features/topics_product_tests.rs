@@ -466,6 +466,11 @@ fn visible_detail_buttons_open_and_submit_the_six_exact_mutation_intents(cx: &mu
     fake.queue_inventory(Ok(inventory(10, 11)));
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
+    draw(&root, cx);
+    cx.read(|app| assert!(topics.read(app).detail.is_none()));
+    // The closed detail does not take the focus out of the dialog.
+    close_dialog(cx);
+    cx.update(|window, app| assert!(!window.has_active_dialog(app)));
 
     let calls = fake.calls();
     assert_eq!(calls.send.len(), 1);

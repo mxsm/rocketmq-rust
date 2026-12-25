@@ -595,7 +595,7 @@ fn partial_offset_reload_keeps_previous_authoritative_progress_and_blocks_replay
             .is_some_and(|status| status.contains("previous progress remains visible"))
     }));
     draw(&root, cx, 1440., 960.);
-    assert!(cx.debug_bounds("topic-offset-outcome").is_some());
+    assert!(cx.debug_bounds("topic-dialog-outcome").is_some());
     click_debug(cx, "consumer-offset-dialog-confirm");
     assert_eq!(topic.calls().reset.len(), 1);
     assert_eq!(

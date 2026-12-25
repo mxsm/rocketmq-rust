@@ -964,6 +964,6 @@ pub(super) fn topic_failure_code_label(code: TopicFailureCode) -> &'static str {
         TopicFailureCode::InvalidData => tr("Invalid data"),
         TopicFailureCode::Unavailable => tr("Unavailable"),
         TopicFailureCode::Conflict => tr("Version conflict"),
-        TopicFailureCode::Unconfirmed => tr("outcome unknown; refresh before retrying"),
+        TopicFailureCode::Unconfirmed => tr("Unconfirmed; refresh before another attempt"),
     }
 }

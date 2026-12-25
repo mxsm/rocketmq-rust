@@ -128,7 +128,7 @@ fn set_number(
 fn reach_compact_consumer_flags(root: &Entity<Root>, cx: &mut gpui::VisualTestContext, width: f32, height: f32) {
     cx.simulate_resize(size(px(width), px(height)));
     draw(root, cx, width, height);
-    let body = cx.debug_bounds("consumer-mutation-form").unwrap();
+    let body = cx.debug_bounds("consumer-dialog-form").unwrap();
     let confirm = cx.debug_bounds("consumer-dialog-confirm").unwrap();
     let close = cx.debug_bounds("consumer-dialog-close").unwrap();
     assert!(body.bottom() <= confirm.top() && body.bottom() <= close.top());
@@ -139,7 +139,7 @@ fn reach_compact_consumer_flags(root: &Entity<Root>, cx: &mut gpui::VisualTestCo
         ..Default::default()
     });
     draw(root, cx, width, height);
-    let body = cx.debug_bounds("consumer-mutation-form").unwrap();
+    let body = cx.debug_bounds("consumer-dialog-form").unwrap();
     for selector in [
         "consumer-flag-0",
         "consumer-flag-1",
@@ -179,7 +179,7 @@ fn compact_consumer_dialogs_scroll_to_flags_and_retained_results_leave_the_list_
     cx.update(|window, app| group_input.update(app, |input, cx| input.set_value("compact-consumer", window, cx)));
     click_debug(cx, "consumer-create");
     draw(&root, cx, 1440., 900.);
-    click_debug(cx, "consumer-select-cluster-0");
+    click_debug(cx, "consumer-cluster-0");
     reach_compact_consumer_flags(&root, cx, 986., 610.);
     click_debug(cx, "consumer-flag-3");
     reach_compact_consumer_flags(&root, cx, 1440., 900.);
@@ -290,11 +290,11 @@ fn consumer_create_form_submits_real_nondefault_fields_and_only_the_selected_clu
     set_number(&form, ConsumerNumberField::Timeout, "7", cx);
     set_number(&form, ConsumerNumberField::BrokerId, "2", cx);
     set_number(&form, ConsumerNumberField::SlowBrokerId, "4", cx);
-    click_debug(cx, "consumer-select-cluster-0");
+    click_debug(cx, "consumer-cluster-0");
     draw(&root, cx, 1440., 1100.);
     click_debug(cx, "consumer-target-0");
     draw(&root, cx, 1440., 1100.);
-    let bounds = cx.debug_bounds("consumer-mutation-form").unwrap();
+    let bounds = cx.debug_bounds("consumer-dialog-form").unwrap();
     cx.simulate_event(gpui::ScrollWheelEvent {
         position: bounds.center(),
         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-300.))),

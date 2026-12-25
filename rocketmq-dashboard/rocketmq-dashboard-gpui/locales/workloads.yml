@@ -1,40 +1,29 @@
 _version: 2
-" · version %{version}": {zh-CN: " · 版本 %{version}"}
 "%{address} · version %{version}": {zh-CN: "%{address} · 版本 %{version}"}
-"%{applied} Broker/stage(s) applied, %{failed} failed. Conflicts preserve all changed draft fields. Applied or unknown targets cannot be automatically retried.": {zh-CN: "已应用 %{applied} 个 Broker 或阶段，失败 %{failed} 个。发生冲突时会保留草稿中修改的所有字段，已应用或结果未知的目标不能自动重试。"}
-"%{cluster} / %{broker} version %{version}: authoritative → kept draft: read %{read} → %{edited_read}, write %{write} → %{edited_write}, permission %{permission} → %{edited_permission}, ordered %{ordered} → %{edited_ordered}, message type %{message_type} → %{edited_type}. Unchanged fields retain each Broker's current values.": {zh-CN: "%{cluster} / %{broker} 版本 %{version}，权威值 → 保留的草稿：读队列 %{read} → %{edited_read}，写队列 %{write} → %{edited_write}，权限 %{permission} → %{edited_permission}，顺序性 %{ordered} → %{edited_ordered}，消息类型 %{message_type} → %{edited_type}。未修改的字段保留各 Broker 的当前值。"}
+"%{applied} of %{total} targets confirmed the change. This form does not send it to them again.": {zh-CN: "共 %{total} 个目标，其中 %{applied} 个已确认变更。此表单不会向它们重复提交。"}
+"%{broker} · %{address} · version %{version}": {zh-CN: "%{broker} · %{address} · 版本 %{version}"}
+"%{cluster} / %{broker} · version %{version}": {zh-CN: "%{cluster} / %{broker} · 版本 %{version}"}
 "%{cluster} · queues: %{queues} · lag: %{lag}": {zh-CN: "%{cluster} · 队列：%{queues} · 积压：%{lag}"}
-"%{count} exact Broker target(s) available from catalog generation %{generation}. This is preflight + best effort; the protocol has no create-if-absent CAS.": {zh-CN: "清单版本 %{generation} 中有 %{count} 个可用的目标 Broker。协议不支持仅在目标不存在时创建的 CAS，此操作先做前置检查，再尽力执行。"}
 "%{count} queues": {zh-CN: "%{count} 个队列"}
 "%{error} Command state is unknown; change the draft before a new command.": {zh-CN: "%{error} 命令状态未知，请修改草稿后再执行新命令。"}
 "%{error} Command state is unknown; close this Sheet before a new command.": {zh-CN: "%{error} 命令状态未知，请关闭此面板后再执行新命令。"}
 "%{error} Draft retained; this command cannot be resubmitted until a new draft is created.": {zh-CN: "%{error} 已保留草稿。请创建新草稿后再提交命令。"}
-"%{prefix}: %{applied} applied, %{failed} failed. %{targets}": {zh-CN: "%{prefix}：已应用 %{applied} 个，失败 %{failed} 个。%{targets}"}
-"%{previous_outcome}. %{choice}. Only conflicted Brokers remain selected; review every field and confirm again.": {zh-CN: "%{previous_outcome}。%{choice}。当前只选中了有冲突的 Broker，请逐项核对后再次确认。"}
 "%{reason} (%{applied}/%{total} Broker targets applied). Close this Sheet before a new command.": {zh-CN: "%{reason}（已应用到 %{applied}/%{total} 个目标 Broker）。请关闭此面板后再执行新命令。"}
 "%{reason} (%{applied}/%{total} Broker targets applied). Close this form before a new command.": {zh-CN: "%{reason}（已应用到 %{applied}/%{total} 个目标 Broker）。请关闭此表单后再执行新命令。"}
-"%{result}; reload failed: %{error}": {zh-CN: "%{result}；重新加载失败：%{error}"}
 "%{selected} of %{total} selected": {zh-CN: "已选 %{selected} / %{total}"}
 "%{status}: %{applied}/%{total} Broker targets applied": {zh-CN: "%{status}：已应用到 %{applied}/%{total} 个目标 Broker"}
-"%{target}: stage=%{stage}, code=%{code}, retryable=%{retryable}": {zh-CN: "%{target}：阶段=%{stage}，代码=%{code}，可重试=%{retryable}"}
 "%{topic} / %{broker} / q%{queue} · cached=%{cached} (%{size} MiB) · commit=%{commit} · dropped=%{dropped} · last consume=%{last} ms": {zh-CN: "%{topic} / %{broker} / 队列 %{queue} · 缓存=%{cached}（%{size} MiB）· 提交偏移量=%{commit} · 已丢弃=%{dropped} · 最后消费时间=%{last} ms"}
 "1 queue": {zh-CN: "1 个队列"}
-"; reload failed: %{error}": {zh-CN: "；重新加载失败：%{error}"}
 "A Consumer group can be created only with a direct connection and after every Broker was found.": {zh-CN: "只有使用直连并发现所有 Broker 后，才能创建消费者组。"}
 "A system Topic cannot be changed here.": {zh-CN: "此处不能修改系统主题。"}
 "Address: %{address}": {zh-CN: "地址：%{address}"}
 "Addresses": {zh-CN: "地址数"}
-"Adopt authoritative": {zh-CN: "采用权威值"}
-"Adopted authoritative values": {zh-CN: "已采用权威值"}
 "All categories": {zh-CN: "所有类别"}
 "All connections": {zh-CN: "所有连接状态"}
 "All message types": {zh-CN: "所有消息类型"}
 "An action changes the offsets of one Topic in one cluster. The result is shown for each queue, and a partial result is never repeated automatically.": {zh-CN: "每次操作只更改一个主题在一个集群中的偏移量。结果按队列显示，部分成功的操作不会自动重试。"}
 "Application": {zh-CN: "应用"}
-"Applied %{applied}, failed %{failed}, but authoritative reload failed: %{summary}. This command cannot be resubmitted.": {zh-CN: "已应用 %{applied} 个，失败 %{failed} 个，但重新加载权威数据失败：%{summary} 不能再次提交此命令。"}
-"Applied outcome": {zh-CN: "已应用的结果"}
 "Applied query: Topic=%{topic} · Group=%{group}": {zh-CN: "当前查询：主题=%{topic} · 组=%{group}"}
-"Applied to %{applied} target(s); authoritative affected resource loaded.": {zh-CN: "已应用到 %{applied} 个目标，已加载受影响资源的权威数据。"}
 "Apply a Topic + Group query to load Producer clients.": {zh-CN: "请先按主题和组查询，以加载生产者客户端。"}
 "Apply a different Topic + Group identity": {zh-CN: "应用其他主题和组"}
 "Apply and close client": {zh-CN: "应用并关闭客户端详情"}
@@ -51,7 +40,9 @@ _version: 2
 "Category": {zh-CN: "类别"}
 "Change": {zh-CN: "变更"}
 "Change at least one editable field before Apply.": {zh-CN: "请至少修改一个可编辑字段，再点击“应用”。"}
-"Change queue counts, permissions, ordering, and message type on selected exact Brokers. Only changed fields are written, with each Broker's reviewed version. Requires the supervised state protocol; older Brokers reject the request. NameServer ordering uses a preflight comparison and can fail separately.": {zh-CN: "修改所选 Broker 上的队列数、权限、顺序和消息类型。仅写入已修改的字段，并核对每个 Broker 的版本。此操作需要受监督的状态协议，旧版 Broker 会拒绝请求。NameServer 的顺序配置会单独执行前置检查，也可能单独失败。"}
+"Change at least one field.": {zh-CN: "请至少修改一个字段。"}
+"Changed since the review": {zh-CN: "核对后已变化"}
+"Changes": {zh-CN: "变更内容"}
 "Checking exact targets and live connections…": {zh-CN: "正在核实目标和实时连接…"}
 "Choose a discovered Topic or enter a Topic manually, then Apply the Topic + Group together.": {zh-CN: "从已发现的主题中选择或手动输入主题，再同时应用主题和组。"}
 "Cleanup": {zh-CN: "清理"}
@@ -63,7 +54,6 @@ _version: 2
 "Clients get these Brokers and queues from the NameServer.": {zh-CN: "客户端从 NameServer 获取这些 Broker 和队列。"}
 "Clients of this group are online. The deletion is refused until every client is offline.": {zh-CN: "此消费者组有客户端在线。所有客户端离线之前，删除会被拒绝。"}
 "Clients: %{count}": {zh-CN: "客户端：%{count}"}
-"Cluster quick selection": {zh-CN: "快速选择集群"}
 "Clusters": {zh-CN: "集群"}
 "Complete observation": {zh-CN: "观测完整"}
 "Configuration and diagnostics use verified Broker Direct targets. Mutation capability follows the configured connection.": {zh-CN: "配置和诊断使用已核实的直连 Broker。能否进行变更取决于当前连接配置。"}
@@ -100,8 +90,6 @@ _version: 2
 "DLQ": {zh-CN: "死信队列"}
 "Default customized retry policy": {zh-CN: "默认自定义重试策略"}
 "Delay": {zh-CN: "延迟"}
-"Delete %{topic} from exact Broker %{cluster} / %{broker}. This is preflight + best effort, not CAS.": {zh-CN: "从指定 Broker %{cluster} / %{broker} 删除 %{topic}。此操作先做前置检查，再尽力执行，不提供 CAS 保证。"}
-"Delete %{topic} from exact cluster set: %{clusters}. This is preflight + best effort, not CAS.": {zh-CN: "在指定集群中删除 %{topic}：%{clusters}。此操作先做前置检查，再尽力执行，不提供 CAS 保证。"}
 "Delete Consumer group": {zh-CN: "删除消费者组"}
 "Delete Topic": {zh-CN: "删除主题"}
 "Delete Topic from Broker": {zh-CN: "从 Broker 删除主题"}
@@ -114,29 +102,24 @@ _version: 2
 "Diagnostic output": {zh-CN: "诊断输出"}
 "Diagnostic output (truncated)": {zh-CN: "诊断输出（已截断）"}
 "Disconnected": {zh-CN: "已断开"}
-"Dlq": {zh-CN: "死信队列"}
 "Edit Consumer configuration": {zh-CN: "编辑消费者配置"}
 "Edit Topic": {zh-CN: "编辑主题"}
-"Edit outcome": {zh-CN: "编辑结果"}
 "Edit this Broker": {zh-CN: "编辑此 Broker"}
 "Editing is not available: the permission or message type of this Topic is not supported here.": {zh-CN: "无法编辑：此处不支持该主题的权限或消息类型。"}
 "Enable producer Trace": {zh-CN: "启用生产者消息轨迹"}
+"Enter a Topic name.": {zh-CN: "请输入主题名称。"}
+"Enter a number of queues from 1 to 128.": {zh-CN: "请输入 1 到 128 之间的队列数。"}
 "Enter a time between the years 2000 and 2100.": {zh-CN: "请输入 2000 年至 2100 年之间的时间。"}
 "Enter a valid Consumer group.": {zh-CN: "请输入有效的消费者组。"}
-"Exact Broker targets": {zh-CN: "目标 Broker"}
-"Exact Broker targets (%{count} selected)": {zh-CN: "目标 Broker（已选择 %{count} 个）"}
-"Exact cluster": {zh-CN: "指定集群"}
 "Exponential retry: initial=%{initial_ms} ms, maximum=%{maximum_ms} ms, multiplier=%{multiplier}": {zh-CN: "指数重试：初始间隔=%{initial_ms} 毫秒，最大间隔=%{maximum_ms} 毫秒，倍数=%{multiplier}"}
 "Exponential selected without settings; Broker default fallback": {zh-CN: "已选择指数重试，但未指定参数，将采用 Broker 默认策略"}
 "FIFO": {zh-CN: "FIFO"}
-"Fifo": {zh-CN: "FIFO"}
 "Group": {zh-CN: "组"}
 "Group list": {zh-CN: "消费者组清单"}
 "Invalid data": {zh-CN: "数据无效"}
 "It is not known whether clients of this group are online. The deletion is refused unless a new check proves that all of them are offline.": {zh-CN: "无法确定此消费者组是否有客户端在线。只有重新检查确认全部离线后才会删除，否则会被拒绝。"}
 "JStack · Direct": {zh-CN: "JStack · 直连"}
-"Keep submitted values": {zh-CN: "保留提交值"}
-"Kept changed draft fields on the authoritative versions": {zh-CN: "已在权威版本上保留草稿中改动的字段"}
+"Keep my changes": {zh-CN: "保留我的改动"}
 "Lag": {zh-CN: "积压量"}
 "Lag %{lag} · In flight %{inflight} · %{rate} TPS": {zh-CN: "堆积 %{lag} · 处理中 %{inflight} · %{rate} TPS"}
 "Lag: %{lag}": {zh-CN: "积压量：%{lag}"}
@@ -155,7 +138,6 @@ _version: 2
 "Maximum retries": {zh-CN: "最大重试次数"}
 "Maximum retries (-1 or greater)": {zh-CN: "最大重试次数（至少为 -1）"}
 "Maximum retries must be an integer (-1 or greater).": {zh-CN: "最大重试次数必须是不小于 -1 的整数。"}
-"Message acknowledged. The body was cleared; close this dialog.": {zh-CN: "消息已确认。正文已清空，请关闭此对话框。"}
 "Message body": {zh-CN: "消息正文"}
 "Message model": {zh-CN: "消息模式"}
 "Message model: %{model}": {zh-CN: "消息模式：%{model}"}
@@ -175,12 +157,13 @@ _version: 2
 "No queue of this Topic is behind.": {zh-CN: "此主题没有积压的队列。"}
 "No queue offsets were returned.": {zh-CN: "未返回队列偏移量。"}
 "No route targets were returned.": {zh-CN: "未返回路由目标。"}
-"No target applied (applied %{applied}, failed %{failed}). Review outcomes; this command cannot be blindly retried.": {zh-CN: "所有目标均未应用（已应用 %{applied} 个，失败 %{failed} 个）。请检查结果，不能直接重复执行该命令。"}
+"No target confirmed the change, but it may have run. Refresh the page before another attempt.": {zh-CN: "没有目标确认变更，但变更可能已执行。再次尝试前请刷新页面。"}
 "None reported": {zh-CN: "未上报"}
 "Normal": {zh-CN: "普通"}
 "Not applied": {zh-CN: "未应用"}
 "Not found": {zh-CN: "未找到"}
 "Not started, because a check failed": {zh-CN: "未开始，检查未通过"}
+"Nothing was changed.": {zh-CN: "未做任何变更。"}
 "Nothing was changed. The Broker is at version %{actual_generation}, and this edit started from version %{expected_generation}. Draft retained.": {zh-CN: "没有任何更改。Broker 当前为版本 %{actual_generation}，而本次编辑基于版本 %{expected_generation}。草稿已保留。"}
 "Notifications, system flag, retry policy, subscriptions and attributes retain the Broker's existing values during edits.": {zh-CN: "编辑时保留 Broker 现有的通知设置、系统标志、重试策略、订阅和属性。"}
 "Notify about changed client IDs": {zh-CN: "客户端 ID 变更通知"}
@@ -193,12 +176,13 @@ _version: 2
 "Offsets changed on %{applied} of %{total} queues. This form does not send the action again.": {zh-CN: "已更改 %{applied} / %{total} 个队列的偏移量。此表单不会再次提交该操作。"}
 "Offsets changed on all %{total} queues.": {zh-CN: "已更改全部 %{total} 个队列的偏移量。"}
 "Online clients": {zh-CN: "在线客户端"}
+"Only changed fields are written, and only while a Broker still has the version shown here. A Broker that cannot check the version refuses the change.": {zh-CN: "只写入改动的字段，且仅当 Broker 仍为所示版本时写入。不支持版本校验的 Broker 会拒绝变更。"}
 "Open Consumer": {zh-CN: "打开消费者"}
 "Open Topic": {zh-CN: "打开主题"}
 "Open client": {zh-CN: "打开客户端"}
-"Operation completed.": {zh-CN: "操作已完成。"}
 "Optional key": {zh-CN: "可选消息键"}
 "Optional tag": {zh-CN: "可选标签"}
+"Order setting on the NameServers": {zh-CN: "NameServer 上的顺序设置"}
 "Ordering": {zh-CN: "顺序性"}
 "Partial (%{value})": {zh-CN: "部分（%{value}）"}
 "Partial Consumer inventory — failed targets are not inferred as zero or offline.": {zh-CN: "消费者清单不完整，不能将失败目标视为离线或将其计数视为零。"}
@@ -206,10 +190,7 @@ _version: 2
 "Partial Topic discovery. Only returned candidates are shown; manual entry remains available.": {zh-CN: "仅发现部分主题。当前显示已返回的候选主题，也可以手动输入。"}
 "Partial inventory — counts are lower bounds and missing targets are not assumed empty.": {zh-CN: "清单不完整，计数为下限，不能将缺失目标视为空。"}
 "Partial observation — missing targets are not assumed empty.": {zh-CN: "观测不完整，不能将缺失目标视为空。"}
-"Partial outcome": {zh-CN: "部分结果"}
-"Partial result: applied %{applied}, failed %{failed}; authoritative affected resource loaded. No automatic retry.": {zh-CN: "部分成功：已应用 %{applied} 个，失败 %{failed} 个。已加载受影响资源的权威数据，不会自动重试。"}
 "Press Search to apply the filters.": {zh-CN: "点击“搜索”以应用筛选条件。"}
-"Previous attempt": {zh-CN: "上一次尝试"}
 "Process queues (bounded)": {zh-CN: "处理队列（限制显示数量）"}
 "Producer discovery and client inspection require NameServer Direct scope in connection settings.": {zh-CN: "查看生产者及其客户端需要在连接设置中选择 NameServer 直连。"}
 "Producer discovery failed: %{error} Enter and validate a Topic + Group below.": {zh-CN: "生产者发现失败：%{error} 请在下方输入并验证主题和组。"}
@@ -223,13 +204,6 @@ _version: 2
 "Queue statistics": {zh-CN: "队列统计"}
 "Queues": {zh-CN: "队列数"}
 "Queues with lag": {zh-CN: "有积压的队列"}
-"Read ": {zh-CN: "读取"}
-"Read + Inherit": {zh-CN: "读取并继承"}
-"Read + inherit": {zh-CN: "读取并继承"}
-"Read + write": {zh-CN: "读写"}
-"Read + write + inherit": {zh-CN: "读写并继承"}
-"Read Write ": {zh-CN: "读写"}
-"Read Write + Inherit": {zh-CN: "读写并继承"}
 "Read only": {zh-CN: "只读"}
 "Read only in the configured connection scope. Choose NameServer Direct in connection settings to mutate.": {zh-CN: "当前连接范围仅供读取。如需执行变更，请在连接设置中选择 NameServer 直连。"}
 "Read": {zh-CN: "读队列"}
@@ -238,6 +212,7 @@ _version: 2
 "Read, write": {zh-CN: "可读写"}
 "Read-only details truncated to the display budget.": {zh-CN: "只读详情超出显示上限，已截断。"}
 "Read-only observation. No status, TPS, latency, or last-updated value is inferred.": {zh-CN: "此处仅显示观测结果，不推断状态、TPS、延迟或最后更新时间。"}
+"Records this message in the trace Topic of the cluster.": {zh-CN: "将这条消息记录到集群的轨迹主题。"}
 "Reset consumer offset": {zh-CN: "重置消费偏移量"}
 "Reset offset": {zh-CN: "重置偏移量"}
 "Reset to (UTC, YYYY-MM-DD HH:MM:SS or milliseconds)": {zh-CN: "重置到（UTC，YYYY-MM-DD HH:MM:SS 或毫秒时间戳）"}
@@ -253,13 +228,16 @@ _version: 2
 "Search Consumer group": {zh-CN: "搜索消费者组"}
 "Search Producer group": {zh-CN: "搜索生产者组"}
 "Search Topic name": {zh-CN: "搜索主题名称"}
+"Select a cluster.": {zh-CN: "请选择集群。"}
+"Select a message type.": {zh-CN: "请选择消息类型。"}
+"Select a permission.": {zh-CN: "请选择权限。"}
 "Select all": {zh-CN: "全选"}
 "Select at least one Broker target.": {zh-CN: "请至少选择一个目标 Broker。"}
 "Select at least one Broker.": {zh-CN: "请至少选择一个 Broker。"}
 "Select group": {zh-CN: "选择组"}
+"Select whether the Topic is ordered.": {zh-CN: "请选择主题是否有序。"}
 "Send": {zh-CN: "发送"}
 "Send message": {zh-CN: "发送消息"}
-"Send one ephemeral message to %{topic}. The body is cleared when this dialog closes.": {zh-CN: "向 %{topic} 发送一条临时消息。关闭此对话框时会清空正文。"}
 "Show all %{count} queues": {zh-CN: "显示全部 %{count} 个队列"}
 "Show queues with lag only": {zh-CN: "只显示有积压的队列"}
 "Skip": {zh-CN: "跳过"}
@@ -280,21 +258,38 @@ _version: 2
 "Subscriptions": {zh-CN: "订阅"}
 "Switch query scope": {zh-CN: "切换查询范围"}
 "System flag": {zh-CN: "系统标志"}
+"Tag": {zh-CN: "标签"}
+"The Broker already has these values.": {zh-CN: "该 Broker 已是这些值。"}
+"The Brokers are checked right before the Topic is created. Another client can still create the same Topic at that moment.": {zh-CN: "创建前会检查各 Broker。其他客户端仍可能恰好同时创建同名主题。"}
 "The Brokers have different values for: %{fields}": {zh-CN: "各 Broker 的以下配置不一致：%{fields}"}
 "The Topic identity cannot be represented as a route.": {zh-CN: "无法将此主题标识转换为路由。"}
 "The Topic is absent from the authoritative inventory.": {zh-CN: "权威清单中没有此主题。"}
+"The Topic is deleted from every Broker of these clusters. Its messages can no longer be read.": {zh-CN: "将从这些集群的所有 Broker 删除该主题，其中的消息将无法再读取。"}
+"The Topic is deleted from this Broker only. Its messages there can no longer be read. Other Brokers keep the Topic.": {zh-CN: "仅从此 Broker 删除该主题，其上的消息将无法再读取，其他 Broker 不受影响。"}
 "The Topic list is incomplete. Changes stay disabled until every Broker answers.": {zh-CN: "主题清单不完整。在所有 Broker 都响应之前，不能进行修改。"}
+"The Topic name is not valid.": {zh-CN: "主题名称无效。"}
+"The Topic was created.": {zh-CN: "主题已创建。"}
+"The Topic was deleted.": {zh-CN: "主题已删除。"}
 "The Topic was not observed in the partial inventory; presence remains unverified.": {zh-CN: "在不完整的清单中未观测到此主题，其存在性仍待核实。"}
+"The body is cleared when this dialog closes.": {zh-CN: "关闭此对话框时会清除正文。"}
+"The change was applied everywhere.": {zh-CN: "变更已全部生效。"}
+"The cluster is no longer in the route of the Topic.": {zh-CN: "该集群已不在主题的路由中。"}
 "The configuration of some Brokers could not be read. They can differ from the ones below.": {zh-CN: "部分 Broker 的配置无法读取，可能与下方显示的不同。"}
 "The data is incomplete: %{failed} of %{total} targets did not answer.": {zh-CN: "数据不完整：%{total} 个目标中有 %{failed} 个未响应。"}
 "The delete form has no editable configuration.": {zh-CN: "删除表单没有可编辑的配置。"}
 "The exact Topic identity is invalid.": {zh-CN: "指定的主题标识无效。"}
+"The form shows the current Broker values. Only the Brokers that refused the change are left. Review every field and apply again.": {zh-CN: "表单已显示 Broker 的当前值，仅保留拒绝变更的 Broker。请核对各字段后重新应用。"}
 "The group continues from the first message at or after this time. Messages can be consumed again, or passed over when the time is later than the current progress. Older Brokers only move offsets back.": {zh-CN: "消费者组将从该时间起的第一条消息继续消费。消息可能被重复消费；如果该时间晚于当前进度，中间的消息会被跳过。旧版本 Broker 只能回退偏移量。"}
 "The group continues with new messages. Every message that waits in this Topic and cluster is passed over.": {zh-CN: "消费者组将只消费新消息。此主题在该集群中所有待消费的消息都会被跳过。"}
+"The message was accepted and the body was cleared.": {zh-CN: "消息已被接收，正文已清除。"}
 "The offsets were changed, but the new progress is incomplete. The previous progress remains visible. Close this dialog before a new action.": {zh-CN: "偏移量已更改，但最新进度不完整，仍显示之前的进度。执行新操作前请关闭此对话框。"}
+"The order setting is also stored on the NameServers. That write can fail on its own.": {zh-CN: "顺序设置还会写入 NameServer，该写入可能单独失败。"}
+"The page could not be refreshed: %{error}": {zh-CN: "页面未能刷新：%{error}"}
 "The requested Topic operation is invalid.": {zh-CN: "请求的主题操作无效。"}
 "The retry and dead-letter Topics of the group are removed only when it is deleted from every Broker.": {zh-CN: "只有从所有 Broker 删除此消费者组时，才会清理它的重试主题和死信主题。"}
 "The time of the last message is unknown": {zh-CN: "最后一条消息的时间未知"}
+"The typed name does not match the Topic.": {zh-CN: "输入的名称与主题不一致。"}
+"These Brokers have a newer configuration. The values show what your changes would do there. The next attempt includes only these Brokers.": {zh-CN: "这些 Broker 的配置已更新。下面列出您的改动在其上的效果。下次提交仅包含这些 Broker。"}
 "This Broker did not return the configuration of the group.": {zh-CN: "此 Broker 未返回该消费者组的配置。"}
 "This Topic cannot be changed because some of its properties are unknown.": {zh-CN: "该主题的部分属性未知，因此不能修改。"}
 "This command has already been submitted. Close and reload before a new command.": {zh-CN: "此命令已提交。执行新命令前请关闭并重新加载。"}
@@ -308,8 +303,6 @@ _version: 2
 "Transaction": {zh-CN: "事务"}
 "Type the complete Topic name": {zh-CN: "输入完整的主题名称"}
 "Unconfirmed": {zh-CN: "未确认"}
-"Unexpected offset command type.": {zh-CN: "偏移量命令类型异常。"}
-"Unexpected typed Topic outcome state.": {zh-CN: "主题操作的结果状态异常。"}
 "Unknown cluster of %{brokers}": {zh-CN: "%{brokers} 所属集群未知"}
 "Unknown or partial": {zh-CN: "未知或不完整"}
 "Unknown — no status or zero count is inferred.": {zh-CN: "状态未知，不能据此推断状态或将计数视为零。"}
@@ -317,17 +310,16 @@ _version: 2
 "Unordered": {zh-CN: "无序"}
 "Unspecified": {zh-CN: "未指定"}
 "Unverified — the current inventory is partial; absence is not authoritative and mutations are disabled": {zh-CN: "尚未核实：当前清单不完整，无法确认主题不存在，暂时不能进行变更"}
+"Use the Broker values": {zh-CN: "采用 Broker 的值"}
 "Verifying all-target absence before any write…": {zh-CN: "正在确认所有目标上均不存在该组，尚未执行写入…"}
 "Version %{version} is loaded and your changes are kept. Review them before you apply them.": {zh-CN: "已加载版本 %{version}，并保留了你的修改。请核对后再应用。"}
 "Version conflict": {zh-CN: "版本冲突"}
 "Version: %{description} (%{version})": {zh-CN: "版本：%{description}（%{version}）"}
-"Write ": {zh-CN: "写入"}
-"Write + Inherit": {zh-CN: "写入并继承"}
-"Write + inherit": {zh-CN: "写入并继承"}
 "Write only": {zh-CN: "只写"}
 "Write": {zh-CN: "写队列"}
 "Write queues": {zh-CN: "写队列"}
 "Write queues (1–128)": {zh-CN: "写队列数（1–128）"}
+"Your changes are kept on top of the current Broker values. Only the Brokers that refused the change are left. Review every field and apply again.": {zh-CN: "已在 Broker 当前值上保留您的改动，仅保留拒绝变更的 Broker。请核对各字段后重新应用。"}
 "a replica acts as the master": {zh-CN: "由副本代理主节点"}
 "applied": {zh-CN: "已应用"}
 "consumer.mutation.complete": {zh-CN: "全部成功"}
@@ -341,7 +333,7 @@ _version: 2
 "not supported by the Broker": {zh-CN: "Broker 不支持"}
 "observation.partial": {zh-CN: "不完整"}
 "ordered": {zh-CN: "有序"}
-"outcome unknown; refresh before retrying": {zh-CN: "结果未知，请在重试前刷新"}
+"Unconfirmed; refresh before another attempt": {zh-CN: "未确认，再次尝试前请刷新"}
 "permission": {zh-CN: "权限"}
 "permission denied": {zh-CN: "没有权限"}
 "refused because of a conflict": {zh-CN: "因冲突被拒绝"}
