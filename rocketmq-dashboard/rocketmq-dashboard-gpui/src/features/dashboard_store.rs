@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Five-resource Dashboard state with independent epochs and retained refresh data.
+//! Dashboard state with independent epochs and retained refresh data.
 
 use std::time::SystemTime;
 
@@ -125,7 +125,42 @@ pub struct DashboardStore {
     pub topic_current: ResourceSlot<TopicCurrentLoad>,
     pub broker_current: ResourceSlot<Vec<BrokerCurrentMetric>>,
     pub topic_history: ResourceSlot<Vec<HistoryPoint>>,
-    pub broker_history: ResourceSlot<Vec<HistoryPoint>>,
+    pub broker_count_history: ResourceSlot<Vec<HistoryPoint>>,
+    pub broker_produce_history: ResourceSlot<Vec<HistoryPoint>>,
+    pub broker_consume_history: ResourceSlot<Vec<HistoryPoint>>,
+}
+
+/// The history reads of the page. Each one has its own values, error and time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistorySlot {
+    Topic,
+    BrokerCount,
+    BrokerProduce,
+    BrokerConsume,
+}
+
+impl HistorySlot {
+    pub const ALL: [Self; 4] = [Self::Topic, Self::BrokerCount, Self::BrokerProduce, Self::BrokerConsume];
+}
+
+impl DashboardStore {
+    pub fn history(&self, slot: HistorySlot) -> &ResourceSlot<Vec<HistoryPoint>> {
+        match slot {
+            HistorySlot::Topic => &self.topic_history,
+            HistorySlot::BrokerCount => &self.broker_count_history,
+            HistorySlot::BrokerProduce => &self.broker_produce_history,
+            HistorySlot::BrokerConsume => &self.broker_consume_history,
+        }
+    }
+
+    pub fn history_mut(&mut self, slot: HistorySlot) -> &mut ResourceSlot<Vec<HistoryPoint>> {
+        match slot {
+            HistorySlot::Topic => &mut self.topic_history,
+            HistorySlot::BrokerCount => &mut self.broker_count_history,
+            HistorySlot::BrokerProduce => &mut self.broker_produce_history,
+            HistorySlot::BrokerConsume => &mut self.broker_consume_history,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,7 +213,7 @@ mod tests {
         assert!(matches!(store.topic_current.state, Loadable::Failed { .. }));
         assert!(matches!(store.broker_current.state, Loadable::Idle));
         assert!(matches!(store.topic_history.state, Loadable::Idle));
-        assert!(matches!(store.broker_history.state, Loadable::Idle));
+        assert!(matches!(store.broker_consume_history.state, Loadable::Idle));
     }
 
     #[test]

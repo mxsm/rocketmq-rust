@@ -432,6 +432,13 @@ fn history_topic_picker_searches_an_unsampled_topic_and_loads_its_persisted_poin
     });
     let view = capture.borrow_mut().take().unwrap();
     cx.run_until_parked();
+    cx.simulate_resize(size(px(1440.), px(1400.)));
+    cx.draw(ui_point(px(0.), px(0.)), size(px(1440.), px(1400.)), |_, _| {
+        root.clone()
+    });
+    let bounds = cx.debug_bounds("dashboard-view-topics").unwrap();
+    cx.simulate_click(bounds.center(), Modifiers::default());
+    cx.run_until_parked();
     let (_, start, end) = fake
         .calls()
         .count_history
@@ -446,7 +453,6 @@ fn history_topic_picker_searches_an_unsampled_topic_and_loads_its_persisted_poin
         73.0,
     );
     fixture.append(vec![persisted.clone()]);
-    cx.simulate_resize(size(px(1440.), px(1400.)));
     cx.draw(ui_point(px(0.), px(0.)), size(px(1440.), px(1400.)), |_, _| {
         root.clone()
     });

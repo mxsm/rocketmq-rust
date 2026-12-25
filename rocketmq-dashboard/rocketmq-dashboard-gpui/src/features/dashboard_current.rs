@@ -27,7 +27,6 @@ use crate::{
         figures::{grouped, rate},
         grid::{self, GridRow},
     },
-    infrastructure::history_health::CollectionStatus,
     route::{BrokerTab, RouteKey, TopicTab},
     theme::{ActivePalette as _, NumericText as _, metrics},
 };
@@ -183,13 +182,6 @@ impl DashboardView {
         let palette = cx.palette();
         let slot = &self.store.broker_current;
         let brokers = slot.state.value().map_or(&[][..], Vec::as_slice);
-        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        let collection_off = self
-            .store
-            .health
-            .state
-            .value()
-            .is_some_and(|health| health.status(now) == CollectionStatus::Disabled);
         let peak = brokers
             .iter()
             .flat_map(|broker| [broker.produce_tps, broker.consume_tps])
@@ -243,72 +235,31 @@ impl DashboardView {
                 }))
         });
         let hidden = brokers.len().saturating_sub(CHART_BROKERS);
-        panel(cx)
+        div()
             .debug_selector(|| "dashboard-throughput".to_owned())
-            .child(panel_header(
-                div()
-                    .text_size(PANEL_TITLE)
-                    .font_semibold()
-                    .text_color(palette.heading)
-                    .child(tr("Current Broker throughput")),
-                div()
-                    .when(collection_off, |end| {
-                        end.child(
-                            div()
-                                .text_sm()
-                                .text_color(palette.auxiliary_text)
-                                .child(tr("History collection is off")),
-                        )
-                        .child(
-                            Button::new("dashboard-collection-settings")
-                                .debug_selector(|| "dashboard-collection-settings".to_owned())
-                                .label(tr("Collection settings"))
-                                .small()
-                                .outline()
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(DashboardIntent::Navigate(AppRoute::OpsSettings));
-                                })),
-                        )
-                    })
-                    .when(matches!(slot.state, Loadable::Refreshing(_)), |end| {
-                        end.debug_selector(|| "dashboard-broker-current-refreshing".to_owned())
-                    }),
-            ))
-            .child(
-                div()
-                    .px_5()
-                    .pb_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .text_sm()
-                    .children(failure(
-                        "dashboard-broker-current",
-                        tr("Current Broker throughput"),
-                        slot,
-                        cx.listener(|view, _, _, cx| view.refresh_broker_current(cx)),
-                        cx,
-                    ))
-                    .children(waiting_text(&slot.state, tr("No Broker is registered."), cx))
-                    .when(!brokers.is_empty(), |body| {
-                        body.child(
-                            row()
-                                .text_xs()
-                                .text_color(palette.secondary_text)
-                                .child(div().w(NODE_WIDTH).flex_none().child(tr("Broker node")))
-                                .child(div().flex_1())
-                                .child(legend("Produce TPS", palette.produce))
-                                .child(legend("Consume TPS", palette.consume)),
-                        )
-                        .children(rows)
-                    })
-                    .when(hidden > 0, |body| {
-                        body.child(div().text_xs().text_color(palette.auxiliary_text).child(tr_format!(
-                            "Only the busiest Brokers are shown. Others: %{count}",
-                            count = hidden
-                        )))
-                    }),
-            )
+            .flex()
+            .flex_col()
+            .gap_3()
+            .text_sm()
+            .children(waiting_text(&slot.state, tr("No Broker is registered."), cx))
+            .when(!brokers.is_empty(), |body| {
+                body.child(
+                    row()
+                        .text_xs()
+                        .text_color(palette.secondary_text)
+                        .child(div().w(NODE_WIDTH).flex_none().child(tr("Broker node")))
+                        .child(div().flex_1())
+                        .child(legend("Produce TPS", palette.produce))
+                        .child(legend("Consume TPS", palette.consume)),
+                )
+                .children(rows)
+            })
+            .when(hidden > 0, |body| {
+                body.child(div().text_xs().text_color(palette.auxiliary_text).child(tr_format!(
+                    "Only the busiest Brokers are shown. Others: %{count}",
+                    count = hidden
+                )))
+            })
     }
 
     /// Shows the sampled Topics or the Brokers, five rows first.
@@ -538,15 +489,14 @@ impl DashboardView {
     }
 }
 
-const PANEL_TITLE: gpui::Pixels = px(15.);
 const NODE_WIDTH: gpui::Pixels = px(150.);
 const RATE_WIDTH: gpui::Pixels = px(96.);
 
-fn is_loading<T>(state: &Loadable<T>) -> bool {
+pub(super) fn is_loading<T>(state: &Loadable<T>) -> bool {
     matches!(state, Loadable::InitialLoading | Loadable::Refreshing(_))
 }
 
-fn panel(cx: &gpui::App) -> gpui::Div {
+pub(super) fn panel(cx: &gpui::App) -> gpui::Div {
     let palette = cx.palette();
     div()
         .w_full()
@@ -559,7 +509,7 @@ fn panel(cx: &gpui::App) -> gpui::Div {
         .bg(palette.panel)
 }
 
-fn panel_header(start: gpui::Div, end: gpui::Div) -> gpui::Div {
+pub(super) fn panel_header(start: gpui::Div, end: gpui::Div) -> gpui::Div {
     div()
         .w_full()
         .min_w_0()
@@ -578,7 +528,7 @@ fn table_body() -> gpui::Div {
     div().px_5().py_4().flex().flex_col().gap_3()
 }
 
-fn quiet(text: impl Into<SharedString>, cx: &gpui::App) -> gpui::Div {
+pub(super) fn quiet(text: impl Into<SharedString>, cx: &gpui::App) -> gpui::Div {
     div()
         .py_2()
         .text_sm()
@@ -596,7 +546,7 @@ fn waiting_text<T>(state: &Loadable<T>, empty: &str, cx: &gpui::App) -> Option<g
 }
 
 /// A failed read with its own retry. Values of an earlier read stay on the page with their time.
-fn failure<T>(
+pub(super) fn failure<T>(
     id: &'static str,
     title: &str,
     slot: &ResourceSlot<T>,

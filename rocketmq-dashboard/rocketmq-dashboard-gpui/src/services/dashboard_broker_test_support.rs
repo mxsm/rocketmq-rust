@@ -63,6 +63,7 @@ pub(crate) struct FakeDashboardBrokerOperations {
     calls: Mutex<DashboardBrokerCalls>,
     next_patch: Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>,
     history_service: Mutex<Option<Arc<crate::services::dashboard::DashboardService>>>,
+    history_health: Mutex<crate::infrastructure::history_health::HistoryCollectionHealth>,
 }
 
 impl FakeDashboardBrokerOperations {
@@ -75,6 +76,12 @@ impl FakeDashboardBrokerOperations {
 
     pub fn use_history_service(&self, service: Arc<crate::services::dashboard::DashboardService>) {
         *self.history_service.lock().unwrap() = Some(service);
+    }
+
+    pub fn collect_history_every(&self, interval_seconds: u64) {
+        let mut health = self.history_health.lock().unwrap();
+        health.enabled = interval_seconds > 0;
+        health.interval_seconds = interval_seconds;
     }
 
     pub fn queue_topic_load(&self, result: Result<TopicCurrentLoad, UiError>) {
@@ -275,7 +282,7 @@ impl DashboardBrokerOperations for FakeDashboardBrokerOperations {
         &self,
         _revision: u64,
     ) -> ServiceFuture<'_, Result<crate::infrastructure::history_health::HistoryCollectionHealth, UiError>> {
-        Box::pin(std::future::ready(Ok(Default::default())))
+        Box::pin(std::future::ready(Ok(*self.history_health.lock().unwrap())))
     }
 
     fn broker_inventory(&self, revision: u64) -> ServiceFuture<'_, Result<Vec<BrokerInventoryItem>, UiError>> {
