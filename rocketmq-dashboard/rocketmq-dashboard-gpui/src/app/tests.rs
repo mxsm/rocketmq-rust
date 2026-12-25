@@ -207,6 +207,9 @@ fn environment_profile_controls_create_switch_and_clear_previous_resource_state(
         })
     });
     cx.draw(point(px(0.), px(0.)), size(px(1440.), px(900.)), |_, _| root.clone());
+    let environments = cx.debug_bounds("ops-environments").unwrap();
+    cx.simulate_click(environments.center(), gpui::Modifiers::default());
+    cx.draw(point(px(0.), px(0.)), size(px(1440.), px(900.)), |_, _| root.clone());
     let create = cx.debug_bounds("create-environment").unwrap();
     cx.simulate_click(create.center(), gpui::Modifiers::default());
     cx.draw(point(px(0.), px(0.)), size(px(1440.), px(900.)), |_, _| root.clone());

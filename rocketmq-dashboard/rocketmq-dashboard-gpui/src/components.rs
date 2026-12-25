@@ -21,6 +21,7 @@ pub(crate) mod choice;
 pub(crate) mod detail_host;
 #[path = "components/dialog.rs"]
 pub mod dialog;
+pub(crate) mod endpoints;
 pub(crate) mod figures;
 pub(crate) mod form_dialog;
 pub(crate) mod grid;
