@@ -188,10 +188,9 @@ impl RebalanceLitePullImpl {
 }
 
 impl Rebalance for RebalanceLitePullImpl {
-    /// Notifies the user-registered [`MessageQueueListener`] of a queue-allocation change.
-    ///
-    /// Any panic or error raised by the listener is caught and logged; the rebalance cycle
-    /// is never interrupted by listener failures.
+    /// Notifies the configured [`MessageQueueListener`][crate::consumer::message_queue_listener::MessageQueueListener]
+    /// when the queue assignment changes. Does nothing if no listener is configured.
+    /// If the listener panics and unwinds, this method catches and logs the panic.
     async fn message_queue_changed(
         &self,
         topic: &str,
