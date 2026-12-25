@@ -321,6 +321,8 @@ impl ClientConfig {
 
     pub(crate) fn normalize_namesrv_addr(&mut self) -> ClientResult<()> {
         if let Some(targets) = self.normalized_namesrv_targets()? {
+            // DNS normalization lowercases the host, but the instance namespace is case-sensitive.
+            let _ = self.get_namespace();
             self.namesrv_addr = Some(CheetahString::from_slice(targets.canonical()));
         }
         Ok(())
@@ -917,6 +919,18 @@ mod tests {
         let wrapped = config.queues_with_namespace(queues);
         assert_eq!(wrapped[0].topic_str(), "ns%topic_a");
         assert_eq!(wrapped[1].topic_str(), "ns%topic_b");
+    }
+
+    #[test]
+    fn normalizing_the_name_server_preserves_the_instance_namespace() {
+        let mut config = ClientConfig::default();
+        config.set_namesrv_addr("MQ_INST_Abc_Def.example.com:9876".into());
+
+        config.normalize_namesrv_addr().unwrap();
+
+        assert_eq!(config.namesrv_addr.as_deref(), Some("mq_inst_abc_def.example.com:9876"));
+        assert_eq!(config.resolved_namespace().as_deref(), Some("MQ_INST_Abc_Def"));
+        assert_eq!(config.with_namespace("orders"), "MQ_INST_Abc_Def%orders");
     }
 
     #[test]
