@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(namesrv):** Distinguish the O(1) average cluster lookup in `ClusterAddrTable` from `contains_broker`, which scans that cluster's brokers, and `get_brokers`, which visits every broker in the selected cluster ([#16015](https://github.com/mxsm/rocketmq-rust/issues/16015)).
 - **docs(protocol):** Clarify that `ReleaseCheckpointSetManifest::validate` checks set-level fields and member manifests separately from the three cross-artifact binding fields: checkpoint set ID, generation and barrier ID ([#15986](https://github.com/mxsm/rocketmq-rust/issues/15986)).
 - **docs(broker):** Distinguish the broker IP copied at construction from the shared permission state read for each polling request in `PollingInfoProcessor::new` ([#15853](https://github.com/mxsm/rocketmq-rust/issues/15853)).
 - **docs(controller):** Clarify that `RequestType` maps request codes to metrics labels: `get_controller_request_name` returns `None` for codes without a mapping, such as the DLedger and Raft `GetSyncStateDataRequest`, and `is_controller_request` is exactly the presence check for that label ([#15761](https://github.com/mxsm/rocketmq-rust/issues/15761)).
