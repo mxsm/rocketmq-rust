@@ -25,7 +25,10 @@ use gpui_component::{
     input::InputState,
 };
 
-use crate::i18n::{editable_dialog_title, tr};
+use crate::{
+    i18n::{editable_dialog_title, tr},
+    theme::ActivePalette as _,
+};
 
 /// A fixed width, because a scrolled form otherwise shrinks to its content.
 pub(crate) const FORM_WIDTH: Pixels = px(572.);
@@ -116,6 +119,27 @@ pub(crate) fn form_dialog<F: CommandForm>(
         })
         .on_cancel(move |_, _, cx| cancel_form.read(cx).can_close())
         .on_close(close)
+}
+
+/// A form control below its label, with a line that says what it accepts.
+pub(crate) fn labeled(label: &'static str, control: Div, hint: Option<&'static str>, cx: &App) -> Div {
+    let palette = cx.palette();
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_sm().text_color(palette.secondary_text).child(tr(label)))
+        .child(control)
+        .children(hint.map(|hint| {
+            div()
+                .w_full()
+                .whitespace_normal()
+                .text_xs()
+                .text_color(palette.auxiliary_text)
+                .child(tr(hint))
+        }))
 }
 
 /// What a form shows below its fields.

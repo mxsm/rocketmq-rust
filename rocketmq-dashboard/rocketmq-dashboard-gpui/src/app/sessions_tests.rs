@@ -78,7 +78,7 @@ fn sessions_self_revoke_clears_the_root_before_its_owned_terminal_audit_finishes
     for _ in 0..2 {
         cx.draw(point(px(0.), px(0.)), size(px(1440.), px(900.)), |_, _| root.clone());
     }
-    let submit = cx.debug_bounds("sessions-revoke-submit").unwrap();
+    let submit = cx.debug_bounds("sessions-revoke-confirm").unwrap();
     cx.simulate_click(submit.center(), gpui::Modifiers::default());
     cx.run_until_parked();
     fixture.wait_for_terminal(terminal_started, cx);
@@ -117,6 +117,84 @@ fn sessions_self_revoke_clears_the_root_before_its_owned_terminal_audit_finishes
                 username: "operator".into()
             }
         );
+        assert!(context.task_group().shutdown(Duration::from_secs(5)).await.is_healthy());
+    });
+    fixture.finish();
+}
+
+#[gpui::test]
+fn a_session_revoked_by_another_desktop_ends_on_activation_and_clears_the_protected_views(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::{sync::mpsc, time::Duration};
+
+    cx.update(gpui_component::init);
+    let fixture = crate::services::sessions::tests::Fixture::new();
+    let context = fixture.runtime.root_context().component("root-peer");
+    let services = AppServices::desktop_with_fake_provider(
+        fixture.config.clone(),
+        fixture.auth.clone(),
+        context.clone(),
+        fixture.runtime.root_context().component("peer-history"),
+        fixture.runtime.root_context().component("peer-monitor"),
+    );
+    fixture.runtime.block_on(services.bootstrap()).unwrap();
+    fixture.login();
+    let (sender, completion) = mpsc::channel();
+    let services = services.with_runtime_completion(sender);
+    let capture = Rc::new(RefCell::new(None));
+    let captured = capture.clone();
+    let (root, cx) = cx.add_window_view(move |window, cx| {
+        let dashboard = cx.new(|cx| RocketmqDashboard::with_services(window, services, cx));
+        captured.replace(Some(dashboard.clone()));
+        Root::new(dashboard, window, cx)
+    });
+    let dashboard = capture.borrow_mut().take().unwrap();
+    cx.run_until_parked();
+    assert_eq!(next_owned_completion(&completion), "gpui-bootstrap");
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        crate::theme::apply(gpui_component::ThemeMode::Dark, app);
+        dashboard.update(app, |view, cx| view.navigate(AppRoute::Sessions, window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(next_owned_completion(&completion), "gpui-sessions-query");
+    cx.run_until_parked();
+    for _ in 0..2 {
+        cx.draw(point(px(0.), px(0.)), size(px(1440.), px(900.)), |_, _| root.clone());
+    }
+    let revoke = cx.debug_bounds("session-revoke-0").unwrap();
+    cx.simulate_click(revoke.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    let sessions = cx.read(|app| dashboard.read(app).legacy_pages.sessions.clone());
+    let draft = cx.read(|app| sessions.read(app).confirmation_input_for_test(app).unwrap());
+    cx.update(|window, app| draft.update(app, |input, cx| input.set_value("operator", window, cx)));
+    fixture.runtime.block_on(async {
+        let now = crate::services::audit::now_epoch_ms().unwrap();
+        fixture
+            .native
+            .revoke_all_sessions("operator".into(), now)
+            .await
+            .unwrap();
+    });
+    cx.update(|window, app| dashboard.update(app, |view, cx| view.validate_session_on_focus(window, cx)));
+    let validation = cx.update(|_, app| dashboard.update(app, |view, _| view.session_validation_task.take()));
+    cx.background_executor.allow_parking();
+    cx.background_executor.block_test(validation.unwrap());
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        assert!(!window.has_active_dialog(app));
+        assert!(draft.read(app).value().is_empty());
+        assert!(
+            gpui_component::Theme::global(app).mode.is_dark(),
+            "the theme is not protected"
+        );
+        let view = dashboard.read(app);
+        assert!(!view.session.is_authenticated());
+        assert_eq!(view.history.current(), &AppRoute::Login);
+        assert_ne!(view.legacy_pages.sessions.entity_id(), sessions.entity_id());
+    });
+    fixture.runtime.block_on(async {
         assert!(context.task_group().shutdown(Duration::from_secs(5)).await.is_healthy());
     });
     fixture.finish();
