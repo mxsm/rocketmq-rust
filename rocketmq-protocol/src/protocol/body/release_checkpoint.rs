@@ -460,8 +460,11 @@ impl ReleaseCheckpointRestoreVerification {
     ///
     /// # Errors
     ///
-    /// Returns a typed validation error when any integrity, offset, WAL, or PVC
-    /// proof is absent.
+    /// Returns `InvalidCheckpointField` for an invalid checkpoint ID, a zero
+    /// `generation` or a zero `verified_at_unix_millis`.
+    /// Returns `RestoreVerificationIncomplete` if any proof is missing for the
+    /// checksum, offsets, storage identity, WAL retention or persistent volume
+    /// retention.
     pub fn validate(&self) -> Result<(), ProtocolContractViolation> {
         require_identifier("checkpointId", &self.checkpoint_id)?;
         if self.generation == 0 || self.verified_at_unix_millis == 0 {
