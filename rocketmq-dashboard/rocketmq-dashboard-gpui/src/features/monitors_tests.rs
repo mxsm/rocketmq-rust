@@ -19,6 +19,7 @@ use gpui_component::Root;
 use rocketmq_dashboard_common::{AuditAction, AuditOutcome, MonitorRuleStatus};
 
 use super::*;
+use crate::components::form_dialog::CommandForm as _;
 use crate::services::{
     ConfigMutation,
     monitors::tests::{Fixture, saved},
@@ -112,15 +113,15 @@ fn monitor_dialog_keeps_footer_visible_and_form_scrollable_after_narrowing(cx: &
     fill(&view, "compact-group", "2", "100", cx);
 
     let mut reached_control_by_scrolling = false;
-    for (width, height) in [(930., 620.), (954., 437.), (1440., 900.), (960., 640.)] {
+    for (width, height) in [(930., 620.), (954., 380.), (1440., 900.), (960., 640.)] {
         let viewport = size(px(width), px(height));
         cx.simulate_resize(viewport);
         for _ in 0..2 {
             cx.draw(point(px(0.), px(0.)), viewport, |_, _| root.clone());
         }
-        let save = cx.debug_bounds("monitor-dialog-save").unwrap();
+        let save = cx.debug_bounds("monitor-dialog-confirm").unwrap();
         let close = cx.debug_bounds("monitor-dialog-close").unwrap();
-        let body = cx.debug_bounds("monitor-form-scroll").unwrap();
+        let body = cx.debug_bounds("monitor-dialog-form").unwrap();
         assert!(save.top() >= body.bottom() && close.top() >= body.bottom());
         assert!(save.bottom() <= px(height) && close.bottom() <= px(height));
         assert!(save.right() <= px(width) && close.left() >= px(0.));
@@ -131,7 +132,7 @@ fn monitor_dialog_keeps_footer_visible_and_form_scrollable_after_narrowing(cx: &
                 ..Default::default()
             });
             cx.draw(point(px(0.), px(0.)), viewport, |_, _| root.clone());
-            let body = cx.debug_bounds("monitor-form-scroll").unwrap();
+            let body = cx.debug_bounds("monitor-dialog-form").unwrap();
             let initial_group = cx.debug_bounds("monitor-group").unwrap();
             let initially_clipped = cx.debug_bounds("monitor-enabled").unwrap().bottom() > body.bottom();
             cx.simulate_event(gpui::ScrollWheelEvent {
@@ -143,8 +144,8 @@ fn monitor_dialog_keeps_footer_visible_and_form_scrollable_after_narrowing(cx: &
             let scrolled_group = cx.debug_bounds("monitor-group").unwrap();
             let enabled = cx.debug_bounds("monitor-enabled").unwrap();
             let explanation = cx.debug_bounds("monitor-enabled-explanation").unwrap();
-            let scrolled_body = cx.debug_bounds("monitor-form-scroll").unwrap();
-            let scrolled_save = cx.debug_bounds("monitor-dialog-save").unwrap();
+            let scrolled_body = cx.debug_bounds("monitor-dialog-form").unwrap();
+            let scrolled_save = cx.debug_bounds("monitor-dialog-confirm").unwrap();
             let moved = scrolled_group.top() < initial_group.top();
             assert!(
                 !initially_clipped || moved,
@@ -173,7 +174,7 @@ fn monitor_dialog_keeps_footer_visible_and_form_scrollable_after_narrowing(cx: &
         reached_control_by_scrolling,
         "compact form must exercise actual scrolling to its lower controls"
     );
-    click(cx, "monitor-dialog-save");
+    click(cx, "monitor-dialog-confirm");
     committed(cx, &completion);
     cx.read(|app| assert!(view.read(app).form.is_none()));
     let viewport = size(px(960.), px(640.));
@@ -183,7 +184,7 @@ fn monitor_dialog_keeps_footer_visible_and_form_scrollable_after_narrowing(cx: &
     click(cx, "monitor-edit-0");
     cx.draw(point(px(0.), px(0.)), viewport, |_, _| root.clone());
     assert!(cx.debug_bounds("monitor-dialog-close").unwrap().bottom() <= viewport.height);
-    assert!(cx.debug_bounds("monitor-dialog-save").unwrap().bottom() <= viewport.height);
+    assert!(cx.debug_bounds("monitor-dialog-confirm").unwrap().bottom() <= viewport.height);
     click(cx, "monitor-dialog-close");
     cx.read(|app| assert!(view.read(app).form.is_none()));
     assert_eq!(fixture.events().len(), 1, "Close must not save an edited rule");
@@ -215,6 +216,28 @@ fn monitor_official_controls_validate_search_create_edit_reconfirm_conflicts_and
     cx.run_until_parked();
     assert!(fixture.events().is_empty(), "invalid input must not admit a write");
     cx.read(|app| assert!(form.read(app).error.is_some()));
+    // The first value above each stored range, and a value that no integer type holds.
+    for (min, max) in [
+        ("2147483648", "100"),
+        ("2", "9223372036854775808"),
+        ("2", "99999999999999999999999"),
+        ("1.5", "100"),
+    ] {
+        fill(&view, "orders", min, max, cx);
+        cx.run_until_parked();
+        cx.read(|app| assert!(!form.read(app).can_submit(), "{min} / {max}"));
+        draw(&root, cx);
+        click(cx, "monitor-dialog-confirm");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(fixture.events().is_empty(), "{min} / {max} must not reach the storage");
+    }
+    fill(&view, "orders", "2147483647", "9223372036854775807", cx);
+    cx.run_until_parked();
+    cx.read(|app| {
+        assert!(form.read(app).can_submit());
+        assert!(form.read(app).prepare(app).is_ok());
+    });
     fill(&view, "orders", "2", "100", cx);
     draw(&root, cx);
     click(cx, "monitor-enabled");
@@ -236,8 +259,7 @@ fn monitor_official_controls_validate_search_create_edit_reconfirm_conflicts_and
                 .update(cx, |input, cx| input.set_value("missing", window, cx))
         })
     });
-    draw(&root, cx);
-    click(cx, "monitor-search");
+    cx.run_until_parked();
     cx.read(|app| assert_eq!(view.read(app).table.read(app).delegate().rows.len(), 0));
     cx.update(|window, app| {
         view.update(app, |view, cx| {
@@ -245,7 +267,7 @@ fn monitor_official_controls_validate_search_create_edit_reconfirm_conflicts_and
                 .update(cx, |input, cx| input.set_value("orders", window, cx))
         })
     });
-    click(cx, "monitor-search");
+    cx.run_until_parked();
     draw(&root, cx);
     click(cx, "monitor-edit-0");
     draw(&root, cx);
@@ -265,6 +287,7 @@ fn monitor_official_controls_validate_search_create_edit_reconfirm_conflicts_and
     committed(cx, &completion);
     cx.read(|app| {
         let form = edit.read(app);
+        assert!(!form.can_submit(), "a conflict needs a decision first");
         assert_eq!(form.min_count.read(app).value(), "7");
         assert_eq!(form.max_diff_total.read(app).value(), "200");
         assert_eq!(
@@ -281,7 +304,9 @@ fn monitor_official_controls_validate_search_create_edit_reconfirm_conflicts_and
         "a conflict cannot automatically replay the draft"
     );
     draw(&root, cx);
+    assert!(cx.debug_bounds("monitor-conflict-values").is_some());
     click(cx, "monitor-reconfirm");
+    assert_eq!(fixture.events().len(), events, "keeping the draft does not send it");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     committed(cx, &completion);
@@ -315,6 +340,17 @@ fn monitor_official_controls_validate_search_create_edit_reconfirm_conflicts_and
             .any(|event| event.operation.action == AuditAction::MonitorDeleted
                 && event.outcome == AuditOutcome::Succeeded)
     );
+
+    // The same group again gets a new revision, never that of the deleted rule.
+    draw(&root, cx);
+    click(cx, "monitor-create");
+    draw(&root, cx);
+    fill(&view, "orders", "1", "5", cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    committed(cx, &completion);
+    let again = fixture.runtime.block_on(fixture.services.monitor_rules(0)).unwrap();
+    assert!(again.rules[0].revision > updated.revision);
     fixture.runtime.shutdown_runtime_blocking().unwrap();
 }
 
@@ -349,6 +385,14 @@ fn monitor_legacy_completion_controls_have_no_silent_threshold_defaults(cx: &mut
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(fixture.events().is_empty());
+    cx.read(|app| {
+        assert!(form.read(app).error.is_some());
+        assert_eq!(view.read(app).store.incomplete(), 2);
+        // The rule of the earlier version says neither when it was written nor what its limits are.
+        let rule = &view.read(app).store.visible[1];
+        assert_eq!(rule.legacy_id, "unassigned-old-id");
+        assert!(rule.updated_at_epoch_ms.is_none() && rule.thresholds.is_none() && rule.enabled);
+    });
     fill(&view, "", "0", "0", cx);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -515,5 +559,69 @@ fn monitor_environment_clear_drops_drafts_and_stale_results_but_keeps_accepted_w
             .pending()
             .is_empty()
     );
+    fixture.runtime.shutdown_runtime_blocking().unwrap();
+}
+
+#[gpui::test]
+fn monitor_conflict_after_closing_the_dialog_is_reported_on_the_page(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    let fixture = Fixture::new();
+    let first = saved(
+        fixture
+            .runtime
+            .block_on(
+                fixture
+                    .services
+                    .mutate_monitor_rule(0, fixture.request("orders", 0, 1, 10)),
+            )
+            .unwrap(),
+    );
+    let (sender, completion) = mpsc::channel();
+    let services = fixture.services.clone().with_runtime_completion(sender);
+    let capture = Rc::new(RefCell::new(None));
+    let captured = capture.clone();
+    let (root, cx) = cx.add_window_view(move |window, cx| {
+        let monitors = cx.new(|cx| MonitorsView::new(window, services, 0, cx));
+        monitors.update(cx, |view, cx| view.set_active(true, window, cx));
+        captured.replace(Some(monitors.clone()));
+        let harness = cx.new(|_| Harness { monitors });
+        Root::new(harness, window, cx)
+    });
+    let view = capture.borrow_mut().take().unwrap();
+    completed(cx, &completion, "gpui-monitor-rules");
+    draw(&root, cx);
+    click(cx, "monitor-edit-0");
+    fill(&view, "", "7", "70", cx);
+    let newer = saved(
+        fixture
+            .runtime
+            .block_on(
+                fixture
+                    .services
+                    .mutate_monitor_rule(0, fixture.request("orders", first.revision, 9, 90)),
+            )
+            .unwrap(),
+    );
+    let (started, release) = fixture.hold_next_commit();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    fixture.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), started)
+            .await
+            .unwrap()
+            .unwrap();
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    release.send(()).unwrap();
+    committed(cx, &completion);
+    draw(&root, cx);
+    assert!(cx.debug_bounds("monitor-unseen-result").is_some());
+    cx.read(|app| {
+        let rule = &view.read(app).store.visible[0];
+        assert_eq!((rule.revision, rule.thresholds), (newer.revision, newer.thresholds));
+    });
+    click(cx, "monitor-unseen-dismiss");
+    cx.read(|app| assert!(view.read(app).unseen.is_none()));
     fixture.runtime.shutdown_runtime_blocking().unwrap();
 }

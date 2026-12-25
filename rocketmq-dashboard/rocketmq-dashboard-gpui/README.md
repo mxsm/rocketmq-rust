@@ -109,18 +109,20 @@ Message bodies are omitted from summaries and cleared when the Send dialog close
 
 ## Monitor rule configuration
 
-The Monitor rules page lists and searches consumer-group threshold configurations
-for the selected environment. Min Count is a nonnegative consumer count (up to
-2,147,483,647); Max Diff Total is a nonnegative backlog message count (up to
-9,223,372,036,854,775,807). This page configures rules only: it does not evaluate
-metrics, produce alerts, or send notifications.
+The Monitor rules page lists and searches the consumer-group thresholds of the
+selected environment. "Min consumers" is a consumer count from 0 to
+2,147,483,647, and "Max backlog" is a message count from 0 to
+9,223,372,036,854,775,807. The dialog does not send a value outside these ranges.
+This page configures rules only: it does not evaluate metrics, produce alerts, or
+send notifications.
 
 Rule identity is Environment ID plus Consumer Group. Creating requires revision
 zero; editing and deleting require the observed positive rule revision. Conflicts
 show the authoritative state, preserve the open draft, and require an explicit
-revision reconfirmation followed by another submission. A deleted rule cannot be
-silently removed again, and recreated rules receive fresh revisions. Rule write
-times are displayed in UTC.
+revision reconfirmation followed by another submission. If the dialog was closed
+before the answer arrived, the page reports a write that did not succeed. A
+deleted rule cannot be silently removed again, and recreated rules receive fresh
+revisions. Rule write times are displayed in UTC.
 
 Legacy entries retain their original ID, Group, and enabled setting. They remain
 marked as needing thresholds, or environment assignment and thresholds, until

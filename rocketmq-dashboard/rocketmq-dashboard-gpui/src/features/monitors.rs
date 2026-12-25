@@ -16,25 +16,37 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     Styled as _, Subscription, Task, WeakEntity, Window, div,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    Disableable as _, IconName, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    dialog::{Dialog, DialogButtonProps},
-    input::{Input, InputState},
+    input::{InputEvent, InputState},
     table::{Column, TableDelegate, TableState},
 };
 use rocketmq_dashboard_common::{EnvironmentId, MonitorRuleCommitResult, MonitorRuleStatus, MonitorRuleView};
 
-use super::{monitor_dialog::MonitorDialog, monitors_store::MonitorsStore};
-use crate::components::{
-    list_panel,
-    table_columns::{self, ResourceTable, TableColumns, number, text},
+use super::{
+    monitor_dialog::{MonitorDialog, write_time},
+    monitors_store::MonitorsStore,
 };
-use crate::i18n::{editable_dialog_title, placeholder, tr};
-use crate::{services::AppServices, state::Loadable};
+use crate::{
+    components::{
+        app_shell::page_gutter,
+        figures::grouped,
+        form_dialog::form_dialog,
+        list_panel, protected_action,
+        states::{self, NoticeTone},
+        status_badge::{self, BadgeTone},
+        table_columns::{self, ResourceTable, TableColumns, number, text},
+        toast::ToastHost,
+    },
+    i18n::{Message, placeholder, tr, tr_format},
+    services::{AppServices, SessionState},
+    state::Loadable,
+    theme::ActivePalette as _,
+};
 
 struct MonitorTable {
     columns: TableColumns,
@@ -42,6 +54,7 @@ struct MonitorTable {
     owner: Option<WeakEntity<MonitorsView>>,
     enabled: bool,
     loading: bool,
+    filtered: bool,
 }
 
 impl ResourceTable for MonitorTable {
@@ -85,42 +98,54 @@ impl TableDelegate for MonitorTable {
         row: usize,
         column: usize,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let rule = &self.rows[row];
+        let not_set = || tr("Not set").to_owned();
         let value = match self.columns.key(column) {
-            "group" => rule.consumer_group.clone(),
-            "min" => rule.thresholds.map_or_else(
-                || tr("Not configured").into(),
-                |thresholds| thresholds.min_count.to_string(),
-            ),
-            "max" => rule.thresholds.map_or_else(
-                || tr("Not configured").into(),
-                |thresholds| thresholds.max_diff_total.to_string(),
-            ),
-            "state" => match rule.status {
-                MonitorRuleStatus::Ready if rule.enabled => tr("Configured · enabled").into(),
-                MonitorRuleStatus::Ready => tr("Configured · disabled").into(),
-                MonitorRuleStatus::NeedsThresholds => tr("Needs thresholds").into(),
-                MonitorRuleStatus::NeedsEnvironmentAndThresholds => tr("Unassigned · needs thresholds").into(),
-            },
-            "revision" => format!(
-                "{} · {}",
-                rule.revision,
-                rule.updated_at_epoch_ms
-                    .and_then(|time| i64::try_from(time).ok())
-                    .and_then(chrono::DateTime::from_timestamp_millis)
-                    .map_or_else(
-                        || tr("unknown legacy write time").into(),
-                        |time| time.format("%Y-%m-%d %H:%M:%S UTC").to_string()
-                    )
-            ),
+            "group" => {
+                let owner = self.owner.clone();
+                let copy = table_columns::identifier(
+                    ("monitor-copy-group", row),
+                    rule.consumer_group.clone(),
+                    move |value, window, cx| {
+                        if let Some(owner) = &owner {
+                            let _ = owner.update(cx, |view, cx| view.copy_group(value, window, cx));
+                        }
+                    },
+                );
+                return self.columns.cell_with(column, copy);
+            }
+            "min" => rule
+                .thresholds
+                .map_or_else(not_set, |thresholds| grouped(thresholds.min_count)),
+            "max" => rule
+                .thresholds
+                .map_or_else(not_set, |thresholds| grouped(thresholds.max_diff_total)),
+            "state" => {
+                let (label, tone) = match rule.status {
+                    MonitorRuleStatus::Ready if rule.enabled => ("Enabled", BadgeTone::Success),
+                    MonitorRuleStatus::Ready => ("Disabled", BadgeTone::Neutral),
+                    MonitorRuleStatus::NeedsThresholds => ("No thresholds", BadgeTone::Warning),
+                    MonitorRuleStatus::NeedsEnvironmentAndThresholds => ("No environment", BadgeTone::Warning),
+                };
+                return self.columns.cell_with(column, status_badge::dot(tr(label), tone, cx));
+            }
+            "written" => write_time(rule.updated_at_epoch_ms),
             _ => {
-                let edit_owner = self.owner.clone();
-                let edit_rule = rule.clone();
-                let delete_owner = self.owner.clone();
-                let delete_rule = rule.clone();
-                return div()
+                let open = |deleting: bool| {
+                    let owner = self.owner.clone();
+                    let rule = rule.clone();
+                    move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                        if let Some(owner) = &owner {
+                            let _ = owner.update(cx, |view, cx| {
+                                view.open_editor(Some(rule.clone()), deleting, window, cx);
+                            });
+                        }
+                    }
+                };
+                let incomplete = rule.status != MonitorRuleStatus::Ready;
+                let actions = div()
                     .flex()
                     .gap_2()
                     .child(
@@ -128,46 +153,47 @@ impl TableDelegate for MonitorTable {
                             .debug_selector(move || format!("monitor-edit-{row}"))
                             .small()
                             .outline()
-                            .label(if rule.environment_id.is_none() {
-                                tr("Assign / complete")
-                            } else {
-                                tr("Edit")
-                            })
+                            .label(tr(if incomplete { "Fill in…" } else { "Edit…" }))
                             .disabled(!self.enabled)
-                            .on_click(move |_, window, cx| {
-                                if let Some(owner) = &edit_owner {
-                                    let _ = owner.update(cx, |view, cx| {
-                                        view.open_editor(Some(edit_rule.clone()), false, window, cx)
-                                    });
-                                }
-                            }),
+                            .on_click(open(false)),
                     )
                     .child(
                         Button::new(("monitor-delete", row))
                             .debug_selector(move || format!("monitor-delete-{row}"))
                             .small()
                             .outline()
-                            .label(tr("Delete"))
+                            .danger()
+                            .label(tr("Delete…"))
+                            .when(rule.environment_id.is_none(), |button| {
+                                button.tooltip(tr("Assign the rule to this environment first."))
+                            })
                             .disabled(!self.enabled || rule.environment_id.is_none())
-                            .on_click(move |_, window, cx| {
-                                if let Some(owner) = &delete_owner {
-                                    let _ = owner.update(cx, |view, cx| {
-                                        view.open_editor(Some(delete_rule.clone()), true, window, cx)
-                                    });
-                                }
-                            }),
-                    )
-                    .into_any_element();
+                            .on_click(open(true)),
+                    );
+                return self.columns.cell_with(column, actions);
             }
         };
         self.columns.cell(column, value)
     }
     fn render_empty(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        table_columns::empty(tr("No rule configurations match the Group search."), cx)
+        if self.filtered {
+            states::empty_state(
+                tr("No matching rule"),
+                tr("Change the search to see the other rules of this environment."),
+                cx,
+            )
+        } else {
+            states::empty_state(
+                tr("No rule in this environment"),
+                tr("Create a rule to store the thresholds of a consumer group."),
+                cx,
+            )
+        }
     }
 }
 
 pub struct MonitorsView {
+    session_owner: Option<SessionState>,
     services: AppServices,
     revision: u64,
     active: bool,
@@ -178,24 +204,34 @@ pub struct MonitorsView {
     form: Option<Entity<MonitorDialog>>,
     query_task: Option<Task<()>>,
     mutation_task: Option<Task<()>>,
+    access_task: Option<Task<()>>,
+    /// A command that did not succeed after its dialog was closed.
+    unseen: Option<Message>,
+    _search: Subscription,
 }
 
 impl MonitorsView {
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
         let keyword =
-            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder("Search Consumer Group", window, cx)));
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder("Search consumer groups", window, cx)));
+        let search = cx.subscribe(&keyword, |view, keyword, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                view.store.search(&keyword.read(cx).value());
+                view.sync_table(cx);
+            }
+        });
         let owner = cx.entity().downgrade();
         let table = cx.new(|cx| {
             TableState::new(
                 MonitorTable {
                     columns: TableColumns::new(
                         [
-                            text("group", "Consumer Group", 200.).fixed(),
-                            number("min", "Min Count", 110.),
-                            number("max", "Max Diff Total", 140.),
-                            text("state", "Configuration", 210.),
-                            text("revision", "Revision / write time", 250.),
-                            text("actions", "Actions", 190.),
+                            text("group", "Consumer group", 170.).fixed(),
+                            text("state", "Status", 138.),
+                            number("min", "Min consumers", 132.),
+                            number("max", "Max backlog", 120.),
+                            text("written", "Written (UTC)", 172.),
+                            text("actions", "Actions", 197.),
                         ],
                         cx,
                     ),
@@ -203,14 +239,17 @@ impl MonitorsView {
                     owner: Some(owner),
                     enabled: false,
                     loading: false,
+                    filtered: false,
                 },
                 window,
                 cx,
             )
             .col_resizable(true)
+            .col_selectable(false)
         });
         Self {
             _columns: TableColumns::observe(&table, cx),
+            session_owner: services.current_session(),
             services,
             revision,
             active: false,
@@ -220,6 +259,9 @@ impl MonitorsView {
             form: None,
             query_task: None,
             mutation_task: None,
+            access_task: None,
+            unseen: None,
+            _search: search,
         }
     }
 
@@ -255,6 +297,8 @@ impl MonitorsView {
         self.revision = revision;
         self.query_task = None;
         self.form = None;
+        self.unseen = None;
+        self.access_task = None;
         self.store.clear();
         self.keyword.update(cx, |input, cx| input.set_value("", window, cx));
         self.sync_table(cx);
@@ -274,9 +318,11 @@ impl MonitorsView {
     fn sync_table(&mut self, cx: &mut Context<Self>) {
         self.store.rebuild();
         let enabled = self.verified() && self.mutation_task.is_none();
+        let filtered = self.store.is_filtered();
         table_columns::update_rows(&self.table, cx, |table| {
             table.rows = self.store.visible.clone();
             table.enabled = enabled;
+            table.filtered = filtered;
             table.loading = matches!(self.store.rules.state, Loadable::InitialLoading);
         });
         cx.notify();
@@ -315,51 +361,48 @@ impl MonitorsView {
             return;
         };
         let environment = snapshot.environment_id.clone();
-        let form = cx.new(|cx| MonitorDialog::new(environment, self.revision, rule, deleting, window, cx));
+        let name = self
+            .services
+            .connection_state()
+            .environments
+            .and_then(|catalog| catalog.profiles.into_iter().find(|profile| profile.id == environment))
+            .map_or_else(|| environment.as_str().to_owned(), |profile| profile.name);
+        self.unseen = None;
+        let form = cx.new(|cx| MonitorDialog::new(environment, name, self.revision, rule, deleting, window, cx));
         self.form = Some(form.clone());
         let owner = cx.entity().downgrade();
-        let close_owner = owner.clone();
-        window.open_dialog(cx, move |dialog: Dialog, window, _| {
-            let owner = owner.clone();
-            let close_owner = close_owner.clone();
-            dialog
-                .title(editable_dialog_title(if deleting {
-                    "Delete Monitor rule"
-                } else {
-                    "Configure Monitor rule"
-                }))
-                .margin_top(gpui::px(16.))
-                .max_h(window.viewport_size().height - gpui::px(32.))
-                .footer(|ok, cancel, window, cx| {
-                    vec![
-                        div()
-                            .debug_selector(|| "monitor-dialog-close".into())
-                            .child(cancel(window, cx))
-                            .into_any_element(),
-                        div()
-                            .debug_selector(|| "monitor-dialog-save".into())
-                            .child(ok(window, cx))
-                            .into_any_element(),
-                    ]
-                })
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text(if deleting { tr("Delete rule") } else { tr("Save rule") })
-                        .cancel_text(tr("Close")),
-                )
-                .child(form.clone())
-                .on_ok(move |_, window, cx| {
-                    let _ = owner.update(cx, |view, cx| view.submit(window, cx));
-                    false
-                })
-                .on_close(move |_, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let submit_owner = owner.clone();
+            let close_owner = owner.clone();
+            form_dialog(
+                "monitor-dialog",
+                dialog,
+                &form,
+                move |_, window, cx| {
+                    let _ = submit_owner.update(cx, |view, cx| view.submit(window, cx));
+                },
+                move |_, _, cx| {
                     let _ = close_owner.update(cx, |view, cx| {
                         view.form = None;
                         cx.notify();
                     });
-                })
+                },
+                window,
+                cx,
+            )
         });
         cx.notify();
+    }
+
+    fn copy_group(&mut self, group: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.access_task = Some(protected_action::copy(
+            self.services.clone(),
+            self.session_owner.clone(),
+            self.revision,
+            group,
+            window,
+            cx,
+        ));
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -369,21 +412,24 @@ impl MonitorsView {
         let Some(form) = self.form.clone() else {
             return;
         };
+        // The dialog waits for a decision about the newer version.
+        if form.read(cx).conflict.is_some() {
+            return;
+        }
         let revision = form.read(cx).configuration_revision;
         let request = match form.read(cx).prepare(cx) {
             Ok(request) if revision == self.revision => request,
             Ok(_) => {
                 form.update(cx, |form, cx| {
-                    form.error = Some("The connection changed. Close and reopen the rule after refreshing.".into());
-                    cx.notify();
+                    form.fail(
+                        "The connection changed. Close and reopen the rule after refreshing.",
+                        cx,
+                    );
                 });
                 return;
             }
             Err(error) => {
-                form.update(cx, |form, cx| {
-                    form.error = Some(error.summary().into());
-                    cx.notify();
-                });
+                form.update(cx, |form, cx| form.fail(error.summary(), cx));
                 return;
             }
         };
@@ -394,46 +440,181 @@ impl MonitorsView {
         });
         let services = self.services.clone();
         let form_id = form.entity_id();
+        let group = request.consumer_group.clone();
+        let deleting = form.read(cx).deleting;
         self.mutation_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = services.mutate_monitor_rule(revision, request).await;
             let _ = this.update_in(cx, |view, window, cx| {
                 view.mutation_task = None;
                 view.sync_table(cx);
-                if view.revision != revision { return; }
-                if result.is_ok() { view.refresh(cx); }
-                if view.form.as_ref().map(Entity::entity_id) != Some(form_id) { return; }
+                if view.revision != revision {
+                    return;
+                }
+                if result.is_ok() {
+                    view.refresh(cx);
+                }
+                let open = view.form.as_ref().map(Entity::entity_id) == Some(form_id);
                 match result {
-                    Ok(MonitorRuleCommitResult::Conflict { latest }) => { form.update(cx, |form, cx| { form.busy = false; form.conflict = Some(latest); form.error = Some("The saved rule changed. Your draft is preserved; review the authoritative state below.".into()); cx.notify(); }); },
-                    Ok(MonitorRuleCommitResult::Saved(_) | MonitorRuleCommitResult::Deleted) => { view.form = None; window.close_all_dialogs(cx); }
-                    Err(error) => form.update(cx, |form, cx| { form.busy = false; form.error = Some(error.summary().into()); cx.notify(); }),
+                    Ok(MonitorRuleCommitResult::Saved(_) | MonitorRuleCommitResult::Deleted) => {
+                        if open {
+                            view.form = None;
+                            window.close_all_dialogs(cx);
+                        }
+                        let done = if deleting { "Rule deleted" } else { "Rule saved" };
+                        ToastHost::success(done, window, cx);
+                    }
+                    Ok(MonitorRuleCommitResult::Conflict { latest }) if open => {
+                        form.update(cx, |form, cx| form.show_conflict(latest, cx));
+                    }
+                    Err(error) if open => form.update(cx, |form, cx| {
+                        form.busy = false;
+                        form.fail(error.summary(), cx);
+                    }),
+                    // Nobody sees the form any more, so the page tells what happened.
+                    Ok(MonitorRuleCommitResult::Conflict { .. }) => {
+                        view.unseen = Some(Message::formatted(
+                            "The rule of %{group} was not changed, because its saved version is newer.",
+                            [("group", group)],
+                        ));
+                    }
+                    Err(error) => {
+                        view.unseen = Some(Message::with_messages(
+                            "The change of the rule of %{group} failed: %{reason}",
+                            [
+                                ("group", Message::raw(group)),
+                                ("reason", Message::text(error.summary())),
+                            ],
+                        ));
+                    }
                 }
                 cx.notify();
             });
         }));
         self.sync_table(cx);
     }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> Div {
+        let state = &self.store.rules.state;
+        let count = state.value().map(|_| {
+            div()
+                .text_sm()
+                .text_color(cx.palette().auxiliary_text)
+                .child(tr_format!("Rules: %{count}", count = self.store.visible.len()))
+        });
+        list_panel::toolbar(
+            div()
+                .child(list_panel::search_field(&self.keyword, cx).debug_selector(|| "monitor-search-input".into()))
+                .children(count),
+            div()
+                .child(
+                    Button::new("monitor-refresh")
+                        .debug_selector(|| "monitor-refresh".into())
+                        .label(tr("Refresh"))
+                        .outline()
+                        .loading(matches!(state, Loadable::InitialLoading | Loadable::Refreshing(_)))
+                        .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
+                )
+                .child(
+                    Button::new("monitor-create")
+                        .debug_selector(|| "monitor-create".into())
+                        .primary()
+                        .icon(IconName::Plus)
+                        .label(tr("Create rule…"))
+                        .disabled(!self.verified() || self.mutation_task.is_some())
+                        .on_click(cx.listener(|view, _, window, cx| view.open_editor(None, false, window, cx))),
+                ),
+        )
+    }
 }
 
 impl Render for MonitorsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let failure = match &self.store.rules.state {
-            Loadable::Failed { error, .. } => Some(error.localized_summary()),
-            _ => None,
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let retry = |name: &'static str, cx: &mut Context<Self>| {
+            Button::new(name)
+                .debug_selector(move || name.to_owned())
+                .label(tr("Retry"))
+                .small()
+                .outline()
+                .on_click(cx.listener(|view, _, _, cx| view.refresh(cx)))
         };
-        let loading = matches!(
-            self.store.rules.state,
-            Loadable::InitialLoading | Loadable::Refreshing(_)
-        );
-        div().size_full().flex().flex_col().gap_3().p_4().debug_selector(|| "monitor-rules-page".into())
-            .child(tr("Rule configuration only · Min Count is a consumer count; Max Diff Total is a backlog message count. No evaluator, live alerts, or notifications."))
-            .child(div().flex().items_center().gap_2()
-                .child(div().flex_1().debug_selector(|| "monitor-search-input".into()).child(Input::new(&self.keyword)))
-                .child(Button::new("monitor-search").debug_selector(|| "monitor-search".into()).label(tr("Search")).on_click(cx.listener(|view, _, _, cx| { view.store.search(&view.keyword.read(cx).value()); view.sync_table(cx); })))
-                .child(Button::new("monitor-refresh").debug_selector(|| "monitor-refresh".into()).label(tr("Refresh")).on_click(cx.listener(|view, _, _, cx| view.refresh(cx))))
-                .child(Button::new("monitor-create").debug_selector(|| "monitor-create".into()).primary().label(tr("Create rule")).disabled(!self.verified() || self.mutation_task.is_some()).on_click(cx.listener(|view, _, window, cx| view.open_editor(None, false, window, cx)))))
-            .when(loading, |view| view.child(tr("Loading rule configurations…")))
-            .when_some(failure, |view, message| view.child(div().text_color(cx.theme().danger).child(message)))
-            .child(list_panel::panel(None, table_columns::frame(&self.table, |_, _, _| {}), None, cx))
+        let (retained, body) = match &self.store.rules.state {
+            Loadable::Failed { previous: None, error } => (
+                None,
+                states::error_state(
+                    tr("The rules could not be loaded"),
+                    error.localized_summary(),
+                    Some(cx.listener(|view, _, _, cx| view.refresh(cx))),
+                    None::<states::NoAction>,
+                    cx,
+                ),
+            ),
+            Loadable::Failed { error, .. } => {
+                let text = tr_format!(
+                    "The refresh failed. The table shows the earlier rules. %{error}",
+                    error = error.localized_summary()
+                );
+                let button = retry("monitor-retry", cx);
+                (
+                    Some(states::notice(NoticeTone::Danger, text, cx).child(button)),
+                    self.render_table(cx),
+                )
+            }
+            _ => (None, self.render_table(cx)),
+        };
+        let incomplete = self.store.incomplete();
+        div()
+            .debug_selector(|| "monitor-rules-page".into())
+            .size_full()
+            .min_w_0()
+            .px(page_gutter(window))
+            .pb_6()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .children(self.unseen.as_ref().map(|message| {
+                states::notice(NoticeTone::Danger, message.to_string(), cx)
+                    .debug_selector(|| "monitor-unseen-result".into())
+                    .child(
+                        Button::new("monitor-unseen-dismiss")
+                            .debug_selector(|| "monitor-unseen-dismiss".into())
+                            .label(tr("Dismiss"))
+                            .small()
+                            .outline()
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.unseen = None;
+                                cx.notify();
+                            })),
+                    )
+            }))
+            .children(retained)
+            .when(incomplete > 0, |page| {
+                page.child(
+                    states::notice(
+                        NoticeTone::Warning,
+                        tr_format!(
+                            "Rules of an earlier version that need your input: %{count}. Missing thresholds are not guessed.",
+                            count = incomplete
+                        ),
+                        cx,
+                    )
+                    .debug_selector(|| "monitor-incomplete".into()),
+                )
+            })
+            .child(list_panel::panel(Some(self.render_toolbar(cx)), body, None, cx))
+    }
+}
+
+impl MonitorsView {
+    fn render_table(&self, cx: &mut Context<Self>) -> Div {
+        let owner = cx.entity().downgrade();
+        table_columns::frame(&self.table, move |row, window, cx| {
+            let _ = owner.update(cx, |view, cx| {
+                let rule = view.table.read(cx).delegate().rows.get(row).cloned();
+                if rule.is_some() {
+                    view.open_editor(rule, false, window, cx);
+                }
+            });
+        })
     }
 }
 
