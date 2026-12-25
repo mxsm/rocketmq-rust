@@ -223,7 +223,8 @@ pub struct RuntimeTaskKindSummaryV1 {
     pub kind: RuntimeTaskKindV1,
     /// Number of active tasks in the category.
     pub active: usize,
-    /// Number of active tasks exceeding the long-running threshold.
+    /// Number of active tasks whose elapsed time is at least the configured
+    /// long-running threshold.
     pub long_running: usize,
     /// Maximum elapsed time among active tasks, in milliseconds.
     pub max_elapsed_millis: u64,
@@ -456,7 +457,8 @@ pub struct RuntimeTaskSectionV2 {
     /// reader separate the calling group's own work from its descendants without
     /// requesting a detail list.
     pub local_task_count: usize,
-    /// Number of active tasks exceeding the long-running threshold.
+    /// Number of active tasks whose elapsed time is at least the configured
+    /// long-running threshold.
     pub long_running: usize,
     /// Maximum elapsed time among active tasks, in milliseconds.
     pub max_elapsed_millis: u64,
