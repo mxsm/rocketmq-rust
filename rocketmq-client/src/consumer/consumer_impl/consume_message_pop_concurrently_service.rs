@@ -313,10 +313,11 @@ impl ConsumeMessageServiceTrait for ConsumeMessagePopConcurrentlyService {
         process_queue: &PopProcessQueue,
         message_queue: &MessageQueue,
     ) {
-        let consume_batch_size = self.consumer_config.consume_message_batch_max_size.max(1);
-        for chunk in msgs.chunks(consume_batch_size as usize).map(<[StoredMessage]>::to_vec) {
+        let consume_batch_size = self.consumer_config.consume_message_batch_max_size.max(1) as usize;
+        let mut msgs = msgs.into_iter();
+        while !msgs.as_slice().is_empty() {
             let request = ConsumeRequest::new(
-                chunk,
+                msgs.by_ref().take(consume_batch_size),
                 Arc::new(process_queue.clone()),
                 message_queue.clone(),
                 self.consumer_group.clone(),
@@ -529,20 +530,19 @@ impl Drop for ConsumeRequest {
 
 impl ConsumeRequest {
     pub fn new(
-        msgs: Vec<StoredMessage>,
+        msgs: impl IntoIterator<Item = StoredMessage>,
         process_queue: Arc<PopProcessQueue>,
         message_queue: MessageQueue,
         consumer_group: CheetahString,
         message_listener: ArcMessageListenerConcurrently,
         default_mqpush_consumer_impl: Option<Arc<DefaultMQPushConsumerImpl>>,
     ) -> Self {
-        let (pop_time, invisible_time) = msgs
+        let msgs_arc: Vec<Arc<StoredMessage>> = msgs.into_iter().map(Arc::new).collect();
+        let (pop_time, invisible_time) = msgs_arc
             .first()
             .and_then(|msg| msg.property(MessageConst::PROPERTY_POP_CK))
             .map(super::pop_receipt_times)
             .unwrap_or_default();
-
-        let msgs_arc: Vec<Arc<StoredMessage>> = msgs.into_iter().map(Arc::new).collect();
 
         process_queue.inc_found_msg(msgs_arc.len());
         Self {
