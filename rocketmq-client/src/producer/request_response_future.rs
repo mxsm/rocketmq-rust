@@ -77,6 +77,20 @@ impl RequestResponseFuture {
         }
     }
 
+    pub(super) fn notify_send_ack(&self) {
+        let Some(callback) = &self.request_callback else {
+            return;
+        };
+        // Only report send progress while the request is still waiting for a reply.
+        let reply = self
+            .response_msg
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if reply.is_none() && self.get_cause().is_none() {
+            callback(None, None);
+        }
+    }
+
     pub fn is_timeout(&self) -> bool {
         self.begin_timestamp.elapsed() > Duration::from_millis(self.timeout_millis)
     }
@@ -216,9 +230,11 @@ mod tests {
         });
 
         let future = RequestResponseFuture::new("corr".into(), 3_000, Some(callback));
-        future.execute_request_callback();
-
+        future.notify_send_ack();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        future.execute_request_callback();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -235,6 +251,9 @@ mod tests {
         future.put_response_message(Some(response_message()));
 
         future.on_success();
+        future.notify_send_ack();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
         future.execute_request_callback();
 
         assert_eq!(calls.load(Ordering::SeqCst), 2);
