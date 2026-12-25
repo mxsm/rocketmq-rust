@@ -160,7 +160,9 @@ fn read_environment_value(key: &'static str) -> Result<Option<String>, ProtocolC
     }
 }
 
-/// Initializes the immutable defaults used by all business command factories.
+/// Initializes the application compatibility defaults and returns a factory
+/// using those settings. Explicit factories keep their own defaults. The free
+/// command constructors in this module resolve their settings separately.
 ///
 /// `rocketmq.serialize.type` takes precedence over
 /// `ROCKETMQ_SERIALIZE_TYPE`. Unsupported values fail startup instead of
@@ -183,7 +185,8 @@ pub fn initialize_remoting_command_factory(version: i32) -> Result<RemotingComma
     Ok(RemotingCommandFactory::new(defaults))
 }
 
-/// Initializes the immutable defaults used by all business command factories.
+/// Initializes the same application compatibility defaults as
+/// [`initialize_remoting_command_factory`] without returning the factory.
 ///
 /// This compatibility entry point discards the resolved factory. New
 /// application owners should retain the value returned by
