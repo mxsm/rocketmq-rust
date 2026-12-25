@@ -154,13 +154,13 @@ impl End {
     }
 }
 
-struct Outcome {
+struct PollCompletion {
     end: End,
     frame: Frame,
 }
 
 impl Frame {
-    fn stopped(mut self, stop: Stop, start: Instant) -> Outcome {
+    fn stopped(mut self, stop: Stop, start: Instant) -> PollCompletion {
         self.elapsed = start.elapsed();
         let end = match stop {
             Stop::Interrupt => End::Cancelled,
@@ -168,7 +168,7 @@ impl Frame {
             Stop::Deadline if self.reading.condition == StrictMatch::Unknown => End::Unknown,
             Stop::Deadline => End::Timeout,
         };
-        Outcome { end, frame: self }
+        PollCompletion { end, frame: self }
     }
 }
 
@@ -179,7 +179,7 @@ async fn drive(
     stop: impl Future<Output = Stop>,
     mut read: impl AsyncFnMut() -> Result<Reading, Error>,
     mut update: impl AsyncFnMut(&Frame) -> bool,
-) -> Result<Outcome, Error> {
+) -> Result<PollCompletion, Error> {
     let mut stop = std::pin::pin!(stop);
     let mut frame = Frame::default();
     let mut since = None;
@@ -214,7 +214,7 @@ async fn drive(
             }
         };
         if frame.reading.condition == StrictMatch::Match && hold.is_some_and(|required| frame.held >= required) {
-            return Ok(Outcome { frame, end: End::Met });
+            return Ok(PollCompletion { frame, end: End::Met });
         }
         let written = tokio::select! {
             biased;
@@ -222,7 +222,7 @@ async fn drive(
             written = update(&frame) => written,
         };
         if !written {
-            return Ok(Outcome {
+            return Ok(PollCompletion {
                 frame,
                 end: End::Closed,
             });
@@ -255,7 +255,7 @@ impl Polling {
         observation: &Observation<'_>,
         wait: Option<&Wait>,
         output: &Output,
-    ) -> Result<Outcome, Error> {
+    ) -> Result<PollCompletion, Error> {
         let start = Instant::now();
         let deadline = wait
             .map(|w| {
