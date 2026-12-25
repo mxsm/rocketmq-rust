@@ -54,8 +54,6 @@ _version: 2
 "Storage setup": {zh-CN: "存储设置"}
 "Succeeded": {zh-CN: "成功"}
 "System": {zh-CN: "系统"}
-"TLS off": {zh-CN: "TLS 已关闭"}
-"TLS on": {zh-CN: "TLS 已开启"}
 "This Broker does not report a configuration version. Editing is not available, because it could undo a change of someone else.": {zh-CN: "该 Broker 不提供配置版本，因此不能编辑，否则可能覆盖他人的修改。"}
 "Topic": {zh-CN: "主题"}
 "Topics": {zh-CN: "主题"}

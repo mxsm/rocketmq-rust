@@ -326,7 +326,6 @@ impl OpsView {
         div().debug_selector(|| "ops-storage-page".into()).w_full().min_w_0().h_auto().flex_shrink_0().flex().flex_col().gap_4()
             .child(div().flex().flex_wrap().gap_2()
                 .child(Button::new("refresh-storage-status").debug_selector(|| "refresh-storage-status".into()).label(tr("Refresh status")).disabled(self.storage.loading || self.busy).on_click(cx.listener(|view, _, window, cx| view.refresh_storage(window, cx))))
-                .child(Button::new("reload-storage").debug_selector(|| "reload-storage".into()).label(tr("Reload configuration")).outline().disabled(self.busy).on_click(cx.listener(|view, _, window, cx| view.reload(window, cx))))
                 .child(Button::new("ops-open-config-directory").debug_selector(|| "ops-open-config-directory".into()).label(tr("Open config directory")).outline().disabled(self.busy).on_click(cx.listener(|view, _, window, cx| view.open_config_directory(window, cx)))))
             .child(status)
             .child(div().w_full().min_w_0().flex_shrink_0().flex().flex_col().child(self.native_storage.clone()))

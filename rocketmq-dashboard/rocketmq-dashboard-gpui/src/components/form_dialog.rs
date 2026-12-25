@@ -35,6 +35,10 @@ pub(crate) trait CommandForm: Render {
     fn confirm_label(&self) -> &'static str;
     /// Whether the command removes something.
     fn is_destructive(&self) -> bool;
+    /// Whether the form has all that the command needs.
+    fn can_submit(&self) -> bool {
+        true
+    }
     /// Whether the command was handed over. The same form never sends it again.
     fn is_submitted(&self) -> bool;
     /// `false` while the command runs.
@@ -86,7 +90,8 @@ pub(crate) fn form_dialog<F: CommandForm>(
         )
         .footer(move |ok, cancel, window, cx| {
             // The disabled button keeps its place. A second click must not reach the Close button.
-            let ok = if footer_form.read(cx).is_submitted() {
+            let form = footer_form.read(cx);
+            let ok = if form.is_submitted() || !form.can_submit() {
                 Button::new((name, 1_usize))
                     .label(tr(confirm))
                     .disabled(true)

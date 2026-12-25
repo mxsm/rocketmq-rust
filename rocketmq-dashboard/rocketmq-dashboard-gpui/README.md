@@ -215,7 +215,7 @@ user configuration directory. Set `ROCKETMQ_DASHBOARD_GPUI_CONFIG_PATH` to
 override the complete file path. NameServer selection and connection settings
 are stored in this document.
 
-OPS → Connection manages named environment profiles. Creating or selecting a
+OPS → Environments manages named environment profiles. Creating or selecting a
 profile explicitly changes the environment; editing its NameServer, Proxy,
 TLS, or VIP settings preserves its persistent identity. History and Monitor
 rules belong to that identity, while the configuration revision identifies a

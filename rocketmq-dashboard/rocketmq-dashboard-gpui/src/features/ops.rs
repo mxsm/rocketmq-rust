@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! OPS Connection, Security, and Storage product workflows.
+//! OPS Environment, Connection, Security, and Storage product workflows.
 
+#[path = "ops_render.rs"]
+mod render;
 #[path = "ops_storage.rs"]
 mod storage;
 
@@ -21,12 +23,12 @@ use std::collections::BTreeMap;
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
+    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, StyledExt as _,
+    ActiveTheme as _, Disableable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
 };
 use rocketmq_dashboard_common::{
@@ -35,9 +37,7 @@ use rocketmq_dashboard_common::{
 
 use crate::{
     components::{
-        dialog, states,
-        status_badge::{self, BadgeTone},
-        toast,
+        dialog, endpoints::ReplacementForm, form_dialog::single_line, states, status_badge::BadgeTone, toast,
     },
     i18n::{Message, placeholder, tr, tr_format},
     infrastructure::{
@@ -55,6 +55,8 @@ use crate::{
 /// OPS section selected by the operator.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OpsSection {
+    /// Saved environments and the selected one.
+    Environments,
     /// Endpoint and transport management.
     #[default]
     Connection,
@@ -92,6 +94,7 @@ pub struct OpsView {
     task: Option<Task<()>>,
     storage: storage::OpsStorage,
     native_storage: Entity<super::storage_setup::StorageSetupView>,
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<ConfigUpdated> for OpsView {}
@@ -100,9 +103,36 @@ impl EventEmitter<OpsIntent> for OpsView {}
 impl OpsView {
     /// Creates the page and its stable endpoint editor.
     pub fn new(window: &mut Window, services: AppServices, cx: &mut Context<Self>) -> Self {
-        let endpoint_input = cx.new(|cx| InputState::new(window, cx).placeholder("nameserver.example:9876"));
-        let environment_name_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder("Environment name", window, cx)));
+        let endpoint_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .validate(single_line)
+                .placeholder("nameserver.example:9876")
+        });
+        let environment_name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .validate(single_line)
+                .placeholder(placeholder("Environment name", window, cx))
+        });
+        let subscriptions = [
+            cx.subscribe_in(
+                &endpoint_input,
+                window,
+                |view: &mut Self, _, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => view.add_nameserver(window, cx),
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &environment_name_input,
+                window,
+                |view: &mut Self, _, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => view.request_create_environment(window, cx),
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            ),
+        ];
         let state = services.connection_state();
         let config = state.config;
         let storage = storage::OpsStorage::new(&config, window, cx);
@@ -131,6 +161,7 @@ impl OpsView {
             task: None,
             storage,
             native_storage,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -175,37 +206,16 @@ impl OpsView {
         }
     }
 
+    /// Shows another section. A transport draft stays, because it belongs to the whole page.
     fn set_section(&mut self, section: OpsSection, window: &mut Window, cx: &mut Context<Self>) {
+        if self.section == section {
+            return;
+        }
         self.section = section;
         if section == OpsSection::Storage {
             self.refresh_storage(window, cx);
         }
         cx.notify();
-    }
-
-    fn request_section(&mut self, section: OpsSection, window: &mut Window, cx: &mut Context<Self>) {
-        if self.section == section {
-            return;
-        }
-        if !self.transport_dirty || self.section != OpsSection::Connection {
-            self.set_section(section, window, cx);
-            return;
-        }
-        let view = cx.entity().downgrade();
-        dialog::open_confirm(
-            "Discard transport draft?",
-            "TLS/VIP changes have not been saved. Discard them before changing sections?",
-            "Discard",
-            move |_, window, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    this.discard_transport(cx);
-                    this.set_section(section, window, cx);
-                });
-                true
-            },
-            window,
-            cx,
-        );
     }
 
     /// Returns whether closing or navigating away must ask before discarding transport edits.
@@ -300,7 +310,6 @@ impl OpsView {
             "Continue",
             move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| {
-                    this.discard_transport(cx);
                     this.run_mutation(mutation.clone(), false, window, cx);
                 });
                 true
@@ -341,7 +350,10 @@ impl OpsView {
     }
 
     fn add_nameserver(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let address = self.endpoint_input.read(cx).value().to_string();
+        let address = self.endpoint_input.read(cx).value().trim().to_owned();
+        if address.is_empty() {
+            return;
+        }
         self.run_mutation(ConfigMutation::AddNameServer(address), true, window, cx);
     }
 
@@ -352,7 +364,7 @@ impl OpsView {
             .clone()
             .map_or_else(|| Message::text("Not configured"), Message::raw);
         let description = Message::with_messages(
-            "Switch NameServer from %{old} to %{address}. In-flight reads become stale; writes are never replayed.",
+            "The pages read from %{address} instead of %{old}. Running reads are dropped. A write is never sent again.",
             [("old", old), ("address", Message::raw(address.clone()))],
         );
         let view = cx.entity().downgrade();
@@ -372,65 +384,79 @@ impl OpsView {
         );
     }
 
-    fn request_remove(
+    /// Asks before an endpoint is removed. The current one needs a replacement first.
+    fn request_remove(&mut self, address: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let view = cx.entity().downgrade();
+        if self.config.current_nameserver.as_deref() != Some(address.as_str()) {
+            dialog::Confirm::new(
+                "Remove NameServer",
+                "This environment no longer offers this endpoint.",
+                "Remove",
+            )
+            .target(address.clone())
+            .destructive()
+            .open(
+                move |_, window, cx| {
+                    let address = address.clone();
+                    let _ = view.update(cx, |this, cx| this.remove_nameserver(address, None, window, cx));
+                    true
+                },
+                window,
+                cx,
+            );
+            return;
+        }
+        let replacements = self.replacements(&address);
+        if replacements.is_empty() {
+            return;
+        }
+        ReplacementForm::open(
+            "Remove the current NameServer",
+            address.clone(),
+            "The pages read from the new NameServer. Running reads are dropped. A write is never sent again.",
+            replacements.iter().cloned().map(Into::into).collect(),
+            move |choice, window, cx| {
+                let replacement = replacements.get(choice).cloned();
+                let _ = view.update(cx, |this, cx| {
+                    this.remove_nameserver(address.clone(), replacement, window, cx);
+                });
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The other saved endpoints.
+    fn replacements(&self, address: &str) -> Vec<String> {
+        self.config
+            .nameservers
+            .iter()
+            .filter(|candidate| candidate.as_str() != address)
+            .cloned()
+            .collect()
+    }
+
+    fn remove_nameserver(
         &mut self,
         address: String,
         replacement: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let active = self.config.scope == rocketmq_dashboard_common::ConnectionScope::NameServer
-            && self.config.current_nameserver.as_deref() == Some(address.as_str());
-        if active && replacement.is_none() {
-            self.error = Some(UiError::new(
-                "Choose a specific replacement before removing the active NameServer.",
-                crate::state::UiErrorCode::Validation,
-                false,
-            ));
-            cx.notify();
-            return;
-        }
-        let impact = replacement.as_deref().map_or_else(
-            || Message::formatted("Remove NameServer %{address}.", [("address", address.clone())]),
-            |next| {
-                Message::formatted(
-                    "Remove active NameServer %{address} and explicitly replace it with %{next}.",
-                    [("address", address.clone()), ("next", next.to_owned())],
-                )
-            },
+        self.run_mutation(
+            ConfigMutation::RemoveNameServer { address, replacement },
+            false,
+            window,
+            cx,
         );
-        let view = cx.entity().downgrade();
-        dialog::Confirm::new("Remove NameServer", impact, "Remove")
-            .target(address.clone())
-            .destructive()
-            .open(
-                move |_, window, cx| {
-                    let address = address.clone();
-                    let replacement = replacement.clone();
-                    let _ = view.update(cx, |this, cx| {
-                        this.run_mutation(
-                            ConfigMutation::RemoveNameServer { address, replacement },
-                            false,
-                            window,
-                            cx,
-                        );
-                    });
-                    true
-                },
-                window,
-                cx,
-            );
     }
 
-    fn toggle_tls(&mut self, cx: &mut Context<Self>) {
-        self.transport_draft.use_tls = !self.transport_draft.use_tls;
-        self.transport_dirty = true;
-        cx.notify();
-    }
-
-    fn toggle_vip(&mut self, cx: &mut Context<Self>) {
-        self.transport_draft.use_vip_channel = !self.transport_draft.use_vip_channel;
-        self.transport_dirty = true;
+    fn set_transport(&mut self, draft: TransportSettings, cx: &mut Context<Self>) {
+        self.transport_draft = draft;
+        self.transport_dirty = draft != self.config.transport;
         cx.notify();
     }
 
@@ -494,6 +520,9 @@ impl OpsView {
         let transport_save = matches!(mutation, ConfigMutation::SaveTransport(_));
         let history_save = matches!(mutation, ConfigMutation::SaveHistorySettings { .. });
         let create_environment = matches!(mutation, ConfigMutation::CreateEnvironment(_));
+        let ends_transport_draft =
+            transport_save || create_environment || matches!(mutation, ConfigMutation::SwitchEnvironment(_));
+        let add_endpoint = matches!(mutation, ConfigMutation::AddNameServer(_));
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             let (progress, mut updates) = tokio::sync::mpsc::unbounded_channel();
             let mut operation = Box::pin(services.mutate_with_progress(mutation, progress));
@@ -538,8 +567,10 @@ impl OpsView {
                 match result {
                     Ok(update) => {
                         this.config = update.config;
-                        this.transport_draft = this.config.transport;
-                        this.transport_dirty = false;
+                        if ends_transport_draft || !this.transport_dirty {
+                            this.transport_draft = this.config.transport;
+                            this.transport_dirty = false;
+                        }
                         this.loaded = true;
                         if history_save || !this.storage.dirty {
                             this.storage.reset(&this.config, window, cx);
@@ -567,7 +598,10 @@ impl OpsView {
                         this.error = Some(error);
                         if history_save {
                             this.storage.inputs[0].update(cx, |input, cx| input.focus(window, cx));
-                        } else {
+                        } else if create_environment {
+                            this.environment_name_input
+                                .update(cx, |input, cx| input.focus(window, cx));
+                        } else if add_endpoint {
                             this.endpoint_input.update(cx, |input, cx| input.focus(window, cx));
                         }
                     }
@@ -612,455 +646,6 @@ impl OpsView {
         }));
         cx.notify();
     }
-
-    fn render_environments(&self, cx: &Context<Self>) -> gpui::Div {
-        let theme = cx.theme();
-        let state = self.services.connection_state();
-        let unassigned_monitors = self
-            .environments
-            .as_ref()
-            .map_or(0, |catalog| catalog.unassigned_monitor_rules);
-        let mut view = div()
-            .p_4()
-            .border_1()
-            .border_color(theme.border)
-            .rounded(theme.radius)
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(div().font_semibold().child(tr("Environments")))
-            .child(div().text_sm().text_color(theme.muted_foreground).child(tr(
-                "Choose a profile for each cluster. Endpoint and TLS/VIP edits remain in the selected environment.",
-            )))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(Input::new(&self.environment_name_input).w(px(280.)))
-                    .child(
-                        Button::new("create-environment")
-                            .debug_selector(|| "create-environment".to_owned())
-                            .label(tr("Create environment"))
-                            .disabled(self.busy || self.environments.is_none())
-                            .on_click(cx.listener(|this, _, window, cx| this.request_create_environment(window, cx))),
-                    ),
-            );
-        if let Some(catalog) = &self.environments {
-            for (index, profile) in catalog.profiles.iter().enumerate() {
-                let current = profile.id == catalog.active_id;
-                let id = profile.id.clone();
-                let name = profile.name.clone();
-                view = view.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_1().min_w(px(160.)).child(format!(
-                            "{} · {}",
-                            profile.name,
-                            profile.id.as_str()
-                        )))
-                        .child(
-                            Button::new(("switch-environment", index))
-                                .debug_selector(move || format!("switch-environment-{index}"))
-                                .label(if current { tr("Current") } else { tr("Switch") })
-                                .disabled(self.busy || current)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.request_switch_environment(id.clone(), name.clone(), window, cx)
-                                })),
-                        ),
-                );
-            }
-        }
-        if state.unassigned_history_points > 0 || unassigned_monitors > 0 {
-            view = view.child(div().text_sm().text_color(theme.muted_foreground).child(tr_format!(
-                "Legacy data awaiting environment assignment: %{points} history points and %{rules} Monitor rules. These records are excluded from the current environment.",
-                points = state.unassigned_history_points,
-                rules = unassigned_monitors,
-            )));
-        }
-        view
-    }
-
-    fn render_connection(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = cx.theme();
-        let rows = self
-            .config
-            .nameservers
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(row_id, address)| {
-                let selected = self.config.current_nameserver.as_deref() == Some(address.as_str());
-                let active = selected;
-                let availability = self
-                    .health
-                    .get(&address)
-                    .map(|health| health.availability)
-                    .or_else(|| {
-                        self.services
-                            .connection_state()
-                            .health
-                            .filter(|health| health.endpoint == address)
-                            .map(|health| health.availability)
-                    })
-                    .unwrap_or_default();
-                let status = availability_label(availability);
-                let switch_address = address.clone();
-                let remove_address = address.clone();
-                let mut row = div()
-                    .min_h(px(44.))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(div().flex_1().min_w_0().child(address.clone()))
-                    .when(selected, |row| {
-                        row.child(status_badge::render(tr("Current"), BadgeTone::Accent, cx))
-                    })
-                    .child(status_badge::render(status, availability_tone(availability), cx))
-                    .when(!active, |row| {
-                        row.child(
-                            Button::new(("switch-nameserver", row_id))
-                                .label(tr("Set current"))
-                                .ghost()
-                                .disabled(self.busy)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.request_switch(switch_address.clone(), window, cx);
-                                })),
-                        )
-                    });
-                if active {
-                    for (replacement_id, replacement) in self
-                        .config
-                        .nameservers
-                        .iter()
-                        .filter(|candidate| candidate.as_str() != address)
-                        .cloned()
-                        .enumerate()
-                    {
-                        let address = address.clone();
-                        let selected_replacement = replacement.clone();
-                        row = row.child(
-                            Button::new(gpui::SharedString::from(format!(
-                                "replace-remove-nameserver-{row_id}-{replacement_id}"
-                            )))
-                            .label(tr_format!("Use %{replacement} & remove", replacement = replacement))
-                            .danger()
-                            .disabled(self.busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.request_remove(address.clone(), Some(selected_replacement.clone()), window, cx);
-                            })),
-                        );
-                    }
-                    if self.config.nameservers.len() == 1 {
-                        row = row.child(
-                            Button::new(("remove-last-nameserver", row_id))
-                                .label(tr("Replacement required"))
-                                .danger()
-                                .disabled(true),
-                        );
-                    }
-                } else {
-                    row = row.child(
-                        Button::new(("remove-nameserver", row_id))
-                            .label(tr("Remove"))
-                            .danger()
-                            .disabled(self.busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.request_remove(remove_address.clone(), None, window, cx);
-                            })),
-                    );
-                }
-                row
-            });
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(self.render_environments(cx))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.endpoint_input)))
-                    .child(
-                        Button::new("add-nameserver")
-                            .label(tr("Save endpoint"))
-                            .primary()
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, window, cx| this.add_nameserver(window, cx))),
-                    )
-                    .child(
-                        Button::new("reset-nameserver-draft")
-                            .label(tr("Reset"))
-                            .disabled(self.busy || self.endpoint_input.read(cx).value().is_empty())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.endpoint_input
-                                    .update(cx, |input, cx| input.set_value("", window, cx));
-                            })),
-                    )
-                    .child(
-                        Button::new("check-all-nameservers")
-                            .label(if self.busy { tr("Working…") } else { tr("Check all") })
-                            .disabled(self.busy || self.config.nameservers.is_empty())
-                            .on_click(cx.listener(|this, _, window, cx| this.check_all(window, cx))),
-                    ),
-            )
-            .when(self.config.nameservers.is_empty(), |view| {
-                view.child(states::empty_state(
-                    tr("No NameServer configured"),
-                    tr("Add a host:port endpoint to create a real read-only Admin session."),
-                    cx,
-                ))
-            })
-            .when(!self.config.nameservers.is_empty(), |view| {
-                view.child(
-                    div()
-                        .rounded(theme.radius)
-                        .border_1()
-                        .border_color(theme.border)
-                        .children(rows),
-                )
-            })
-            .child(
-                div()
-                    .p_4()
-                    .rounded(theme.radius)
-                    .border_1()
-                    .border_color(theme.border)
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(div().font_semibold().child(tr("Transport draft")))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                Button::new("toggle-tls")
-                                    .label(if self.transport_draft.use_tls {
-                                        tr("TLS on")
-                                    } else {
-                                        tr("TLS off")
-                                    })
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_tls(cx))),
-                            )
-                            .child(
-                                Button::new("toggle-vip")
-                                    .label(if self.transport_draft.use_vip_channel {
-                                        tr("VIP on")
-                                    } else {
-                                        tr("VIP off")
-                                    })
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_vip(cx))),
-                            )
-                            .child(
-                                Button::new("save-transport")
-                                    .label(tr("Save"))
-                                    .primary()
-                                    .disabled(self.busy || !self.transport_dirty)
-                                    .on_click(cx.listener(|this, _, window, cx| this.save_transport(window, cx))),
-                            )
-                            .child(
-                                Button::new("discard-transport")
-                                    .label(tr("Discard draft"))
-                                    .ghost()
-                                    .disabled(self.busy || !self.transport_dirty)
-                                    .on_click(cx.listener(|this, _, _, cx| this.discard_transport(cx))),
-                            ),
-                    ),
-            )
-    }
-
-    fn render_security(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = cx.theme();
-        let enable_auth = !self.config.auth.enabled;
-        let next_source = if self.config.auth.credential_source == CredentialSourceKind::Environment {
-            CredentialSourceKind::None
-        } else {
-            CredentialSourceKind::Environment
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(key_values(
-                [
-                    (
-                        "Auth",
-                        if self.config.auth.enabled {
-                            tr("enabled").into()
-                        } else {
-                            tr("disabled").into()
-                        },
-                    ),
-                    (
-                        "Session",
-                        if self.local_authenticated {
-                            tr("authenticated").into()
-                        } else {
-                            tr("signed out").into()
-                        },
-                    ),
-                    (
-                        "Credential source",
-                        credential_label(self.config.auth.credential_source).into(),
-                    ),
-                    ("Secret persistence", tr("Never stored").into()),
-                    (
-                        "Local auth environment",
-                        format!("{LOGIN_USERNAME_ENV} / {LOGIN_PASSWORD_ENV}"),
-                    ),
-                    (
-                        "Admin environment",
-                        tr_format!(
-                            "%{access_key_env} / %{secret_key_env} / %{security_token_env} (optional)",
-                            access_key_env = ADMIN_ACCESS_KEY_ENV,
-                            secret_key_env = ADMIN_SECRET_KEY_ENV,
-                            security_token_env = ADMIN_SECURITY_TOKEN_ENV,
-                        ),
-                    ),
-                ],
-                theme.border,
-                theme.muted_foreground,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .when(self.config.auth.enabled && !self.local_authenticated, |actions| {
-                        actions.child(
-                            Button::new("security-sign-in")
-                                .label(tr("Sign in"))
-                                .primary()
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.request_sign_in(cx))),
-                        )
-                    })
-                    .when(self.config.auth.enabled && self.local_authenticated, |actions| {
-                        actions.child(
-                            Button::new("security-sign-out")
-                                .label(tr("Sign out"))
-                                .danger()
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.request_sign_out(cx))),
-                        )
-                    })
-                    .child(
-                        Button::new("toggle-local-auth")
-                            .debug_selector(|| "toggle-local-auth".into())
-                            .label(if enable_auth {
-                                tr("Enable sign-in")
-                            } else {
-                                tr("Disable sign-in")
-                            })
-                            .disabled(self.busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if enable_auth {
-                                    this.set_auth_enabled(true, window, cx);
-                                } else {
-                                    this.request_disabled_sign_in(window, cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("toggle-admin-credential-source")
-                            .label(match next_source {
-                                CredentialSourceKind::None => tr("Use no Admin credential"),
-                                CredentialSourceKind::Environment => tr("Use environment credentials"),
-                            })
-                            .disabled(self.busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.set_credential_source(next_source, window, cx);
-                            })),
-                    ),
-            )
-    }
-}
-
-impl Render for OpsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.loaded {
-            return div().size_full().child(states::loading_state(cx));
-        }
-        div().debug_selector(|| "ops-page-viewport".into()).size_full().child(
-            div()
-                .size_full()
-                .overflow_y_scrollbar()
-                .px(crate::components::app_shell::page_gutter(window))
-                .pb_6()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .when(!self.security_only, |view| {
-                    view.child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(section_button(
-                                "ops-connection",
-                                "Connection",
-                                self.section == OpsSection::Connection,
-                                cx.listener(|this, _, window, cx| {
-                                    this.request_section(OpsSection::Connection, window, cx);
-                                }),
-                            ))
-                            .child(section_button(
-                                "ops-security",
-                                tr("Security"),
-                                self.section == OpsSection::Security,
-                                cx.listener(|this, _, window, cx| {
-                                    this.request_section(OpsSection::Security, window, cx);
-                                }),
-                            ))
-                            .child(section_button(
-                                "ops-storage",
-                                "Storage",
-                                self.section == OpsSection::Storage,
-                                cx.listener(|this, _, window, cx| {
-                                    this.request_section(OpsSection::Storage, window, cx);
-                                }),
-                            )),
-                    )
-                })
-                .when_some(self.error.as_ref(), |view, error| {
-                    view.child(states::error_state(
-                        tr("Operation needs attention"),
-                        error.localized_summary(),
-                        error
-                            .is_retryable()
-                            .then(|| cx.listener(|this, _, window, cx| this.reload(window, cx))),
-                        None::<states::NoAction>,
-                        cx,
-                    ))
-                })
-                .child(match self.section {
-                    OpsSection::Connection => self.render_connection(cx),
-                    OpsSection::Security => self.render_security(cx),
-                    OpsSection::Storage => self.render_storage(cx),
-                }),
-        )
-    }
-}
-
-fn section_button(
-    id: &'static str,
-    label: &'static str,
-    active: bool,
-    listener: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> Button {
-    Button::new(id)
-        .debug_selector(move || id.into())
-        .label(tr(label))
-        .selected(active)
-        .on_click(listener)
 }
 
 pub(super) fn key_values<const N: usize>(
@@ -1132,9 +717,13 @@ fn history_collection_label(flags: FoundationFlags) -> String {
 fn credential_label(kind: CredentialSourceKind) -> &'static str {
     match kind {
         CredentialSourceKind::None => tr("None"),
-        CredentialSourceKind::Environment => tr("Environment"),
+        CredentialSourceKind::Environment => tr("Environment variables"),
     }
 }
+
+#[cfg(test)]
+#[path = "ops_tests.rs"]
+mod page_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1159,6 +748,9 @@ mod tests {
     #[test]
     fn labels_do_not_infer_proxy_health_or_secret_presence() {
         assert_eq!(availability_label(EndpointAvailability::Unknown), "Unknown");
-        assert_eq!(credential_label(CredentialSourceKind::Environment), "Environment");
+        assert_eq!(
+            credential_label(CredentialSourceKind::Environment),
+            "Environment variables"
+        );
     }
 }
