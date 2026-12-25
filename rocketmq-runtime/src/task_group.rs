@@ -672,7 +672,8 @@ impl TaskGroup {
     ///
     /// # Errors
     ///
-    /// Returns an error when this task group is shutting down or closed.
+    /// Returns `RuntimeErrorKind::Closed` when the group is closing or closed.
+    /// Returns `RuntimeErrorKind::Poisoned` if a task panic has poisoned the group.
     pub fn spawn_critical<F>(
         &self,
         name: impl Into<TaskName>,
@@ -702,7 +703,8 @@ impl TaskGroup {
     ///
     /// # Errors
     ///
-    /// Returns an error when this task group is shutting down or closed.
+    /// Returns `RuntimeErrorKind::Closed` when the group is closing or closed.
+    /// Returns `RuntimeErrorKind::Poisoned` if a task panic has poisoned the group.
     pub fn spawn_critical_service<F>(
         &self,
         name: impl Into<TaskName>,
@@ -744,7 +746,8 @@ impl TaskGroup {
     ///
     /// # Errors
     ///
-    /// Returns an error when this task group is shutting down or closed.
+    /// Returns `RuntimeErrorKind::Closed` when the group is closing or closed.
+    /// Returns `RuntimeErrorKind::Poisoned` if a task panic has poisoned the group.
     pub fn spawn_cancellable_service<F>(&self, name: impl Into<TaskName>, future: F) -> RuntimeResult<TaskId>
     where
         F: Future<Output = ()> + Send + 'static,
