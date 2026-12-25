@@ -230,7 +230,7 @@ impl ConsumerAndProducerAdmin for RealConsumerBackend {
             self.provider()?
                 .producer_inventory(scope.revision)
                 .await
-                .map_err(query_error)
+                .map_err(producer_query_error)
         })
     }
 
@@ -243,7 +243,7 @@ impl ConsumerAndProducerAdmin for RealConsumerBackend {
             self.provider()?
                 .producer_connections(scope.revision, query)
                 .await
-                .map_err(query_error)
+                .map_err(producer_query_error)
         })
     }
 
@@ -603,6 +603,10 @@ impl AppServices {
 
 fn query_error(source: crate::infrastructure::admin_provider::ProviderFailure) -> UiError {
     provider_failure(source, "Unable to load Consumer data from the selected connection.")
+}
+
+fn producer_query_error(source: crate::infrastructure::admin_provider::ProviderFailure) -> UiError {
+    provider_failure(source, "Unable to load producer data from the selected connection.")
 }
 
 fn mutation_error(source: crate::infrastructure::admin_provider::ProviderFailure) -> UiError {

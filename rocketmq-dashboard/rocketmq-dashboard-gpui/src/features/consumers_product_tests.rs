@@ -820,7 +820,12 @@ fn producer_apply_uses_both_draft_fields_as_one_identity(cx: &mut gpui::TestAppC
         topic.update(app, |input, cx| input.set_value("orders-v2", window, cx));
     });
     draw(&root, cx, 1440., 960.);
-    click_debug(cx, "producer-sheet-apply-query");
+    assert!(cx.debug_bounds("producer-draft-changed").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!cx.update(|window, app| window.has_active_sheet(app)));
+    draw(&root, cx, 1440., 960.);
+    click_debug(cx, "producer-apply-query");
     assert!(cx.read(|app| producers.read(app).store.selected_client.is_none()));
     assert!(!cx.update(|window, app| window.has_active_sheet(app)));
     assert_eq!(fake.calls().producer_connections.len(), 2);

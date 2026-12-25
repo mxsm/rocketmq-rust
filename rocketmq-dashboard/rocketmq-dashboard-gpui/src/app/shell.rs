@@ -484,7 +484,7 @@ impl RocketmqDashboard {
                 div().size_full().child(self.legacy_pages.consumers.clone()),
             ),
             PageCapability::Producers => (
-                "Inspect discovered Producer groups and apply an explicit Topic + Group client query.",
+                "Find a producer group and query its client connections for one Topic.",
                 div().size_full().child(self.legacy_pages.producers.clone()),
             ),
             PageCapability::Messages => (
