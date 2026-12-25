@@ -34,7 +34,7 @@ use sha2::Digest;
 use sha2::Sha256;
 use uuid::Uuid;
 
-use super::model::AlertIngestionOutcome;
+use super::model::AlertIngestionReceipt;
 use super::model::AlertmanagerAlert;
 use super::model::AlertmanagerWebhook;
 use super::model::ClusterIncidentHealth;
@@ -90,7 +90,7 @@ impl AlertingService {
         auth: &AuthContext,
         webhook: &AlertmanagerWebhook,
         correlation_id: CorrelationId,
-    ) -> Result<Vec<AlertIngestionOutcome>, ControlPlaneRequestFailure> {
+    ) -> Result<Vec<AlertIngestionReceipt>, ControlPlaneRequestFailure> {
         webhook.validate()?;
         if !auth.clusters.contains(&webhook.cluster_id) {
             return Err(ControlPlaneRequestFailure::forbidden(
@@ -99,12 +99,12 @@ impl AlertingService {
             ));
         }
         let received_at = Utc::now();
-        let mut outcomes = Vec::with_capacity(webhook.alerts.len());
+        let mut receipts = Vec::with_capacity(webhook.alerts.len());
         for alert in &webhook.alerts {
             let event = normalize_alertmanager(auth, webhook, alert, received_at)?;
-            outcomes.push(self.persist_and_correlate(auth, event, correlation_id).await?);
+            receipts.push(self.persist_and_correlate(auth, event, correlation_id).await?);
         }
-        Ok(outcomes)
+        Ok(receipts)
     }
 
     pub(crate) async fn ingest_integration_event(
@@ -112,7 +112,7 @@ impl AlertingService {
         auth: &AuthContext,
         request: &IntegrationEventRequest,
         correlation_id: CorrelationId,
-    ) -> Result<AlertIngestionOutcome, ControlPlaneRequestFailure> {
+    ) -> Result<AlertIngestionReceipt, ControlPlaneRequestFailure> {
         request.validate()?;
         if !auth.clusters.contains(&request.cluster_id) {
             return Err(ControlPlaneRequestFailure::forbidden(
@@ -129,7 +129,7 @@ impl AlertingService {
         auth: &AuthContext,
         request: &IntegrationEventRequest,
         correlation_id: CorrelationId,
-    ) -> Result<AlertIngestionOutcome, ControlPlaneRequestFailure> {
+    ) -> Result<AlertIngestionReceipt, ControlPlaneRequestFailure> {
         request.validate_unified_alert()?;
         if !auth.clusters.contains(&request.cluster_id) {
             return Err(ControlPlaneRequestFailure::forbidden(
@@ -219,7 +219,7 @@ impl AlertingService {
         auth: &AuthContext,
         event: AlertEvent,
         correlation_id: CorrelationId,
-    ) -> Result<AlertIngestionOutcome, ControlPlaneRequestFailure> {
+    ) -> Result<AlertIngestionReceipt, ControlPlaneRequestFailure> {
         let alert_id = self.repository.store_alert(&event).await?;
         let stored = StoredAlert {
             event,
@@ -256,7 +256,7 @@ impl AlertingService {
             correlation_id,
             occurred_at: stored.event.received_at,
         });
-        Ok(AlertIngestionOutcome {
+        Ok(AlertIngestionReceipt {
             schema_version: "rocketmq-sre.alert-ingestion.v1",
             incident_id: result.incident_id,
             alert_ids: vec![stored.persisted_id],

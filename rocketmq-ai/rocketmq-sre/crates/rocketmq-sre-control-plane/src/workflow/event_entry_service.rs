@@ -56,12 +56,12 @@ impl UnifiedEventEntryService {
         }
 
         let result = if let Some(alert_request) = request.alert_request() {
-            let outcome = self
+            let receipt = self
                 .alerting
                 .ingest_unified_alert_event(auth, &alert_request, correlation_id)
                 .await?;
             self.repository
-                .record_alert_event_entry(auth, request, &request_hash, outcome.incident_id, correlation_id)
+                .record_alert_event_entry(auth, request, &request_hash, receipt.incident_id, correlation_id)
                 .await?
         } else {
             self.repository
