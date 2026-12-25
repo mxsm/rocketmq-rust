@@ -21,9 +21,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::{
-    IconName, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    scroll::ScrollableElement as _,
+    IconName, Sizable as _, StyledExt as _, button::ButtonVariants as _, scroll::ScrollableElement as _,
     tooltip::Tooltip,
 };
 use rocketmq_dashboard_common::{ConsumerProgress, ConsumerProgressRow};
@@ -32,6 +30,7 @@ use super::{ConsumerDetail, ConsumerDetailIntent, observation_notice};
 use crate::{
     components::{
         figures::{self, figure, grouped},
+        focus_button::focus_button,
         list_panel::{Paging, option_row},
     },
     features::{audit_presentation::timestamp, consumers::observed_value},
@@ -204,7 +203,7 @@ impl ConsumerDetail {
                 tab: TopicTab::Overview,
             });
         let open = route.map(|route| {
-            Button::new("consumer-progress-open-topic")
+            focus_button("consumer-progress-open-topic")
                 .debug_selector(|| "consumer-progress-open-topic".to_owned())
                 .label(tr("Open Topic"))
                 .icon(IconName::ExternalLink)
@@ -218,7 +217,7 @@ impl ConsumerDetail {
             .flex_wrap()
             .gap_1()
             .child(
-                Button::new("consumer-progress-query-messages")
+                focus_button("consumer-progress-query-messages")
                     .debug_selector(|| "consumer-progress-query-messages".to_owned())
                     .label(tr("Query messages"))
                     .icon(IconName::ExternalLink)
@@ -239,7 +238,7 @@ impl ConsumerDetail {
                 let tooltip = item.topic.to_owned();
                 option_row(("consumer-progress-topic", index), item.topic == selected, cx)
                     .debug_selector(move || selector.clone())
-                    .child(div().flex_1().min_w_0().truncate().child(item.topic.to_owned()))
+                    .child(div().flex_1().min_w_0().one_line().child(item.topic.to_owned()))
                     .child(
                         div()
                             .flex_none()
@@ -289,7 +288,7 @@ impl ConsumerDetail {
             .text_sm()
             .text_color(palette.auxiliary_text)
             .children(broker.map(str::to_owned));
-        let toggle = Button::new("consumer-progress-all-queues")
+        let toggle = focus_button("consumer-progress-all-queues")
             .debug_selector(|| "consumer-progress-all-queues".to_owned())
             .label(if all {
                 tr("Show queues with lag only").to_owned()
@@ -439,7 +438,7 @@ fn render_bars(rows: &[&ConsumerProgressRow], with_broker: bool, cx: &gpui::App)
                 .when(with_broker, |bar| {
                     bar.child(
                         div()
-                            .truncate()
+                            .one_line()
                             .text_color(palette.auxiliary_text)
                             .child(row.broker_name.clone()),
                     )
@@ -478,7 +477,7 @@ fn render_offsets(rows: &[&ConsumerProgressRow], pager: Option<Div>, cx: &gpui::
                 .border_color(palette.rule)
                 .child(
                     line()
-                        .child(div().flex_1().min_w_0().truncate().child(row.broker_name.clone()))
+                        .child(div().flex_1().min_w_0().one_line().child(row.broker_name.clone()))
                         .child(cell(44.).child(row.queue_id.to_string()))
                         .child(cell(104.).child(offset(row.broker_offset)))
                         .child(cell(104.).child(offset(row.consumer_offset)))

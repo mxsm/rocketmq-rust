@@ -15,17 +15,14 @@
 //! Layout of the operations settings.
 
 use gpui::Div;
-use gpui_component::{
-    IconName, Sizable as _,
-    checkbox::Checkbox,
-    tab::{Tab, TabBar},
-};
+use gpui_component::{IconName, Sizable as _, checkbox::Checkbox, tab::TabBar};
 
 use super::*;
 use crate::components::{
     app_shell::{ShellLayout, page_gutter},
     endpoints::{self, EndpointRow},
     figures::fact,
+    focus_button::{FocusBorder as _, MainAction as _, focus_button, focus_tab},
     list_panel::card,
     states::NoticeTone,
     status_badge,
@@ -46,10 +43,10 @@ impl OpsView {
     fn render_environments(&self, cx: &mut Context<Self>) -> Div {
         let palette = cx.palette();
         let name = self.environment_name_input.read(cx).value();
-        let create = Button::new("create-environment")
+        let create = focus_button("create-environment")
             .debug_selector(|| "create-environment".to_owned())
             .label(tr("Create environment…"))
-            .primary()
+            .main_action()
             .disabled(self.busy || self.environments.is_none() || name.trim().is_empty())
             .on_click(cx.listener(|this, _, window, cx| this.request_create_environment(window, cx)));
         let mut rows = div().w_full();
@@ -118,7 +115,7 @@ impl OpsView {
                                 .child(connection),
                         )
                         .child(
-                            Button::new(("switch-environment", index))
+                            focus_button(("switch-environment", index))
                                 .debug_selector(move || format!("switch-environment-{index}"))
                                 .label(tr("Switch…"))
                                 .small()
@@ -186,7 +183,7 @@ impl OpsView {
             };
             let switch = {
                 let address = address.clone();
-                Button::new(("switch-nameserver", index))
+                focus_button(("switch-nameserver", index))
                     .debug_selector(move || format!("switch-nameserver-{index}"))
                     .label(tr("Set current…"))
                     .small()
@@ -196,7 +193,7 @@ impl OpsView {
             };
             let remove = {
                 let address = address.clone();
-                Button::new(("remove-nameserver", index))
+                focus_button(("remove-nameserver", index))
                     .debug_selector(move || format!("remove-nameserver-{index}"))
                     .label(tr("Remove…"))
                     .small()
@@ -219,13 +216,13 @@ impl OpsView {
             &self.endpoint_input,
             self.busy,
             vec![
-                Button::new("add-nameserver")
+                focus_button("add-nameserver")
                     .debug_selector(|| "add-nameserver".into())
                     .label(tr("Add"))
-                    .primary()
+                    .main_action()
                     .disabled(self.busy || empty)
                     .on_click(cx.listener(|this, _, window, cx| this.add_nameserver(window, cx))),
-                Button::new("reset-nameserver-draft")
+                focus_button("reset-nameserver-draft")
                     .debug_selector(|| "reset-nameserver-draft".into())
                     .label(tr("Reset"))
                     .ghost()
@@ -259,7 +256,7 @@ impl OpsView {
                         .child(tr("Add another NameServer before you remove the current one.")),
                 )
             });
-        let check = Button::new("check-all-nameservers")
+        let check = focus_button("check-all-nameservers")
             .debug_selector(|| "check-all-nameservers".into())
             .label(tr("Check all"))
             .small()
@@ -310,6 +307,7 @@ impl OpsView {
         };
         let tls = option(
             Checkbox::new("toggle-tls")
+                .focus_border()
                 .debug_selector(|| "toggle-tls".into())
                 .text_sm()
                 .label(tr("Use TLS"))
@@ -327,6 +325,7 @@ impl OpsView {
         );
         let vip = option(
             Checkbox::new("toggle-vip")
+                .focus_border()
                 .debug_selector(|| "toggle-vip".into())
                 .text_sm()
                 .label(tr("Use the VIP channel"))
@@ -361,13 +360,13 @@ impl OpsView {
 
     fn transport_actions(&self, cx: &mut Context<Self>) -> Div {
         actions([
-            Button::new("save-transport")
+            focus_button("save-transport")
                 .debug_selector(|| "save-transport".into())
                 .label(tr("Save"))
-                .primary()
+                .main_action()
                 .disabled(self.busy || !self.transport_dirty)
                 .on_click(cx.listener(|this, _, window, cx| this.save_transport(window, cx))),
-            Button::new("discard-transport")
+            focus_button("discard-transport")
                 .debug_selector(|| "discard-transport".into())
                 .label(tr("Discard changes"))
                 .ghost()
@@ -391,7 +390,7 @@ impl OpsView {
         let mut buttons = Vec::new();
         if enabled && self.local_authenticated {
             buttons.push(
-                Button::new("security-sign-out")
+                focus_button("security-sign-out")
                     .debug_selector(|| "security-sign-out".into())
                     .label(tr("Sign out"))
                     .outline()
@@ -400,16 +399,16 @@ impl OpsView {
             );
         } else if enabled {
             buttons.push(
-                Button::new("security-sign-in")
+                focus_button("security-sign-in")
                     .debug_selector(|| "security-sign-in".into())
                     .label(tr("Sign in"))
-                    .primary()
+                    .main_action()
                     .disabled(self.busy)
                     .on_click(cx.listener(|this, _, _, cx| this.request_sign_in(cx))),
             );
         }
         buttons.push(
-            Button::new("toggle-local-auth")
+            focus_button("toggle-local-auth")
                 .debug_selector(|| "toggle-local-auth".into())
                 .label(if enabled {
                     tr("Disable sign-in…")
@@ -463,7 +462,7 @@ impl OpsView {
                 tr_format!("%{name} (optional)", name = ADMIN_SECURITY_TOKEN_ENV),
                 cx,
             ))
-            .child(actions([Button::new("toggle-admin-credential-source")
+            .child(actions([focus_button("toggle-admin-credential-source")
                 .debug_selector(|| "toggle-admin-credential-source".into())
                 .label(tr(label))
                 .outline()
@@ -494,7 +493,7 @@ impl OpsView {
                         cx,
                     )
                     .child(
-                        Button::new("ops-show-transport")
+                        focus_button("ops-show-transport")
                             .debug_selector(|| "ops-show-transport".into())
                             .label(tr("Show"))
                             .small()
@@ -514,7 +513,7 @@ impl OpsView {
                 .debug_selector(|| "ops-error".into())
                 .when(error.is_retryable(), |notice| {
                     notice.child(
-                        Button::new("ops-error-reload")
+                        focus_button("ops-error-reload")
                             .debug_selector(|| "ops-error-reload".into())
                             .label(tr("Reload configuration"))
                             .small()
@@ -547,7 +546,7 @@ impl OpsView {
                     .selected_index(selected)
                     .children(
                         SECTIONS.map(|(_, name, label)| {
-                            Tab::new().label(tr(label)).debug_selector(move || name.to_owned())
+                            focus_tab().label(tr(label)).debug_selector(move || name.to_owned())
                         }),
                     )
                     .on_click(cx.listener(|this, index: &usize, window, cx| {
@@ -557,7 +556,7 @@ impl OpsView {
                     })),
             )
             .child(
-                Button::new("ops-reload")
+                focus_button("ops-reload")
                     .debug_selector(|| "ops-reload".into())
                     .icon(IconName::Redo)
                     .label(tr("Reload configuration"))

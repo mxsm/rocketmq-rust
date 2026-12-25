@@ -27,13 +27,16 @@ use gpui::{
     Pixels, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    IconName, Sizable as _, StyledExt as _, TITLE_BAR_HEIGHT, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    IconName, Sizable as _, StyledExt as _, TITLE_BAR_HEIGHT, WindowExt as _, button::ButtonVariants as _,
     scroll::ScrollableElement as _,
 };
 
 use super::{app_shell::ShellLayout, table_columns::CompactList};
-use crate::{i18n::tr, theme::ActivePalette as _};
+use crate::{
+    components::focus_button::focus_button,
+    i18n::tr,
+    theme::{ActivePalette as _, NumericText as _},
+};
 
 gpui::actions!(detail, [CloseDetail]);
 
@@ -225,7 +228,7 @@ fn show_sheet<P: DetailPage>(open: &OpenDetail, window: &mut Window, cx: &mut Co
             sheet.child(body.size_full())
         };
         sheet
-            .title(div().flex_1().min_w_0().truncate().child((open.view.title)()))
+            .title(div().flex_1().min_w_0().one_line().child((open.view.title)()))
             .size(width)
             .on_close(move |_, window, cx| {
                 // The Sheet closes itself and restores focus after this callback.
@@ -313,13 +316,13 @@ pub(crate) fn split<P: DetailPage>(host: &DetailHost, list: Div, window: &mut Wi
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .one_line()
                         .font_semibold()
                         .text_color(palette.heading)
                         .child((open.view.title)()),
                 )
                 .child(
-                    Button::new("close-detail")
+                    focus_button("close-detail")
                         .debug_selector(|| "close-detail".to_owned())
                         .icon(IconName::Close)
                         .ghost()

@@ -19,11 +19,8 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    Disableable as _, IconName, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    input::Input,
-    scroll::ScrollableElement as _,
-    tab::{Tab, TabBar},
+    Disableable as _, IconName, Sizable as _, StyledExt as _, button::Button, input::Input,
+    scroll::ScrollableElement as _, tab::TabBar,
 };
 use rocketmq_dashboard_common::MessagePageExtent;
 
@@ -31,6 +28,7 @@ use super::{CandidateMode, MessageTraceView};
 use crate::{
     components::{
         app_shell::{ShellLayout, page_gutter},
+        focus_button::{MainAction as _, focus_button, focus_tab},
         list_panel::{self, field},
         states::{self, NoAction, NoticeTone},
         table_columns::{self, CompactList},
@@ -58,7 +56,7 @@ impl MessageTraceView {
         let tabs = TabBar::new("trace-modes")
             .underline()
             .selected_index(selected.unwrap_or_default())
-            .children(MODES.map(|(_, label, id)| Tab::new().label(tr(label)).debug_selector(move || id.into())))
+            .children(MODES.map(|(_, label, id)| focus_tab().label(tr(label)).debug_selector(move || id.into())))
             .on_click(cx.listener(|view, index: &usize, _, cx| {
                 if let Some((mode, ..)) = MODES.get(*index) {
                     view.set_mode(*mode, cx);
@@ -97,11 +95,11 @@ impl MessageTraceView {
                     .min_w(px(240.)),
             )
             .child(
-                Button::new("trace-find")
+                focus_button("trace-find")
                     .debug_selector(|| "trace-find".into())
                     .label(tr("Find messages"))
                     .icon(IconName::Search)
-                    .primary()
+                    .main_action()
                     .disabled(!direct)
                     .loading(matches!(
                         self.store.candidates.rows,
@@ -248,7 +246,7 @@ impl MessageTraceView {
                     id = row.identity.message_id
                 ))
         });
-        let reload = Button::new("trace-reload")
+        let reload = focus_button("trace-reload")
             .debug_selector(|| "trace-reload".into())
             .label(tr("Reload Trace"))
             .small()

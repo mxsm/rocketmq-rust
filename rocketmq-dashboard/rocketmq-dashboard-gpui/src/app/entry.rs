@@ -30,15 +30,13 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    Disableable as _, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    scroll::ScrollableElement as _,
+    Disableable as _, Sizable as _, StyledExt as _, button::ButtonVariants as _, scroll::ScrollableElement as _,
 };
 
 use super::{RocketmqDashboard, StartupState, shell::render_wordmark};
 use crate::{
     assets::APP_MARK,
-    components::{page_header, states},
+    components::{focus_button::focus_button, page_header, states},
     i18n::tr,
     theme::ActivePalette as _,
 };
@@ -142,7 +140,7 @@ impl RocketmqDashboard {
                     .justify_center()
                     .gap_1()
                     .child(
-                        Button::new("startup-storage-setup").small()
+                        focus_button("startup-storage-setup").small()
                             .debug_selector(|| "startup-storage-setup".into())
                             .label(tr("Storage setup"))
                             .ghost()
@@ -150,7 +148,7 @@ impl RocketmqDashboard {
                     )
                     .when(!retryable, |actions| {
                         actions.child(
-                            Button::new("startup-quit").small()
+                            focus_button("startup-quit").small()
                                 .debug_selector(|| "startup-quit".into())
                                 .label(tr("Quit Dashboard"))
                                 .ghost()
@@ -204,14 +202,14 @@ impl RocketmqDashboard {
                     .justify_center()
                     .gap_1()
                     .child(
-                        Button::new("login-back")
+                        focus_button("login-back")
                             .small()
                             .label(tr("Quit"))
                             .ghost()
                             .on_click(cx.listener(|_, _, window, _| window.remove_window())),
                     )
                     .child(
-                        Button::new("login-security")
+                        focus_button("login-security")
                             .small()
                             .debug_selector(|| "login-security".into())
                             .label(tr("Security settings"))
@@ -219,7 +217,7 @@ impl RocketmqDashboard {
                             .on_click(cx.listener(|this, _, _, cx| this.open_login_security(cx))),
                     )
                     .child(
-                        Button::new("login-disable-auth")
+                        focus_button("login-disable-auth")
                             .small()
                             .debug_selector(|| "login-disable-auth".into())
                             .label(tr("Disable sign-in…"))
@@ -252,7 +250,7 @@ impl RocketmqDashboard {
                     .border_b_1()
                     .border_color(palette.line)
                     .child(
-                        Button::new("security-back-to-login")
+                        focus_button("security-back-to-login")
                             .debug_selector(|| "security-back-to-login".into())
                             .icon(gpui_component::IconName::ArrowLeft)
                             .label(tr("Back"))

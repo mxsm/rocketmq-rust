@@ -50,6 +50,7 @@ project_assets! {
     "icons/cable.svg" => "icons/cable.svg",
     "icons/history.svg" => "icons/history.svg",
     "icons/layers.svg" => "icons/layers.svg",
+    "icons/log-out.svg" => "icons/log-out.svg",
     "icons/mail-warning.svg" => "icons/mail-warning.svg",
     "icons/network.svg" => "icons/network.svg",
     "icons/radio-tower.svg" => "icons/radio-tower.svg",
@@ -102,6 +103,25 @@ pub(crate) enum DashboardIcon {
     Server,
     ShieldCheck,
     Users,
+}
+
+#[cfg(test)]
+impl DashboardIcon {
+    const ALL: [Self; Self::Users as usize + 1] = [
+        Self::BellRing,
+        Self::Cable,
+        Self::History,
+        Self::Layers,
+        Self::MailWarning,
+        Self::Network,
+        Self::RadioTower,
+        Self::Route,
+        Self::LogOut,
+        Self::ScrollText,
+        Self::Server,
+        Self::ShieldCheck,
+        Self::Users,
+    ];
 }
 
 impl IconNamed for DashboardIcon {
@@ -163,7 +183,7 @@ mod tests {
     use gpui::AssetSource as _;
     use gpui_component::{IconName, IconNamed as _, ThemeMode};
 
-    use super::{APP_MARK, DashboardAssets, MetricArt, PROJECT_ASSETS};
+    use super::{APP_MARK, DashboardAssets, DashboardIcon, MetricArt, PROJECT_ASSETS};
 
     fn load(path: &str) -> Vec<u8> {
         DashboardAssets
@@ -188,6 +208,9 @@ mod tests {
             assert!(load(&art.icon().path()).starts_with(b"<svg"));
         }
         assert!(load(&IconName::LayoutDashboard.path()).starts_with(b"<svg"));
+        for icon in DashboardIcon::ALL {
+            assert!(load(&icon.path()).starts_with(b"<svg"), "{icon:?}");
+        }
     }
 
     #[test]

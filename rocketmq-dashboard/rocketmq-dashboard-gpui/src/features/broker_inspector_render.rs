@@ -30,6 +30,7 @@ use rocketmq_dashboard_common::{EndpointAvailability, filter_runtime_entries, is
 use crate::{
     components::{
         figures::{self, fact, figure},
+        focus_button::{MainAction as _, focus_button, focus_tab},
         list_panel,
         states::{self, NoticeTone},
     },
@@ -85,7 +86,7 @@ impl BrokerInspector {
     ) -> Button {
         let session = self.session_owner.clone();
         let revision = self.revision;
-        Button::new(id)
+        focus_button(id)
             .icon(IconName::Copy)
             .tooltip(tr(label))
             .xsmall()
@@ -173,7 +174,7 @@ impl BrokerInspector {
                             .position(|(tab, _)| *tab == self.active_tab)
                             .unwrap_or_default(),
                     )
-                    .children(TABS.map(|(_, label)| tr(label)))
+                    .children(TABS.map(|(_, label)| focus_tab().label(tr(label))))
                     .on_click(cx.listener(|inspector, index: &usize, _, cx| {
                         if let Some((tab, _)) = TABS.get(*index) {
                             inspector.set_tab(*tab, cx);
@@ -185,7 +186,7 @@ impl BrokerInspector {
     /// The first load, an empty answer or a failure of a resource that has no value to show.
     fn render_missing<T>(&self, resource: Resource, state: &Loadable<T>, cx: &mut Context<Self>) -> Div {
         let retry = |cx: &mut Context<Self>| {
-            Button::new(SharedString::from(format!("refresh-{}-empty", resource.key)))
+            focus_button(SharedString::from(format!("refresh-{}-empty", resource.key)))
                 .debug_selector(move || format!("refresh-{}-empty", resource.key))
                 .label(tr("Retry"))
                 .small()
@@ -289,7 +290,7 @@ impl BrokerInspector {
                 copyable: true,
             })
             .collect::<Vec<_>>();
-        let refresh = Button::new("refresh-broker-runtime")
+        let refresh = focus_button("refresh-broker-runtime")
             .label(tr("Refresh"))
             .outline()
             .disabled(matches!(state, Loadable::Refreshing(_)))
@@ -324,17 +325,17 @@ impl BrokerInspector {
             .flex()
             .gap_2()
             .child(
-                Button::new("refresh-broker-config")
+                focus_button("refresh-broker-config")
                     .label(tr("Refresh"))
                     .outline()
                     .disabled(busy || self.store.stale || matches!(state, Loadable::Refreshing(_)))
                     .on_click(cx.listener(|inspector, _, _, cx| inspector.refresh_config(false, cx))),
             )
             .child(
-                Button::new("edit-broker-config")
+                focus_button("edit-broker-config")
                     .debug_selector(|| "edit-broker-config".to_owned())
                     .label(if busy { tr("Applying…") } else { tr("Edit") })
-                    .primary()
+                    .main_action()
                     .disabled(busy || self.store.stale || !self.store.write_ready() || self.config_dialog_open)
                     .on_click(cx.listener(|inspector, _, window, cx| inspector.open_config_editor(window, cx))),
             );

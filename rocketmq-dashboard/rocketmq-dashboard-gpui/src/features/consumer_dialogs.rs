@@ -17,6 +17,7 @@
 use crate::{
     components::{
         figures::{self, fact},
+        focus_button::{FocusBorder as _, focus_button},
         form_dialog::{self, CommandForm, FormResult},
         states::{self, NoticeTone},
         target_picker::{self, TargetOption},
@@ -32,7 +33,6 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, Sizable as _,
-    button::Button,
     checkbox::Checkbox,
     input::{Input, InputState},
 };
@@ -428,6 +428,7 @@ impl ConsumerDialogForm {
                 .gap_1()
                 .child(
                     Checkbox::new(("consumer-flag", index))
+                        .focus_border()
                         .debug_selector(move || format!("consumer-flag-{index}"))
                         .label(tr(FLAGS[index]))
                         .checked(self.flags[index])
@@ -595,7 +596,7 @@ impl Render for ConsumerDialogForm {
                 .child(
                     states::notice(*tone, status.to_string(), cx).when(self.conflicted, |notice| {
                         notice.child(
-                            Button::new("consumer-reload-draft")
+                            focus_button("consumer-reload-draft")
                                 .debug_selector(|| "consumer-reload-draft".to_owned())
                                 .label(tr("Load the current version and keep my changes"))
                                 .small()
