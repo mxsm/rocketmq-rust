@@ -683,8 +683,8 @@ fn audit_saturated_terminal_queue_still_signs_out_and_retries_only_the_reserved_
 
 #[gpui::test]
 fn audit_retry_button_enters_the_owned_runtime_from_the_gpui_executor(cx: &mut gpui::TestAppContext) {
-    use gpui::{AppContext as _, Modifiers};
-    use gpui_component::Root;
+    use gpui::{AppContext as _, Modifiers, Styled as _, px};
+    use gpui_component::{Root, WindowExt as _};
 
     cx.update(gpui_component::init);
     let fixture = Fixture::new();
@@ -724,16 +724,24 @@ fn audit_retry_button_enters_the_owned_runtime_from_the_gpui_executor(cx: &mut g
     cx.run_until_parked();
     cx.update(|window, app| {
         crate::components::toast::ToastHost::error("Broker configuration update failed", window, app);
+        // Keep the toast's unclipped hitbox across the button for the entire slide animation.
+        window
+            .notifications(app)
+            .last()
+            .expect("error toast queued")
+            .update(app, |toast, _| {
+                toast.style().margin.top = Some(px(-96.).into());
+                toast.style().size.height = Some(px(128.).into());
+            });
     });
     cx.run_until_parked();
     let bounds = cx
         .debug_bounds("retry-audit-write")
         .expect("persistent warning offers audit-only retry");
-    let toast = cx.debug_bounds("toast-message").expect("the toast is visible");
-    // The toast slides down into place from 45 pixels above it.
+    let toast = cx.debug_bounds("toast-message").expect("the error toast is present");
     assert!(
-        toast.top() + gpui::px(45.) >= bounds.bottom(),
-        "a toast must not cover the audit warning: {toast:?} over {bounds:?}"
+        toast.top() < bounds.bottom(),
+        "the test must exercise an overflowing toast"
     );
     cx.simulate_click(bounds.center(), Modifiers::default());
     cx.run_until_parked();
