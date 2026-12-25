@@ -82,7 +82,12 @@ impl RequestResponseFuture {
     }
 
     pub async fn wait_response_message(&self, timeout: Duration) -> Option<Box<StoredMessage>> {
-        match tokio::time::timeout(timeout, self.notify.notified()).await {
+        // Subscribe before checking the slot so a reply racing with the check also wakes us.
+        let notified = self.notify.notified();
+        if let Some(reply) = self.get_response_msg() {
+            return Some(reply);
+        }
+        match tokio::time::timeout(timeout, notified).await {
             Ok(_) => self.get_response_msg(),
             Err(_) => {
                 self.set_cause(ClientError::timeout("request_reply_wait", timeout.as_millis() as u64));
