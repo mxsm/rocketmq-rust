@@ -658,12 +658,10 @@ impl DefaultLitePullConsumerImpl {
         Ok(BudgetedQueue::new(budget))
     }
 
-    fn enqueue_consume_request(&self, request: LitePullConsumeRequest) -> ClientResult<()> {
+    fn enqueue_consume_request(&self, request: LitePullConsumeRequest) -> Result<(), Vec<Arc<StoredMessage>>> {
         let retained_bytes = request.retained_bytes();
         match self.consume_requests.try_push_data(request, retained_bytes) {
-            rocketmq_runtime::QueueEnqueueStatus::Rejected { .. } => {
-                Err(crate::mq_client_err!("Lite pull consume request rejected"))
-            }
+            rocketmq_runtime::QueueEnqueueStatus::Rejected { item, .. } => Err(item.messages),
             rocketmq_runtime::QueueEnqueueStatus::Enqueued
             | rocketmq_runtime::QueueEnqueueStatus::Coalesced { .. }
             | rocketmq_runtime::QueueEnqueueStatus::DroppedStale { .. } => Ok(()),
@@ -2066,21 +2064,20 @@ impl DefaultLitePullConsumerImpl {
         process_queue: &Arc<crate::consumer::consumer_impl::process_queue::ProcessQueue>,
         pull_offset: i64,
     ) -> ClientResult<()> {
-        let retry_offset = messages
-            .first()
-            .map_or(pull_offset, |message| message.meta.queue_offset);
-        let cached_messages = messages.clone();
         process_queue.put_message(&messages).await;
-        if let Err(error) =
+        if let Err(rejected) =
             self.enqueue_consume_request(LitePullConsumeRequest::new(messages, mq.clone(), process_queue.clone()))
         {
+            let retry_offset = rejected
+                .first()
+                .map_or(pull_offset, |message| message.meta.queue_offset);
             self.consume_request_flow_control_times.fetch_add(1, Ordering::Relaxed);
-            process_queue.discard_rejected_batch(&cached_messages);
+            process_queue.discard_rejected_batch(&rejected);
             process_queue.set_consuming(false);
             self.assigned_message_queue
                 .update_pull_offset(mq, retry_offset, process_queue)
                 .await;
-            return Err(error);
+            return Err(crate::mq_client_err!("Lite pull consume request rejected"));
         }
         Ok(())
     }
