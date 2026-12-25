@@ -380,13 +380,6 @@ impl Render for MessagesView {
             .flex()
             .flex_col()
             .gap_3()
-            .when(!direct, |page| {
-                page.child(states::notice(
-                    NoticeTone::Info,
-                    tr("Messages require NameServer Direct scope; Proxy forwarding is unavailable."),
-                    cx,
-                ))
-            })
             .children(self.render_consumed(cx))
             .child(self.render_query(direct, cx))
             .child(detail_host::split(&self.detail_host, results, window, cx))

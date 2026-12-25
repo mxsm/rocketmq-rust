@@ -297,13 +297,6 @@ impl Render for MessageTraceView {
             .flex()
             .flex_col()
             .gap_3()
-            .when(!direct, |page| {
-                page.child(states::notice(
-                    NoticeTone::Info,
-                    tr("Trace is unavailable in Proxy scope; no forwarding capability is configured."),
-                    cx,
-                ))
-            })
             .child(self.render_query(direct, cx));
         let candidates = self.render_candidates(stacked, cx);
         let records = self.render_records(direct, stacked, cx);

@@ -25,6 +25,8 @@ use gpui_component::{
     popover::Popover,
 };
 
+use rocketmq_dashboard_common::ConnectionScope;
+
 use super::RocketmqDashboard;
 use crate::{
     assets::{APP_MARK, DashboardIcon},
@@ -32,7 +34,8 @@ use crate::{
         app_shell::{FOLDED_SIDEBAR, ShellLayout, SidebarFolded, uses_fixed_sidebar},
         page_header,
         sidebar::navigation,
-        theme_toggle,
+        states::{self, NoticeTone},
+        status_badge, theme_toggle,
         topbar::ConnectionSummary,
     },
     i18n::{LiveTooltip as _, tr},
@@ -154,7 +157,7 @@ impl RocketmqDashboard {
                     .flex()
                     .flex_col()
                     .child(self.render_topbar(layout, window, cx))
-                    .child(self.render_page_content(layout, cx)),
+                    .child(self.render_page_content(layout, window, cx)),
             )
     }
 
@@ -408,6 +411,12 @@ impl RocketmqDashboard {
                             .font_medium()
                             .child(environment),
                     )
+                    .when(summary.uses_proxy(), |trigger| {
+                        trigger.child(
+                            status_badge::render("Proxy", status_badge::BadgeTone::Neutral, cx)
+                                .debug_selector(|| "topbar-scope".to_owned()),
+                        )
+                    })
                     .child(
                         Icon::new(IconName::ChevronDown)
                             .size(px(13.))
@@ -460,7 +469,43 @@ impl RocketmqDashboard {
             )
     }
 
-    fn render_page_content(&self, layout: ShellLayout, cx: &mut Context<Self>) -> gpui::Div {
+    /// Says why a page cannot read with the query scope of this environment, and where to change it.
+    fn render_scope_notice(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let config = self.services.connection_state().config;
+        if config.scope != ConnectionScope::Proxy {
+            return None;
+        }
+        let capability = self.current_page_capability();
+        let (tone, text) = if capability.needs_nameserver_scope() {
+            (
+                NoticeTone::Info,
+                tr(
+                    "This page reads only through the NameServer. It is not available while consumer queries use a Proxy.",
+                ),
+            )
+        } else if capability == PageCapability::Consumers && config.current_proxy.is_none() {
+            (
+                NoticeTone::Warning,
+                tr("No Proxy is selected. Consumer queries never fall back to the NameServer on their own."),
+            )
+        } else {
+            return None;
+        };
+        Some(
+            states::notice(tone, text, cx)
+                .debug_selector(|| "scope-notice".to_owned())
+                .child(
+                    Button::new("scope-notice-open")
+                        .debug_selector(|| "scope-notice-open".to_owned())
+                        .label(tr("Proxy settings"))
+                        .small()
+                        .outline()
+                        .on_click(cx.listener(|this, _, window, cx| this.navigate(AppRoute::Proxy, window, cx))),
+                ),
+        )
+    }
+
+    fn render_page_content(&self, layout: ShellLayout, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let route = self.history.current().clone();
         let (description, body) = match self.current_page_capability() {
             PageCapability::Dashboard => (
@@ -554,6 +599,14 @@ impl RocketmqDashboard {
                         .pb_3()
                         .child(page_header::render(route.title(), description, actions, cx)),
                 )
+                .children(self.render_scope_notice(cx).map(|notice| {
+                    // The wrapped text needs a definite width to get its height.
+                    div()
+                        .flex_none()
+                        .px(layout.gutter)
+                        .pb_3()
+                        .child(notice.w(layout.content_width(window, cx)))
+                }))
                 .child(
                     div()
                         .w_full()

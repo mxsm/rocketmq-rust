@@ -675,6 +675,28 @@ fn real_service_endpoint_mutations_require_explicit_replacement_but_allow_inacti
             .await
             .expect("inactive current proxy may be deleted");
         assert!(services.connection_state().config.proxies.is_empty());
+
+        // Returning to the NameServer keeps the Proxy and its selection.
+        for mutation in [
+            ConfigMutation::AddProxy("second:8080".into()),
+            ConfigMutation::SwitchProxy("second:8080".into()),
+        ] {
+            let (progress, _updates) = tokio::sync::mpsc::unbounded_channel();
+            services
+                .mutate_with_progress(mutation, progress)
+                .await
+                .expect("use a proxy");
+        }
+        assert_eq!(services.connection_state().config.scope, ConnectionScope::Proxy);
+        let (progress, _updates) = tokio::sync::mpsc::unbounded_channel();
+        services
+            .mutate_with_progress(ConfigMutation::UseNameServer, progress)
+            .await
+            .expect("explicit return to the NameServer");
+        let config = services.connection_state().config;
+        assert_eq!(config.scope, ConnectionScope::NameServer);
+        assert_eq!(config.proxies, ["second:8080"]);
+        assert_eq!(config.current_proxy.as_deref(), Some("second:8080"));
     });
     runtime.shutdown_runtime_blocking().expect("shutdown");
 }

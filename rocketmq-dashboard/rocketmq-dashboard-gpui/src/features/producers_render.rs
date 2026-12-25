@@ -463,13 +463,6 @@ impl Render for ProducersView {
             .flex()
             .flex_col()
             .gap_3()
-            .when(!supported, |page| {
-                page.child(states::notice(
-                    NoticeTone::Info,
-                    tr("Producer discovery and client inspection require NameServer Direct scope in connection settings."),
-                    cx,
-                ))
-            })
             .when(partial, |page| {
                 page.child(states::notice(
                     NoticeTone::Warning,

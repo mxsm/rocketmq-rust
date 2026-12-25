@@ -16,6 +16,7 @@ _version: 2
 "1 queue": {zh-CN: "1 个队列"}
 "A Consumer group can be created only with a direct connection and after every Broker was found.": {zh-CN: "只有使用直连并发现所有 Broker 后，才能创建消费者组。"}
 "A system Topic cannot be changed here.": {zh-CN: "此处不能修改系统主题。"}
+"Add an endpoint as host:port. The queries do not use it until you set it as the current one.": {zh-CN: "以 host:port 形式添加端点。设为当前端点之前，查询不会使用它。"}
 "Addresses": {zh-CN: "地址数"}
 "All categories": {zh-CN: "所有类别"}
 "All connections": {zh-CN: "所有连接状态"}
@@ -30,6 +31,7 @@ _version: 2
 "Broker applied configuration in memory (%{previous_generation} → %{generation}), but persistence is %{persistence}. This is not a durable success; this command cannot be replayed. Close and refresh before a new reviewed command.": {zh-CN: "Broker 已在内存中应用配置（%{previous_generation} → %{generation}），持久化状态为 %{persistence}，尚不能确认持久化成功。不能重复执行此命令，请先关闭并刷新，再核对新命令。"}
 "Broker did not apply this command: persistence is %{persistence} at version %{generation}. Resolve Broker persistence before a new reviewed command.": {zh-CN: "Broker 未应用此命令：版本 %{generation} 的持久化状态为 %{persistence}。请先解决 Broker 的持久化问题，再核对新命令。"}
 "Broker value: %{value}": {zh-CN: "Broker 当前值：%{value}"}
+"Brokers listed by NameServer %{address}": {zh-CN: "NameServer %{address} 列出的 Broker"}
 "Brokers report only these fields. They do not report the status, the throughput or the last activity of a client.": {zh-CN: "Broker 只上报这些字段，不上报客户端的状态、吞吐量或最近活动时间。"}
 "Category": {zh-CN: "类别"}
 "Change": {zh-CN: "变更"}
@@ -52,8 +54,10 @@ _version: 2
 "Clusters": {zh-CN: "集群"}
 "Complete observation": {zh-CN: "观测完整"}
 "Configuration and diagnostics use verified Broker Direct targets. Mutation capability follows the configured connection.": {zh-CN: "配置和诊断使用已核实的直连 Broker。能否进行变更取决于当前连接配置。"}
+"Configuration read: %{scope}": {zh-CN: "配置读取：%{scope}"}
 "Configuration saved (version %{previous_generation} → %{generation}), but it could not be loaded again: %{error} The form does not send it again.": {zh-CN: "配置已保存（版本 %{previous_generation} → %{generation}），但无法重新加载：%{error} 此表单不会再次提交。"}
 "Configuration saved. Version %{previous_generation} → %{generation}.": {zh-CN: "配置已保存，版本 %{previous_generation} → %{generation}。"}
+"Configuration, diagnostics and other pages": {zh-CN: "配置、诊断与其他页面"}
 "Connected": {zh-CN: "已连接"}
 "Connected clients": {zh-CN: "已连接的客户端"}
 "Connection check": {zh-CN: "连接检查"}
@@ -64,10 +68,15 @@ _version: 2
 "Consume type: %{kind}": {zh-CN: "消费类型：%{kind}"}
 "ConsumeType": {zh-CN: "消费类型"}
 "Consumed up to %{time}": {zh-CN: "已消费至 %{time}"}
+"Consumer changes, topology, producers, messages, traces, dead letters and access control": {zh-CN: "消费者变更、拓扑、生产者、消息、轨迹、死信与访问控制"}
 "Consumer group": {zh-CN: "消费者组"}
 "Consumer group details": {zh-CN: "消费者组详情"}
 "Consumer group: %{group}": {zh-CN: "消费者组：%{group}"}
+"Consumer list, clients and progress": {zh-CN: "消费者列表、客户端与进度"}
 "Consumer offset": {zh-CN: "消费偏移量"}
+"Consumer queries go through this Proxy. Pages that read only through the NameServer are not available until you return to it. Running reads are dropped. A write is never sent again.": {zh-CN: "消费者查询将通过此 Proxy 进行。只能通过 NameServer 读取的页面在返回之前不可用。正在进行的读取会被丢弃，写操作不会重发。"}
+"Consumer queries go to the Brokers that this NameServer lists. The Proxy endpoints stay saved. Running reads are dropped.": {zh-CN: "消费者查询将直接访问此 NameServer 列出的 Broker。Proxy 端点仍会保留，正在进行的读取会被丢弃。"}
+"Consumer queries use the endpoint that you choose. Running reads are dropped. A write is never sent again.": {zh-CN: "消费者查询将使用你选择的端点。正在进行的读取会被丢弃，写操作不会重发。"}
 "Consumer reads: %{scope}": {zh-CN: "消费者读取范围：%{scope}"}
 "Consumption": {zh-CN: "消费"}
 "Copy Topic name": {zh-CN: "复制主题名称"}
@@ -148,6 +157,8 @@ _version: 2
 "No Broker reported a producer group.": {zh-CN: "没有 Broker 上报生产者组。"}
 "No Broker serves this Topic": {zh-CN: "没有 Broker 提供此主题"}
 "No Consumer groups match the applied filters.": {zh-CN: "没有符合当前筛选条件的消费者组。"}
+"No Proxy is selected. Consumer queries never fall back to the NameServer on their own.": {zh-CN: "尚未选择 Proxy。消费者查询不会自动回退到 NameServer。"}
+"No Proxy selected": {zh-CN: "未选择 Proxy"}
 "No Topic was found. Enter the Topic.": {zh-CN: "未发现主题，请手动输入。"}
 "No Topics match the applied filters.": {zh-CN: "没有符合当前筛选条件的主题。"}
 "No access": {zh-CN: "无权限"}
@@ -169,6 +180,7 @@ _version: 2
 "None reported": {zh-CN: "未上报"}
 "Normal": {zh-CN: "普通"}
 "Not applied": {zh-CN: "未应用"}
+"Not checked": {zh-CN: "未检查"}
 "Not found": {zh-CN: "未找到"}
 "Not started, because a check failed": {zh-CN: "未开始，检查未通过"}
 "Nothing was changed.": {zh-CN: "未做任何变更。"}
@@ -199,10 +211,11 @@ _version: 2
 "Press Search to apply the filters.": {zh-CN: "点击“搜索”以应用筛选条件。"}
 "Process queues (bounded)": {zh-CN: "处理队列（限制显示数量）"}
 "Producer client": {zh-CN: "生产者客户端"}
-"Producer discovery and client inspection require NameServer Direct scope in connection settings.": {zh-CN: "查看生产者及其客户端需要在连接设置中选择 NameServer 直连。"}
 "Producer group": {zh-CN: "生产者组"}
 "Producer groups": {zh-CN: "生产者组"}
 "Progress": {zh-CN: "进度"}
+"Proxy endpoints": {zh-CN: "Proxy 端点"}
+"Proxy settings": {zh-CN: "Proxy 设置"}
 "Proxy · %{address}": {zh-CN: "Proxy · %{address}"}
 "Query clients": {zh-CN: "查询客户端"}
 "Query messages": {zh-CN: "查询消息"}
@@ -212,14 +225,18 @@ _version: 2
 "Queue statistics": {zh-CN: "队列统计"}
 "Queues": {zh-CN: "队列数"}
 "Queues with lag": {zh-CN: "有积压的队列"}
+"Read from the Brokers": {zh-CN: "改为直接读取 Broker"}
 "Read only": {zh-CN: "只读"}
-"Read only in the configured connection scope. Choose NameServer Direct in connection settings to mutate.": {zh-CN: "当前连接范围仅供读取。如需执行变更，请在连接设置中选择 NameServer 直连。"}
 "Read": {zh-CN: "读队列"}
+"Read only while consumer queries use a Proxy. Return to the NameServer to change something.": {zh-CN: "消费者查询使用 Proxy 时只能查看。如需修改，请先返回 NameServer。"}
 "Read queues": {zh-CN: "读队列"}
 "Read queues (1–128)": {zh-CN: "读队列数（1–128）"}
+"Read through the Proxy": {zh-CN: "改为通过 Proxy 读取"}
 "Read, write": {zh-CN: "可读写"}
 "Read-only details truncated to the display budget.": {zh-CN: "只读详情超出显示上限，已截断。"}
 "Records this message in the trace Topic of the cluster.": {zh-CN: "将这条消息记录到集群的轨迹主题。"}
+"Remove Proxy": {zh-CN: "移除 Proxy"}
+"Remove the current Proxy": {zh-CN: "移除当前 Proxy"}
 "Reset consumer offset": {zh-CN: "重置消费偏移量"}
 "Reset offset": {zh-CN: "重置偏移量"}
 "Reset to (UTC, YYYY-MM-DD HH:MM:SS or milliseconds)": {zh-CN: "重置到（UTC，YYYY-MM-DD HH:MM:SS 或毫秒时间戳）"}
@@ -229,6 +246,8 @@ _version: 2
 "Retry queues": {zh-CN: "重试队列数"}
 "Retry queues (0 or greater)": {zh-CN: "重试队列数（至少为 0）"}
 "Retry queues must be a non-negative integer.": {zh-CN: "重试队列数必须是非负整数。"}
+"Return to the NameServer": {zh-CN: "返回 NameServer"}
+"Return to the NameServer…": {zh-CN: "返回 NameServer…"}
 "Route": {zh-CN: "路由"}
 "Running Info subscriptions": {zh-CN: "运行信息中的订阅"}
 "Running Info · Direct": {zh-CN: "运行信息 · 直连"}
@@ -264,12 +283,12 @@ _version: 2
 "Submitting the reviewed exact targets…": {zh-CN: "正在向已核对的目标提交…"}
 "Subscribed Topics": {zh-CN: "订阅的主题"}
 "Subscriptions": {zh-CN: "订阅"}
-"Switch query scope": {zh-CN: "切换查询范围"}
 "System flag": {zh-CN: "系统标志"}
 "Tag": {zh-CN: "标签"}
 "The Broker already has these values.": {zh-CN: "该 Broker 已是这些值。"}
 "The Brokers are checked right before the Topic is created. Another client can still create the same Topic at that moment.": {zh-CN: "创建前会检查各 Broker。其他客户端仍可能恰好同时创建同名主题。"}
 "The Brokers have different values for: %{fields}": {zh-CN: "各 Broker 的以下配置不一致：%{fields}"}
+"The Dashboard does not check whether a Proxy answers. A failed consumer query shows its own reason.": {zh-CN: "控制台不检查 Proxy 是否响应。消费者查询失败时会显示具体原因。"}
 "The NameServers have no route for the Topic. Check its name.": {zh-CN: "NameServer 上没有该主题的路由，请检查名称。"}
 "The Topic identity cannot be represented as a route.": {zh-CN: "无法将此主题标识转换为路由。"}
 "The Topic is absent from the authoritative inventory.": {zh-CN: "权威清单中没有此主题。"}
@@ -281,6 +300,7 @@ _version: 2
 "The Topic was created.": {zh-CN: "主题已创建。"}
 "The Topic was deleted.": {zh-CN: "主题已删除。"}
 "The Topic was not observed in the partial inventory; presence remains unverified.": {zh-CN: "在不完整的清单中未观测到此主题，其存在性仍待核实。"}
+"The answer could not be read.": {zh-CN: "无法解析返回结果。"}
 "The body is cleared when this dialog closes.": {zh-CN: "关闭此对话框时会清除正文。"}
 "The change was applied everywhere.": {zh-CN: "变更已全部生效。"}
 "The clients are unknown": {zh-CN: "客户端情况未知"}
@@ -290,6 +310,8 @@ _version: 2
 "The data is incomplete: %{failed} of %{total} targets did not answer.": {zh-CN: "数据不完整：%{total} 个目标中有 %{failed} 个未响应。"}
 "The delete form has no editable configuration.": {zh-CN: "删除表单没有可编辑的配置。"}
 "The earlier result is still shown.": {zh-CN: "仍显示之前的结果。"}
+"The endpoint does not support this read.": {zh-CN: "端点不支持此读取。"}
+"The endpoint gave no result for this group.": {zh-CN: "端点没有返回该消费者组的结果。"}
 "The exact Topic identity is invalid.": {zh-CN: "指定的主题标识无效。"}
 "The form shows the current Broker values. Only the Brokers that refused the change are left. Review every field and apply again.": {zh-CN: "表单已显示 Broker 的当前值，仅保留拒绝变更的 Broker。请核对各字段后重新应用。"}
 "The group continues from the first message at or after this time. Messages can be consumed again, or passed over when the time is later than the current progress. Older Brokers only move offsets back.": {zh-CN: "消费者组将从该时间起的第一条消息继续消费。消息可能被重复消费；如果该时间晚于当前进度，中间的消息会被跳过。旧版本 Broker 只能回退偏移量。"}
@@ -308,6 +330,8 @@ _version: 2
 "This Topic cannot be changed because some of its properties are unknown.": {zh-CN: "该主题的部分属性未知，因此不能修改。"}
 "This command has already been submitted. Close and reload before a new command.": {zh-CN: "此命令已提交。执行新命令前请关闭并重新加载。"}
 "This group has no consumer offsets.": {zh-CN: "此消费者组没有消费偏移量。"}
+"This page reads only through the NameServer. It is not available while consumer queries use a Proxy.": {zh-CN: "本页只能通过 NameServer 读取，消费者查询使用 Proxy 时不可用。"}
+"This read was not requested.": {zh-CN: "尚未请求此读取。"}
 "Time of the consumed message is unknown": {zh-CN: "已消费消息的时间未知"}
 "Topic %{topic} · Producer group %{group}": {zh-CN: "主题 %{topic} · 生产者组 %{group}"}
 "Topic details": {zh-CN: "主题详情"}
@@ -324,10 +348,13 @@ _version: 2
 "Unordered": {zh-CN: "无序"}
 "Unspecified": {zh-CN: "未指定"}
 "Unverified — the current inventory is partial; absence is not authoritative and mutations are disabled": {zh-CN: "尚未核实：当前清单不完整，无法确认主题不存在，暂时不能进行变更"}
+"Use NameServer": {zh-CN: "使用 NameServer"}
 "Use the Broker values": {zh-CN: "采用 Broker 的值"}
+"Use this Proxy": {zh-CN: "使用此 Proxy"}
 "Verifying all-target absence before any write…": {zh-CN: "正在确认所有目标上均不存在该组，尚未执行写入…"}
 "Version %{version} is loaded and your changes are kept. Review them before you apply them.": {zh-CN: "已加载版本 %{version}，并保留了你的修改。请核对后再应用。"}
 "Version conflict": {zh-CN: "版本冲突"}
+"Where this environment reads from. It changes only when you choose another endpoint.": {zh-CN: "此环境的数据来源，只有你选择其他端点时才会改变。"}
 "Write only": {zh-CN: "只写"}
 "Write": {zh-CN: "写队列"}
 "Write queues": {zh-CN: "写队列"}

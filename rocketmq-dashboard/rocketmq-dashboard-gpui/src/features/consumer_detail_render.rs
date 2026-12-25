@@ -13,11 +13,11 @@
 // limitations under the License.
 
 //! Typed Consumer clients, queue progress and per-Broker configuration presentation.
-use super::{ConsumerDetail, loading_or_empty, observation_notice};
+use super::{ConsumerDetail, ConsumerDetailIntent, loading_or_empty, observation_notice};
 use crate::components::{figures, states};
 use crate::features::consumers::{failure_code_label, failure_stage_label};
 use crate::i18n::{tr, tr_format};
-use crate::{state::Loadable, theme::ActivePalette as _};
+use crate::{route::AppRoute, state::Loadable, theme::ActivePalette as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{Context, InteractiveElement as _, ParentElement as _, Styled as _, Window, div, px};
 use gpui_component::{
@@ -263,7 +263,7 @@ impl ConsumerDetail {
             .gap_4()
             .children(observation_notice(observation, cx))
             .when(!available, |body| {
-                body.child(states::notice(states::NoticeTone::Info, tr(READ_ONLY_SCOPE), cx))
+                body.child(read_only_notice(cx))
             })
             .child(
                 detail_text(tr(
@@ -389,9 +389,7 @@ impl ConsumerDetail {
                     cx,
                 ))
             })
-            .when(!editable, |body| {
-                body.child(states::notice(states::NoticeTone::Info, tr(READ_ONLY_SCOPE), cx))
-            })
+            .when(!editable, |body| body.child(read_only_notice(cx)))
             .children(
                 configuration
                     .snapshots
@@ -515,8 +513,23 @@ impl ConsumerDetail {
     }
 }
 
-const READ_ONLY_SCOPE: &str =
-    "Read only in the configured connection scope. Choose NameServer Direct in connection settings to mutate.";
+/// The Brokers are read through the NameServer. That does not allow changes for a Proxy connection.
+fn read_only_notice(cx: &mut Context<ConsumerDetail>) -> gpui::Div {
+    states::notice(
+        states::NoticeTone::Info,
+        tr("Read only while consumer queries use a Proxy. Return to the NameServer to change something."),
+        cx,
+    )
+    .debug_selector(|| "consumer-read-only".to_owned())
+    .child(
+        Button::new("consumer-read-only-open")
+            .debug_selector(|| "consumer-read-only-open".to_owned())
+            .label(tr("Proxy settings"))
+            .small()
+            .outline()
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ConsumerDetailIntent::Navigate(AppRoute::Proxy)))),
+    )
+}
 
 /// The queues that one offset action changes together.
 #[derive(Debug, PartialEq, Eq)]

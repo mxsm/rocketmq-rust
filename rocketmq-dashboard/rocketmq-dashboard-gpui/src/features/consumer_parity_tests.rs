@@ -657,11 +657,36 @@ fn consumer_delete_form_keeps_authoritative_targets_and_submits_only_the_checked
     );
 }
 
+fn proxy_services(current: Option<&str>) -> AppServices {
+    AppServices::connected_for_test(crate::infrastructure::config_store::DesktopConfig {
+        nameservers: vec!["one:9876".into()],
+        current_nameserver: Some("one:9876".into()),
+        proxies: vec!["proxy:8080".into()],
+        current_proxy: current.map(Into::into),
+        scope: ConnectionScope::Proxy,
+        ..Default::default()
+    })
+}
+
+#[gpui::test]
+fn the_source_of_consumer_reads_is_offered_only_for_a_proxy_connection(cx: &mut gpui::TestAppContext) {
+    let backend = Arc::new(FakeConsumerBackend::default());
+    backend.queue_inventory(Ok(inventory(vec![group_observation()])));
+    let (root, cx, _view) = mount(cx, AppServices::default().with_consumer_backend(backend));
+    cx.run_until_parked();
+    draw(&root, cx, 1440., 960.);
+    assert!(cx.debug_bounds("consumer-read-description").is_some());
+    assert!(cx.debug_bounds("consumer-query-scope").is_none());
+}
+
 #[gpui::test]
 fn consumer_query_scope_change_cancels_the_old_waiter_and_keeps_new_direct_observation(cx: &mut gpui::TestAppContext) {
     let backend = Arc::new(FakeConsumerBackend::default());
     backend.queue_inventory(Ok(inventory(vec![group_observation()])));
-    let (root, cx, view) = mount(cx, AppServices::default().with_consumer_backend(backend.clone()));
+    let (root, cx, view) = mount(
+        cx,
+        proxy_services(Some("proxy:8080")).with_consumer_backend(backend.clone()),
+    );
     cx.run_until_parked();
     let mut stale = group_observation();
     stale.lag = ConsumerObservation::Complete(999);

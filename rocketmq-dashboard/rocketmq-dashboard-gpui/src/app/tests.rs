@@ -1324,6 +1324,7 @@ fn dlq_route_and_manual_group_reload_never_query_proxy_and_resume_in_nameserver_
         cx.draw(point(px(0.), px(0.)), size(px(1440.), px(900.)), |_, _| root.clone());
     }
     assert!(cx.debug_bounds("dlq-groups-status").is_some());
+    assert!(cx.debug_bounds("topbar-scope").is_some());
     assert!(
         consumers.calls().inventory.is_empty(),
         "route entry must not discover through Proxy"
@@ -1335,16 +1336,15 @@ fn dlq_route_and_manual_group_reload_never_query_proxy_and_resume_in_nameserver_
         consumers.calls().inventory.is_empty(),
         "manual refresh must not discover through Proxy"
     );
+    // The page says why it is empty and leads to the settings.
+    assert!(cx.debug_bounds("scope-notice").is_some());
+    let open = cx.debug_bounds("scope-notice-open").unwrap();
+    cx.simulate_click(open.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.read(|app| assert_eq!(dashboard.read(app).current_page_capability(), PageCapability::Proxy));
     let (progress, mut events) = tokio::sync::mpsc::unbounded_channel();
     runtime
-        .block_on(services.mutate_with_progress(
-            ConfigMutation::RemoveProxy {
-                address: "proxy:8080".into(),
-                replacement: None,
-                fallback_to_nameserver: true,
-            },
-            progress,
-        ))
+        .block_on(services.mutate_with_progress(ConfigMutation::UseNameServer, progress))
         .unwrap();
     assert_eq!(services.connection_state().config.scope, ConnectionScope::NameServer);
     consumers.queue_inventory(Ok(group_inventory()));

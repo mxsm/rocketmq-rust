@@ -26,8 +26,6 @@ _version: 2
 "Active": {zh-CN: "活跃"}
 "Actor": {zh-CN: "操作者"}
 "Add": {zh-CN: "添加"}
-"Add Proxy": {zh-CN: "添加 Proxy"}
-"Add a host:port endpoint. Availability remains Unknown until a later Proxy probe exists.": {zh-CN: "请添加 host:port 格式的端点。在能够探测 Proxy 之前，可用性将显示为未知。"}
 "Add another NameServer before you remove the current one.": {zh-CN: "移除当前 NameServer 前，请先添加另一个。"}
 "Add the first one as host:port. It becomes the current one.": {zh-CN: "请以 host:port 格式添加第一个，它会自动成为当前 NameServer。"}
 "Admin credentials": {zh-CN: "Admin 凭据"}
@@ -61,7 +59,6 @@ _version: 2
 "Check all": {zh-CN: "检查全部"}
 "Checked %{time} UTC": {zh-CN: "检查于 %{time} UTC"}
 "Choice file": {zh-CN: "选择文件"}
-"Choose NameServer fallback or add another Proxy before deleting the active endpoint.": {zh-CN: "删除当前端点前，请先选择回退到 NameServer，或添加另一个 Proxy。"}
 "Choose a nonempty UTC window no longer than 31 days; the end is exclusive.": {zh-CN: "请选择非空且不超过 31 天的 UTC 时间范围，不含结束时间。"}
 "Choose another file…": {zh-CN: "选择其他文件…"}
 "Choose legacy Dashboard configuration": {zh-CN: "选择旧版控制台配置"}
@@ -75,7 +72,6 @@ _version: 2
 "Configure Monitor rule": {zh-CN: "配置监控规则"}
 "Configured · disabled": {zh-CN: "已配置 · 已禁用"}
 "Configured · enabled": {zh-CN: "已配置 · 已启用"}
-"Configured: %{count}": {zh-CN: "已配置：%{count}"}
 "Confirm ACL operation": {zh-CN: "确认 ACL 操作"}
 "Confirm a current Cluster/Broker scope before reading or writing ACL data.": {zh-CN: "读写 ACL 数据前，请先确认当前的集群或 Broker 范围。"}
 "Confirm once": {zh-CN: "确认本次操作"}
@@ -101,17 +97,13 @@ _version: 2
 "Created UTC": {zh-CN: "创建时间（UTC）"}
 "Credential source": {zh-CN: "凭据来源"}
 "Current": {zh-CN: "当前"}
-"Current endpoint: %{current}": {zh-CN: "当前端点：%{current}"}
 "Current session": {zh-CN: "当前会话"}
 "Custom": {zh-CN: "自定义"}
 "DLQ message resent": {zh-CN: "已重发死信消息"}
 "Decision": {zh-CN: "决策"}
 "Default": {zh-CN: "默认"}
 "Delete Monitor rule": {zh-CN: "删除监控规则"}
-"Delete Proxy %{address}.": {zh-CN: "删除 Proxy %{address}。"}
 "Delete Proxy endpoint": {zh-CN: "删除 Proxy 端点"}
-"Delete active Proxy %{address} and explicitly fall back to NameServer scope.": {zh-CN: "删除当前 Proxy %{address}，并明确回退到 NameServer 范围。"}
-"Delete active Proxy %{address} and explicitly replace it with %{replacement}.": {zh-CN: "删除当前 Proxy %{address}，并将其替换为 %{replacement}。"}
 "Delete entry": {zh-CN: "删除条目"}
 "Delete only this resource entry in this policy type. Other resources and policy types are unaffected.": {zh-CN: "仅删除此策略类型中的这条资源记录，其他资源和策略类型不受影响。"}
 "Delete rule": {zh-CN: "删除规则"}
@@ -160,7 +152,6 @@ _version: 2
 "Failed after operation": {zh-CN: "操作后刷新失败"}
 "Failed. Last success: %{time}": {zh-CN: "失败，上次成功：%{time}"}
 "Failure category": {zh-CN: "失败类别"}
-"Fallback & delete": {zh-CN: "回退并删除"}
 "File": {zh-CN: "文件"}
 "File is not present": {zh-CN: "文件不存在"}
 "Files": {zh-CN: "文件"}
@@ -216,7 +207,6 @@ _version: 2
 "Monitor rule: %{id}": {zh-CN: "监控规则：%{id}"}
 "NameServer %{address}": {zh-CN: "NameServer %{address}"}
 "NameServer Direct": {zh-CN: "直连 NameServer"}
-"NameServer scope": {zh-CN: "NameServer 范围"}
 "Native operations in the selected desktop storage. Shared SQL includes native clients writing to that database. Local authentication is %{auth}.": {zh-CN: "所选桌面存储中的原生操作。共享 SQL 存储还包含写入该数据库的其他原生客户端的操作。本地身份验证：%{auth}。"}
 "Native operations retained by the selected desktop storage": {zh-CN: "所选桌面存储中保留的原生操作记录"}
 "Needs thresholds": {zh-CN: "需要阈值"}
@@ -266,7 +256,6 @@ _version: 2
 "Protects this Dashboard on this computer. It gives no access to RocketMQ.": {zh-CN: "保护本机上的控制台，不提供 RocketMQ 访问权限。"}
 "Proxy %{address}": {zh-CN: "Proxy %{address}"}
 "Proxy configuration updated": {zh-CN: "Proxy 配置已更新"}
-"Proxy operation needs attention": {zh-CN: "Proxy 操作需要处理"}
 "Quit Dashboard": {zh-CN: "退出控制台"}
 "ROCKETMQ_DASHBOARD_GPUI_STORAGE_ENGINE sets the engine. Change or remove the variable and start Dashboard again to use another engine.": {zh-CN: "引擎由 ROCKETMQ_DASHBOARD_GPUI_STORAGE_ENGINE 指定。如需更换，请修改或移除该变量后重新启动控制台。"}
 "Read and validated": {zh-CN: "已读取并校验"}
@@ -301,7 +290,6 @@ _version: 2
 "Resource (identity is fixed when editing)": {zh-CN: "资源（编辑时无法更改标识）"}
 "Restart applied query": {zh-CN: "重新执行已应用的查询"}
 "Results are truncated. Broadened writes still require exact target confirmation.": {zh-CN: "结果已截断。扩大写入范围仍需确认具体的目标。"}
-"Retry / Reload": {zh-CN: "重试 / 重新加载"}
 "Retry queue count": {zh-CN: "重试队列数"}
 "Review the authoritative rule and reconfirm before submitting.": {zh-CN: "请核对当前存储中的规则，并在提交前重新确认。"}
 "Revision / write time": {zh-CN: "修订号 / 写入时间"}
@@ -343,7 +331,6 @@ _version: 2
 "Session revocations": {zh-CN: "会话撤销"}
 "Sessions for username: %{username}": {zh-CN: "用户 %{username} 的会话"}
 "Set by the environment variable": {zh-CN: "由环境变量指定"}
-"Set current": {zh-CN: "设为当前"}
 "Set current…": {zh-CN: "设为当前…"}
 "Settings in use": {zh-CN: "生效的设置"}
 "Settings saved": {zh-CN: "已保存设置"}
@@ -370,8 +357,6 @@ _version: 2
 "Super": {zh-CN: "超级用户"}
 "Switch": {zh-CN: "切换"}
 "Switch NameServer": {zh-CN: "切换 NameServer"}
-"Switch Proxy scope": {zh-CN: "切换 Proxy 范围"}
-"Switch consumer scope from %{old} to Proxy %{address}. Old reads become stale; no mutation is replayed.": {zh-CN: "将消费者的连接范围从 %{old} 切换至 Proxy %{address}。旧的读取请求将失效，变更操作不会重放。"}
 "Switch to %{name} and its saved connection. Current lists, selections, and details will be cleared.": {zh-CN: "切换至 %{name} 并使用其已保存的连接。当前列表、选中项和详情将被清空。"}
 "Switch…": {zh-CN: "切换…"}
 "The Monitor rule is invalid.": {zh-CN: "监控规则无效。"}
@@ -420,7 +405,6 @@ _version: 2
 "Up to %{count}": {zh-CN: "最多 %{count}"}
 "Update": {zh-CN: "更新"}
 "Use %{engine} after restarting Dashboard. The current authority and its data stay active for this run. This replaces the local engine-choice file only.": {zh-CN: "重启控制台后将使用 %{engine}。本次运行继续使用当前存储及其数据，仅替换本地的引擎选择文件。"}
-"Use %{replacement} & delete": {zh-CN: "切换至 %{replacement} 并删除"}
 "Use TLS": {zh-CN: "使用 TLS"}
 "Use User:name, Topic:name/Group:name/Cluster:name or *, supported actions, and valid source IP patterns.": {zh-CN: "请使用 User:name、Topic:name/Group:name/Cluster:name 或 *，并选择受支持的操作及有效的源 IP 模式。"}
 "Use YYYY-MM-DD HH:MM:SS[.mmm] for UTC times on or after 1970-01-01.": {zh-CN: "请按 YYYY-MM-DD HH:MM:SS[.mmm] 格式输入 1970-01-01 或之后的 UTC 时间。"}
