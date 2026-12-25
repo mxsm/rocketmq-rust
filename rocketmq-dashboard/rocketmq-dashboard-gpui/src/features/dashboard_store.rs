@@ -136,7 +136,7 @@ pub enum DashboardLayout {
 
 impl DashboardLayout {
     pub fn for_width(width: f32) -> Self {
-        if width >= 1_200.0 {
+        if width >= 840.0 {
             Self::Wide { metric_columns: 4 }
         } else {
             Self::Compact { metric_columns: 2 }
@@ -204,7 +204,11 @@ mod tests {
             DashboardLayout::Wide { metric_columns: 4 }
         );
         assert_eq!(
-            DashboardLayout::for_width(960.0),
+            DashboardLayout::for_width(840.0),
+            DashboardLayout::Wide { metric_columns: 4 }
+        );
+        assert_eq!(
+            DashboardLayout::for_width(839.0),
             DashboardLayout::Compact { metric_columns: 2 }
         );
     }

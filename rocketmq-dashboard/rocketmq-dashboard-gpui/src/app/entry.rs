@@ -263,6 +263,7 @@ impl RocketmqDashboard {
                     .child(page_header::render(
                         "Security recovery",
                         "Review environment-backed authentication without entering the protected shell.",
+                        None,
                         cx,
                     )),
             )

@@ -229,6 +229,134 @@ fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
     cx.run_until_parked();
 }
 
+fn broker(name: &str, id: u64, rates: Option<(f64, f64)>) -> BrokerCurrentMetric {
+    let identity = BrokerIdentity {
+        cluster: "cluster-a".into(),
+        broker_name: name.into(),
+        broker_id: id,
+        address: format!("{name}-{id}:10911"),
+    };
+    match rates {
+        Some((produce, consume)) => BrokerCurrentMetric::observed(identity, "5.3.2".into(), produce, consume),
+        None => BrokerCurrentMetric::unknown(identity, rocketmq_dashboard_common::EndpointAvailability::Unavailable),
+    }
+}
+
+#[gpui::test]
+fn the_current_view_expands_its_rows_and_opens_the_exact_resource(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    let fake = Arc::new(FakeDashboardBrokerOperations::default());
+    fake.queue_topic_current(Ok((0..8)
+        .map(|index| TopicCurrentObservation {
+            topic: format!("orders-{index}"),
+            total_messages: Observed::Observed(1_000 - index),
+            produce_tps: Observed::Unknown,
+            consume_tps: Observed::Observed(0.),
+        })
+        .collect()));
+    fake.queue_broker_current(Ok(vec![
+        broker("broker-a", 0, Some((20., 10.))),
+        broker("broker-a", 1, None),
+    ]));
+    let capture = Rc::new(RefCell::new(None));
+    let capturing = capture.clone();
+    let services = AppServices::default().with_dashboard_broker_operations(fake.clone());
+    let (root, cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| DashboardView::new(window, services, 9, cx));
+        capturing.replace(Some(view.clone()));
+        Root::new(view, window, cx)
+    });
+    let view = capture.borrow_mut().take().unwrap();
+    let routes = Rc::new(RefCell::new(Vec::new()));
+    let opened = routes.clone();
+    let _subscription = cx.update(|_, app| {
+        app.subscribe(&view, move |_, event: &DashboardIntent, _| {
+            let DashboardIntent::Navigate(route) = event;
+            opened.borrow_mut().push(route.format_path());
+        })
+    });
+    cx.run_until_parked();
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        let area = size(px(1440.), px(1400.));
+        cx.simulate_resize(area);
+        cx.draw(point(px(0.), px(0.)), area, |_, _| root.clone());
+    };
+    draw(cx);
+    // An offline node keeps its row. Its rate is unknown, not zero.
+    assert!(cx.debug_bounds("dashboard-throughput-1").is_some());
+    assert!(cx.debug_bounds("dashboard-topics-row-4").is_some());
+    assert!(cx.debug_bounds("dashboard-topics-row-5").is_none());
+    click(cx, "dashboard-more-rows");
+    draw(cx);
+    assert!(cx.debug_bounds("dashboard-topics-row-7").is_some());
+    click(cx, "dashboard-open-topic-1");
+    click(cx, "dashboard-tab-brokers");
+    draw(cx);
+    click(cx, "dashboard-open-broker-1");
+    click(cx, "dashboard-view-all");
+    assert_eq!(
+        *routes.borrow(),
+        [
+            "/topics/orders-1/overview",
+            "/brokers/broker-a-1:10911/overview",
+            "/brokers"
+        ]
+    );
+    assert_eq!(
+        fake.calls().topic_current_revisions,
+        [9],
+        "tabs and rows send no request"
+    );
+}
+
+#[gpui::test]
+fn a_first_failure_keeps_the_other_resources_and_retries_alone(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    let fake = Arc::new(FakeDashboardBrokerOperations::default());
+    fake.queue_topic_current(Err(error()));
+    fake.queue_broker_current(Ok(vec![broker("broker-a", 0, Some((0., 0.)))]));
+    let services = AppServices::default().with_dashboard_broker_operations(fake.clone());
+    let (root, cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| DashboardView::new(window, services, 9, cx));
+        Root::new(view, window, cx)
+    });
+    cx.run_until_parked();
+    let area = size(px(960.), px(1400.));
+    cx.simulate_resize(area);
+    cx.draw(point(px(0.), px(0.)), area, |_, _| root.clone());
+    assert!(cx.debug_bounds("dashboard-throughput-0").is_some());
+    assert!(cx.debug_bounds("dashboard-topic-current-error").is_some());
+    let overview = fake.calls().overview_revisions.len();
+    fake.queue_topic_current(Ok(Vec::new()));
+    click(cx, "retry-dashboard-topic-current");
+    let calls = fake.calls();
+    assert_eq!(calls.topic_current_revisions.len(), 2);
+    assert_eq!(calls.overview_revisions.len(), overview);
+}
+
+#[gpui::test]
+fn key_figures_are_in_one_row_from_840_pixels(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    let services =
+        AppServices::default().with_dashboard_broker_operations(Arc::new(FakeDashboardBrokerOperations::default()));
+    let (root, cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| DashboardView::new(window, services, 9, cx));
+        Root::new(view, window, cx)
+    });
+    cx.run_until_parked();
+    for (width, columns) in [(640., 2), (839., 2), (840., 4), (1_540., 4)] {
+        let area = size(px(width), px(900.));
+        cx.simulate_resize(area);
+        cx.draw(point(px(0.), px(0.)), area, |_, _| root.clone());
+        let tops = ["Broker", "Topic", "Consumer", "Backlog"].map(|art| {
+            let name: &'static str = Box::leak(format!("metric-text-{art}").into_boxed_str());
+            cx.debug_bounds(name).unwrap().top()
+        });
+        let first = tops.iter().filter(|top| **top == tops[0]).count();
+        assert_eq!(first, columns, "cards in the first row at {width}px");
+    }
+}
+
 #[gpui::test]
 fn utc_day_topic_and_broker_metric_controls_issue_the_selected_history_queries(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_component::init);

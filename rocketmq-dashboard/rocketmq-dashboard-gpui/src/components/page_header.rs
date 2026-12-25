@@ -22,7 +22,9 @@ use gpui::{App, Div, InteractiveElement as _, ParentElement as _, Styled as _, d
 use gpui_component::StyledExt as _;
 
 /// Renders a page title with a short scoped description.
-pub fn render(title: &'static str, description: &'static str, cx: &App) -> Div {
+///
+/// `actions` are in the row of the title. They move below it when the window is too narrow.
+pub fn render(title: &'static str, description: &'static str, actions: Option<Div>, cx: &App) -> Div {
     let palette = cx.palette();
     div()
         .w_full()
@@ -32,10 +34,20 @@ pub fn render(title: &'static str, description: &'static str, cx: &App) -> Div {
         .gap_1()
         .child(
             div()
-                .text_size(metrics::PAGE_TITLE)
-                .font_semibold()
-                .text_color(palette.heading)
-                .child(tr(title)),
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(metrics::PAGE_TITLE)
+                        .font_semibold()
+                        .text_color(palette.heading)
+                        .child(tr(title)),
+                )
+                .children(actions),
         )
         .child(
             div()

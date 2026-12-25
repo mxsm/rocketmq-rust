@@ -44,6 +44,8 @@ pub enum DashboardIntent {
     Navigate(AppRoute),
 }
 
+#[path = "dashboard_current.rs"]
+mod current;
 #[path = "dashboard_history.rs"]
 mod history;
 use history::{TopicHistoryOption, utc_day_range};
@@ -60,6 +62,8 @@ pub struct DashboardView {
     window: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
     broker_metric: HistoryMetricKind,
+    current_tab: current::CurrentTab,
+    show_all_rows: bool,
     topic_point_page: usize,
     broker_point_page: usize,
     health_task: Option<Task<()>>,
@@ -113,6 +117,8 @@ impl DashboardView {
             window: window.window_handle(),
             _subscriptions: subscriptions,
             broker_metric: HistoryMetricKind::BrokerCount,
+            current_tab: Default::default(),
+            show_all_rows: false,
             topic_point_page: 0,
             broker_point_page: 0,
             health_task: None,
@@ -154,6 +160,8 @@ impl DashboardView {
         self.selected_broker = None;
         self.sync_topic_picker(window, cx);
         self.store.health.clear();
+        self.current_tab = Default::default();
+        self.show_all_rows = false;
         self.topic_point_page = 0;
         self.broker_point_page = 0;
         cx.notify();
@@ -361,246 +369,26 @@ impl DashboardView {
         self.selected_broker = next;
         changed
     }
-
-    fn render_overview(&self, layout: DashboardLayout, cx: &mut Context<Self>) -> gpui::Div {
-        let metric_min_width = match layout {
-            DashboardLayout::Wide { .. } => px(190.),
-            DashboardLayout::Compact { .. } => px(300.),
-        };
-        let Some(load) = self.store.overview.state.value() else {
-            return states::resource_message(tr("Overview"), &self.store.overview.state, cx);
-        };
-        let status = states::resource_status(
-            "dashboard-overview",
-            tr("Overview"),
-            &self.store.overview.state,
-            self.store.overview.last_updated_epoch_ms(),
-            cx.listener(|view, _, _, cx| view.refresh_overview(cx)),
-            cx,
-        );
-        let overview = &load.overview;
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_3()
-                    .child(metric_card::render(
-                        MetricArt::Broker,
-                        tr("Brokers"),
-                        observed_u64(overview.broker_count),
-                        metric_min_width,
-                        cx,
-                    ))
-                    .child(metric_card::render(
-                        MetricArt::Topic,
-                        tr("Topics"),
-                        observed_u64(overview.topic_count),
-                        metric_min_width,
-                        cx,
-                    ))
-                    .child(metric_card::render(
-                        MetricArt::Consumer,
-                        tr("Consumers"),
-                        observed_u64(overview.consumer_group_count),
-                        metric_min_width,
-                        cx,
-                    ))
-                    .child(metric_card::render(
-                        MetricArt::Backlog,
-                        tr("Backlog"),
-                        observed_i64(overview.consumer_backlog),
-                        metric_min_width,
-                        cx,
-                    )),
-            )
-            .when(load.has_warning(), |this| {
-                this.child(states::notice(
-                    states::NoticeTone::Warning,
-                    tr_format!(
-                        "Partial data — %{count} overview observations are unavailable.",
-                        count = load.failed_resources
-                    ),
-                    cx,
-                ))
-            })
-            .children(status)
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .children(
-                        dashboard_actions(overview)
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, action)| {
-                                let label = match action {
-                                    DashboardAction::OpenOperations => tr("Open Operations"),
-                                    DashboardAction::OpenBrokers => tr("Open Brokers"),
-                                };
-                                Button::new(("dashboard-action", index))
-                                    .label(label)
-                                    .outline()
-                                    .on_click(cx.listener(move |view, _, _, cx| view.emit_action(action.clone(), cx)))
-                            }),
-                    ),
-            )
-    }
-
-    fn render_current(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = cx.theme();
-        let topics = self.store.topic_current.state.value();
-        let brokers = self.store.broker_current.state.value();
-        let topic_status = states::resource_status(
-            "dashboard-topic-current",
-            tr("Topic Current"),
-            &self.store.topic_current.state,
-            self.store.topic_current.last_updated_epoch_ms(),
-            cx.listener(|view, _, _, cx| view.refresh_topic_current(cx)),
-            cx,
-        );
-        let broker_status = states::resource_status(
-            "dashboard-broker-current",
-            tr("Broker Current"),
-            &self.store.broker_current.state,
-            self.store.broker_current.last_updated_epoch_ms(),
-            cx.listener(|view, _, _, cx| view.refresh_broker_current(cx)),
-            cx,
-        );
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_4()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(320.))
-                    .p_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(div().font_semibold().child(tr("Topic Current")))
-                    .children(topics.into_iter().flat_map(|load| load.items.iter()).map(|item| {
-                        div()
-                            .py_2()
-                            .flex()
-                            .justify_between()
-                            .child(item.topic.clone())
-                            .child(div().flex().flex_col().items_end()
-                                .child(tr_format!("%{count} messages", count = observed_u64(item.total_messages)))
-                                .child(div().text_xs().text_color(theme.muted_foreground)
-                                    .child(tr_format!("In: %{incoming} · Out: %{outgoing}", incoming = observed_f64(item.produce_tps), outgoing = observed_f64(item.consume_tps))))
-                                .children(topics.into_iter().flat_map(|load| load.failures.iter())
-                                    .filter(|failure| failure.topic == item.topic).map(|failure| {
-                                        let stage = match failure.stage {
-                                            rocketmq_dashboard_common::TopicCurrentStage::Rates => tr("Rates"),
-                                            rocketmq_dashboard_common::TopicCurrentStage::Offsets => tr("Offsets"),
-                                        };
-                                        div().text_xs().text_color(theme.warning)
-                                            .child(tr_format!("%{stage}: %{count} target observations unavailable", stage = stage, count = failure.failed_targets))
-                                    })))
-                    }))
-                    .children(topics.filter(|load| load.failed_topics > 0 || load.omitted_topics > 0).map(|load|
-                        div().text_sm().text_color(theme.warning).child(tr_format!(
-                            "Partial ranking: %{incomplete} candidate Topics incomplete; %{outside} application Topics outside the 200-candidate window. Up to 20 are sampled.",
-                            incomplete = load.failed_topics,
-                            outside = load.omitted_topics,
-                        ))))
-                    .children(topic_status)
-                    .when(topics.is_some_and(|load| load.items.is_empty()), |this| {
-                        this.child(div().text_sm().text_color(theme.muted_foreground)
-                            .child(tr("No application Topics are registered.")))
-                    })
-                    .when(topics.is_none(), |this| {
-                        this.child(states::resource_message(
-                            tr("Topic Current"),
-                            &self.store.topic_current.state,
-                            cx
-                        ))
-                    }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(320.))
-                    .p_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(div().font_semibold().child(tr("Broker Current")))
-                    .children(brokers.into_iter().flat_map(|items| items.iter().take(8)).map(|item| {
-                        div()
-                            .py_2()
-                            .flex()
-                            .justify_between()
-                            .child(item.identity.broker_name.clone())
-                            .child(observed_f64(item.combined_tps))
-                    }))
-                    .children(broker_status)
-                    .when(brokers.is_none(), |this| {
-                        this.child(states::resource_message(
-                            tr("Broker Current"),
-                            &self.store.broker_current.state,
-                            cx
-                        ))
-                    }),
-            )
-    }
 }
 
 impl Render for DashboardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = DashboardLayout::for_width(f32::from(window.viewport_size().width));
-        div()
-            .size_full()
-            .px(crate::components::app_shell::page_gutter(window))
-            .pb_6()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
-                div().flex().justify_end().child(
-                    Button::new("refresh-dashboard")
-                        .label(tr("Refresh"))
-                        .outline()
-                        .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
-                ),
-            )
-            .child(
-                div().flex_1().min_h_0().overflow_y_scrollbar().child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_6()
-                        .child(self.render_overview(layout, cx))
-                        .child(self.render_current(cx))
-                        .child(self.render_history(cx)),
-                ),
-            )
-    }
-}
-
-fn observed_u64(value: Observed<u64>) -> String {
-    match value {
-        Observed::Observed(value) => value.to_string(),
-        Observed::Unknown => tr("Unknown").into(),
-    }
-}
-
-fn observed_i64(value: Observed<i64>) -> String {
-    match value {
-        Observed::Observed(value) => value.to_string(),
-        Observed::Unknown => tr("Unknown").into(),
-    }
-}
-
-fn observed_f64(value: Observed<f64>) -> String {
-    match value {
-        Observed::Observed(value) => format!("{value:.2} TPS"),
-        Observed::Unknown => tr("Unknown").into(),
+        let gutter = crate::components::app_shell::page_gutter(window);
+        // The gutter is inside the scroll area, so that its scrollbar does not cover the panels.
+        div().size_full().overflow_y_scrollbar().child(
+            div()
+                .w_full()
+                .px(gutter)
+                .pb_6()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(self.render_overview(layout, cx))
+                .child(self.render_throughput(cx))
+                .child(self.render_resources(cx))
+                .child(self.render_history(cx)),
+        )
     }
 }
 
