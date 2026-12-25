@@ -59,6 +59,8 @@ pub enum TopicsIntent {
     ReplaceRoute(AppRoute),
     /// Opens the message search with this Topic. Nothing is searched yet.
     QueryMessages(TopicIdentity),
+    /// Opens the dead-letter search with this consumer group. Nothing is searched yet.
+    QueryDlq(String),
     SheetClosed,
 }
 
@@ -577,6 +579,7 @@ impl TopicsView {
                 }
                 TopicDetailIntent::ReplaceRoute(route) => cx.emit(TopicsIntent::ReplaceRoute(route.clone())),
                 TopicDetailIntent::QueryMessages(topic) => cx.emit(TopicsIntent::QueryMessages(topic.clone())),
+                TopicDetailIntent::QueryDlq(group) => cx.emit(TopicsIntent::QueryDlq(group.clone())),
                 TopicDetailIntent::NavigateConsumer(route) => cx.emit(TopicsIntent::Navigate(route.clone())),
                 TopicDetailIntent::EditTarget { target, targets } => {
                     let topic = detail_topic.clone();

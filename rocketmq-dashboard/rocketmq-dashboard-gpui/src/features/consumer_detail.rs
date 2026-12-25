@@ -22,6 +22,7 @@ mod render;
 
 #[path = "consumer_detail_progress.rs"]
 mod progress;
+pub(super) use progress::ProgressView;
 
 use crate::features::consumers::{
     category_label, connection_label, observed_count, observed_value, query_scope_description, query_scope_switch,
@@ -62,6 +63,8 @@ pub enum ConsumerDetailIntent {
     Navigate(AppRoute),
     /// Opens the message search with this Topic. Nothing is searched yet.
     QueryMessages(String),
+    /// Opens the dead-letter search with this group. Nothing is searched yet.
+    QueryDlq,
     ReplaceRoute(AppRoute),
     QueryScopeChanged(rocketmq_dashboard_common::ConsumerQueryScope),
     InventoryReloaded(ConsumerInventory),
@@ -189,6 +192,14 @@ impl ConsumerDetail {
             self.refresh_active(cx);
             cx.notify();
         }
+    }
+
+    pub(super) fn take_progress_view(&mut self) -> (ConsumerIdentity, ProgressView) {
+        (self.store.group.clone(), std::mem::take(&mut self.progress_view))
+    }
+
+    pub(super) fn restore_progress_view(&mut self, view: ProgressView) {
+        self.progress_view = view;
     }
 
     pub(super) fn has_pending_mutation(&self) -> bool {
@@ -429,6 +440,19 @@ impl ConsumerDetail {
                     figure(tr("Lag"), observed_count(&group.lag)),
                     figure(tr("Clients"), observed_value(&group.client_count)),
                 ],
+                cx,
+            ))
+            .child(figures::section(
+                tr("Basic information"),
+                Some(
+                    Button::new("consumer-query-dlq")
+                        .debug_selector(|| "consumer-query-dlq".to_owned())
+                        .label(tr("Find dead-letter messages"))
+                        .icon(IconName::ExternalLink)
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ConsumerDetailIntent::QueryDlq))),
+                ),
                 cx,
             ))
             .child(

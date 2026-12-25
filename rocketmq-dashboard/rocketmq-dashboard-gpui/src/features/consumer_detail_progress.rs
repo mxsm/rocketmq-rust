@@ -47,7 +47,7 @@ const CHART_HEIGHT: f32 = 120.;
 
 /// What the operator chose to see. It outlives a refresh.
 #[derive(Default)]
-pub(super) struct ProgressView {
+pub(in crate::features) struct ProgressView {
     topic: Option<String>,
     all_queues: bool,
     page: usize,

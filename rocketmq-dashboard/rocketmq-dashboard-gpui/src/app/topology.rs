@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{LegacyPageCache, RocketmqDashboard};
-use crate::{features::topology::TopologyIntent, route::AppRoute};
+use crate::features::topology::TopologyIntent;
 use gpui::{Context, Subscription, Window};
 
 #[cfg(test)]
@@ -28,12 +28,7 @@ impl RocketmqDashboard {
     ) -> Subscription {
         cx.subscribe_in(&pages.topology, window, |this, _, event, window, cx| match event {
             TopologyIntent::Navigate(route) => this.navigate(route.clone(), window, cx),
-            TopologyIntent::Producer(group) => {
-                this.navigate(AppRoute::Producers, window, cx);
-                this.legacy_pages
-                    .producers
-                    .update(cx, |view, cx| view.select_topology_group(group.clone(), window, cx));
-            }
+            TopologyIntent::Producer(group) => this.open_producer_group(group, window, cx),
         })
     }
 }

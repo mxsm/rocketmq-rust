@@ -147,6 +147,7 @@ _version: 2
 "Filter configuration keys": {zh-CN: "筛选配置项"}
 "Filter runtime keys": {zh-CN: "筛选运行时键"}
 "Find a message and load its Trace.": {zh-CN: "查找消息并加载其轨迹。"}
+"Find dead-letter messages": {zh-CN: "查找死信消息"}
 "Find messages": {zh-CN: "查找消息"}
 "Flags": {zh-CN: "标志"}
 "Focus selected": {zh-CN: "聚焦所选节点"}
@@ -176,6 +177,8 @@ _version: 2
 "Layer": {zh-CN: "数据层"}
 "Leader": {zh-CN: "是否 Leader"}
 "Leader ID": {zh-CN: "Leader ID"}
+"Leaving the page removes them. “Find messages” repeats the search.": {zh-CN: "离开页面时会清除结果。点击“查找消息”可重新搜索。"}
+"Leaving the page removes them. “Refresh” repeats the last query.": {zh-CN: "离开页面时会清除结果。点击“刷新”可重复上次查询。"}
 "Links": {zh-CN: "连线"}
 "Listed consumer groups": {zh-CN: "已列出的消费者组"}
 "Load Trace": {zh-CN: "加载消息轨迹"}
@@ -251,8 +254,11 @@ _version: 2
 "Only failed messages can be retried here. Check an unconfirmed message at its consumer first.": {zh-CN: "此处只能重试失败的消息。结果未确认的消息，请先在消费端核实。"}
 "Only the busiest Brokers are shown. Others: %{count}": {zh-CN: "仅显示吞吐最高的 Broker，其余 %{count} 个"}
 "Open Brokers": {zh-CN: "打开 Broker 列表"}
+"Open Consumer group": {zh-CN: "打开消费者组"}
 "Open Operations": {zh-CN: "打开运维设置"}
 "Open entity": {zh-CN: "打开实体"}
+"Open in DLQ Messages": {zh-CN: "在死信消息中打开"}
+"Open original Topic": {zh-CN: "打开原始主题"}
 "Operational topology sources are unavailable. Retained observations keep their original time; no healthy empty topology is inferred.": {zh-CN: "无法读取运行拓扑的数据源。保留的观测值显示原始时间，不能据此判断拓扑健康或为空。"}
 "Optional": {zh-CN: "可选"}
 "Original Message ID": {zh-CN: "原始消息 ID"}
@@ -391,6 +397,7 @@ _version: 2
 "The recovery of an earlier page ended. %{summary}": {zh-CN: "之前页面的恢复已结束。%{summary}"}
 "The reloaded Broker configuration did not match the selected target.": {zh-CN: "重新加载的 Broker 配置与所选目标不匹配。"}
 "The request was not accepted. Check the Topic, the Message ID and the Trace Topic.": {zh-CN: "请求未被接受，请检查主题、消息 ID 和轨迹主题。"}
+"The results are no longer shown": {zh-CN: "结果已不再显示"}
 "The search reached its limit (64 for a Key, 1 for an ID). There can be more messages.": {zh-CN: "已达到查找上限（按键 64 条，按 ID 1 条），可能还有更多消息。"}
 "The search was changed": {zh-CN: "查找条件已更改"}
 "The update is saved as version %{generation}, but the configuration could not be loaded again: %{error}": {zh-CN: "更新已保存为版本 %{generation}，但无法重新加载配置：%{error}"}

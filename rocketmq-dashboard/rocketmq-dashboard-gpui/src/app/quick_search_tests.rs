@@ -117,7 +117,8 @@ fn escape_returns_the_focus_and_a_search_without_a_match_offers_the_resource_pag
     );
     press(&mut shell, "secondary-k");
     write(&mut shell, "no such name");
-    press(&mut shell, "down enter");
+    // Only the producer groups are not loaded, so their page comes first.
+    press(&mut shell, "down down enter");
     assert_eq!(route(&mut shell), AppRoute::Topics);
     let topics = shell.cx.read(|app| dashboard.read(app).legacy_pages.topics.clone());
     shell

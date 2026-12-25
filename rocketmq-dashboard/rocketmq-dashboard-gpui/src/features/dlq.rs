@@ -34,14 +34,14 @@ use crate::{
         dashboard_store::ResourceSlot,
         dlq_dialogs::DlqConfirmation,
         dlq_store::{DlqRequest, DlqStore},
-        message_detail::MessageDetail,
+        message_detail::{DLQ_TOPIC_PREFIX, DlqEntry, MessageDetail, MessageDetailIntent, MessageLink},
     },
     services::{AppServices, consumers::ConsumerRequestScope, messages::MessageRequestScope},
     state::{Loadable, UiError, UiErrorCode},
 };
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, Styled as _, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _, WindowExt as _,
@@ -207,6 +207,7 @@ pub(crate) struct DlqView {
     session_owner: Option<crate::services::SessionState>,
     access_task: Option<Task<()>>,
     detail: Option<Entity<MessageDetail>>,
+    detail_subscription: Option<Subscription>,
     detail_host: DetailHost,
     confirmation: Option<Entity<DlqConfirmation>>,
     query_task: Option<Task<()>>,
@@ -222,6 +223,7 @@ pub(crate) struct DlqView {
     outcomes_shown: bool,
     _subscriptions: Vec<Subscription>,
 }
+impl EventEmitter<MessageLink> for DlqView {}
 impl DetailPage for DlqView {
     fn detail_host(&mut self) -> &mut DetailHost {
         &mut self.detail_host
@@ -231,6 +233,7 @@ impl DetailPage for DlqView {
         if let Some(detail) = self.detail.take() {
             detail.update(cx, |detail, cx| detail.clear_sensitive(cx));
         }
+        self.detail_subscription = None;
         cx.notify();
     }
 }
@@ -251,12 +254,16 @@ impl DlqView {
                 }
             })
         };
-        let time = |time: chrono::DateTime<chrono::Utc>| time.format("%Y-%m-%d %H:%M:%S").to_string();
         let group_picker =
             cx.new(|cx| SelectState::new(SearchableVec::new(Vec::<String>::new()), None, window, cx).searchable(true));
         let group = input(Some("Consumer group"), String::new(), window, cx);
-        let begin = input(None, time(now - chrono::TimeDelta::hours(3)), window, cx);
-        let end = input(None, time(now), window, cx);
+        let begin = input(
+            None,
+            super::messages::input_time(now - chrono::TimeDelta::hours(3)),
+            window,
+            cx,
+        );
+        let end = input(None, super::messages::input_time(now), window, cx);
         let message_id = input(Some("Optional"), String::new(), window, cx);
         let page_size = input(None, "20".to_owned(), window, cx);
         let owner = cx.entity().downgrade();
@@ -324,6 +331,7 @@ impl DlqView {
             page_size,
             table,
             detail: None,
+            detail_subscription: None,
             detail_host: DetailHost::default(),
             confirmation: None,
             query_task: None,
@@ -361,6 +369,26 @@ impl DlqView {
         self.reset_feedback();
         self.sync_table(cx);
         cx.notify();
+    }
+    /// Fills in the next search. Without an entry the ID is cleared, because it belongs to an earlier group.
+    pub fn choose_group(&mut self, group: &str, entry: Option<&DlqEntry>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut fill = |input: &Entity<InputState>, value: String| {
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        };
+        fill(&self.group, group.to_owned());
+        fill(
+            &self.message_id,
+            entry.map_or_else(String::new, |entry| entry.message_id.clone()),
+        );
+        if let Some(stored) = entry.and_then(|entry| chrono::DateTime::from_timestamp_millis(entry.store_timestamp)) {
+            let hour = chrono::TimeDelta::hours(1);
+            fill(
+                &self.begin,
+                super::messages::input_time((stored - hour).max(chrono::DateTime::UNIX_EPOCH)),
+            );
+            fill(&self.end, super::messages::input_time(stored + hour));
+        }
+        self.edit(window, cx);
     }
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query_task = None;
@@ -561,7 +589,28 @@ impl DlqView {
             |error| error.summary(),
             |_| "Select the message in the list and choose “Recover…” to send its original to the group again.",
         );
-        let detail = cx.new(|_| MessageDetail::read_only(self.services.clone(), self.revision, row.metadata, reason));
+        let original = row
+            .target
+            .as_ref()
+            .ok()
+            .and_then(|target| MessageLink::topic(&target.original().topic));
+        let group = row.metadata.identity.topic.strip_prefix(DLQ_TOPIC_PREFIX);
+        let links = [
+            original.map(|link| ("Open original Topic", link)),
+            group
+                .and_then(MessageLink::group)
+                .map(|link| ("Open Consumer group", link)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let detail =
+            cx.new(|_| MessageDetail::read_only(self.services.clone(), self.revision, row.metadata, links, reason));
+        self.detail_subscription = Some(cx.subscribe(&detail, |_, _, event, cx| {
+            if let MessageDetailIntent::Open(link) = event {
+                cx.emit(link.clone());
+            }
+        }));
         self.detail = Some(detail.clone());
         detail_host::open(
             self,

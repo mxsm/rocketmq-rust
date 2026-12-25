@@ -49,7 +49,7 @@ use crate::{
         table_columns::{self, OPEN, ResourceTable, SortOrder, TableColumns, number, text},
     },
     features::{
-        consumer_detail::{ConsumerDetail, ConsumerDetailIntent},
+        consumer_detail::{ConsumerDetail, ConsumerDetailIntent, ProgressView},
         consumers_store::ConsumersStore,
     },
     route::{AppRoute, ConsumerTab, RouteKey},
@@ -63,6 +63,8 @@ pub enum ConsumersIntent {
     Navigate(AppRoute),
     /// Opens the message search with this Topic. Nothing is searched yet.
     QueryMessages(String),
+    /// Opens the dead-letter search with this group. Nothing is searched yet.
+    QueryDlq(ConsumerIdentity),
     ReplaceRoute(AppRoute),
     SheetClosed,
 }
@@ -232,6 +234,8 @@ pub struct ConsumersView {
     mutation_replay_blocked: bool,
     pending_route: Option<(String, ConsumerTab)>,
     detail_host: DetailHost,
+    /// What the operator chose to see in the progress of the group that a link left.
+    left_progress: Option<(ConsumerIdentity, ProgressView)>,
 }
 
 impl EventEmitter<ConsumersIntent> for ConsumersView {}
@@ -244,6 +248,9 @@ impl DetailPage for ConsumersView {
     fn release_detail(&mut self, close: DetailClose, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(detail) = self.detail.take() {
             detail.update(cx, |detail, cx| detail.discard_queries(cx));
+            // Following a link leaves the group, and Back returns to it.
+            self.left_progress =
+                (close == DetailClose::Superseded).then(|| detail.update(cx, |detail, _| detail.take_progress_view()));
         }
         self.detail_subscription = None;
         self.store.close_detail();
@@ -369,6 +376,7 @@ impl ConsumersView {
             mutation_replay_blocked: false,
             pending_route: None,
             detail_host: DetailHost::default(),
+            left_progress: None,
         };
         let owner = cx.entity().downgrade();
         view.table.update(cx, |table, _| {
@@ -430,6 +438,7 @@ impl ConsumersView {
         let loaded = !matches!(self.store.inventory.state, Loadable::Idle);
         if revision != self.revision {
             self.revision = revision;
+            self.left_progress = None;
             self.store.clear_for_revision();
             if let Some(detail) = &self.detail {
                 detail.update(cx, |detail, cx| detail.set_revision(revision, cx));
@@ -443,6 +452,7 @@ impl ConsumersView {
     pub fn clear_for_environment(&mut self, revision: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.access_task = None;
         self.revision = revision;
+        self.left_progress = None;
         self.inventory_task = None;
         self.create_dialog = None;
         self.query_scope = Default::default();
@@ -624,15 +634,20 @@ impl ConsumersView {
                 cx,
             );
             detail.set_listed_clients(listed_clients, cx);
+            if let Some((_, progress)) = self.left_progress.take().filter(|(left, _)| *left == group) {
+                detail.restore_progress_view(progress);
+            }
             detail
         });
+        let source = group.clone();
         self.detail_subscription = Some(cx.subscribe_in(
             &detail,
             window,
-            |view, _, event: &ConsumerDetailIntent, window, cx| match event {
+            move |view, _, event: &ConsumerDetailIntent, window, cx| match event {
                 ConsumerDetailIntent::QueryScopeChanged(scope) => view.apply_query_scope(*scope, window, cx),
                 ConsumerDetailIntent::Navigate(route) => cx.emit(ConsumersIntent::Navigate(route.clone())),
                 ConsumerDetailIntent::QueryMessages(topic) => cx.emit(ConsumersIntent::QueryMessages(topic.clone())),
+                ConsumerDetailIntent::QueryDlq => cx.emit(ConsumersIntent::QueryDlq(source.clone())),
                 ConsumerDetailIntent::ReplaceRoute(route) => cx.emit(ConsumersIntent::ReplaceRoute(route.clone())),
                 ConsumerDetailIntent::InventoryReloaded(inventory) => {
                     view.store.inventory.replace(inventory.clone());

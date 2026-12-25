@@ -172,6 +172,14 @@ impl MessagesView {
                 )
                 .debug_selector(|| "message-draft-changed".to_owned()),
             ),
+            Loadable::Idle if self.store.applied.is_some() => Some(
+                states::empty_state(
+                    tr("The results are no longer shown"),
+                    tr("Leaving the page removes them. “Refresh” repeats the last query."),
+                    cx,
+                )
+                .debug_selector(|| "message-results-left".to_owned()),
+            ),
             Loadable::Idle => Some(states::empty_state(
                 tr("No query yet"),
                 tr("Choose or enter a Topic, then select “Search”."),

@@ -110,6 +110,23 @@ impl MessageDetail {
                     .child(identity.topic.clone()),
             )
             .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .ml(px(-8.))
+                    .children(self.links.iter().enumerate().map(|(index, (label, link))| {
+                        let link = link.clone();
+                        Button::new(("message-link", index))
+                            .debug_selector(move || format!("message-link-{index}"))
+                            .label(tr(label))
+                            .icon(IconName::ExternalLink)
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(MessageDetailIntent::Open(link.clone()))))
+                    })),
+            )
+            .child(
                 TabBar::new("message-detail-tabs")
                     .underline()
                     .selected_index(TABS.iter().position(|(tab, ..)| *tab == self.tab).unwrap_or_default())

@@ -251,7 +251,13 @@ impl QuickSearch {
         self.scroll.scroll_to_item(0);
     }
 
-    /// Without a match, each resource page can be searched instead.
+    /// Without a match, each resource page can be searched instead. A page that can still have the name comes first.
+    fn fallback(&self) -> [SearchKind; 4] {
+        let mut kinds = SearchKind::RESOURCES;
+        kinds.sort_by_key(|kind| !self.index.incomplete.contains(kind));
+        kinds
+    }
+
     fn rows(&self) -> usize {
         if self.results.is_empty() {
             SearchKind::RESOURCES.len()
@@ -274,7 +280,7 @@ impl QuickSearch {
     fn open(&mut self, row: usize, cx: &mut Context<Self>) {
         let target = match self.results.get(row) {
             Some(position) => Some(self.index.entries[*position].target.clone()),
-            None => SearchKind::RESOURCES.get(row).map(|kind| SearchTarget::LookIn {
+            None => self.fallback().get(row).map(|kind| SearchTarget::LookIn {
                 kind: *kind,
                 text: self.input.read(cx).value().trim().to_owned(),
             }),
@@ -293,7 +299,7 @@ impl QuickSearch {
                 (tr(entry.kind.label()), icon, entry.name.clone(), entry.detail.clone())
             }
             None => {
-                let kind = SearchKind::RESOURCES[row];
+                let kind = self.fallback()[row];
                 let page = kind.page().map_or("", |page| tr(page.title()));
                 let label = tr_format!("Look in %{page}", page = page);
                 ("", kind.icon(), label.into(), SharedString::default())

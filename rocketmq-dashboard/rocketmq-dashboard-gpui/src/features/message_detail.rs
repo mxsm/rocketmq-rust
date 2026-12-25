@@ -18,6 +18,7 @@ use crate::{
     components::form_dialog::single_line,
     features::dashboard_store::ResourceSlot,
     features::message_trace_store::SelectedTrace,
+    route::{AppRoute, ConsumerTab, RouteKey, TopicTab},
     services::{AppServices, messages::MessageRequestScope},
     state::Loadable,
 };
@@ -27,8 +28,47 @@ use rocketmq_dashboard_common::{DEFAULT_TRACE_TOPIC, MessageMetadataRow, Message
 
 use super::message_body::BodyView;
 
+/// The Topic of the dead-letter messages of a consumer group starts with this.
+pub(super) const DLQ_TOPIC_PREFIX: &str = "%DLQ%";
+
+/// One dead-letter message. Its search also needs a time range that contains the message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DlqEntry {
+    pub message_id: String,
+    pub store_timestamp: i64,
+}
+
+/// A resource that a message names. Opening it starts no search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessageLink {
+    Route(AppRoute),
+    Dlq { group: String, entry: DlqEntry },
+}
+impl MessageLink {
+    pub(super) fn topic(topic: &str) -> Option<Self> {
+        let topic = RouteKey::parse(topic).ok()?;
+        let tab = TopicTab::Overview;
+        Some(Self::Route(AppRoute::TopicDetail { topic, tab }))
+    }
+    pub(super) fn group(group: &str) -> Option<Self> {
+        let group = RouteKey::parse(group).ok()?;
+        let tab = ConsumerTab::Overview;
+        Some(Self::Route(AppRoute::ConsumerDetail { group, tab }))
+    }
+    /// The entry in the dead-letter search of a message that was read from its Topic.
+    fn dlq(row: &MessageMetadataRow) -> Option<Self> {
+        let group = row.identity.topic.strip_prefix(DLQ_TOPIC_PREFIX)?.to_owned();
+        let entry = DlqEntry {
+            message_id: row.identity.message_id.clone(),
+            store_timestamp: row.store_timestamp,
+        };
+        Some(Self::Dlq { group, entry })
+    }
+}
+
 pub enum MessageDetailIntent {
     Consume,
+    Open(MessageLink),
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum MessageTab {
@@ -45,6 +85,7 @@ pub struct MessageDetail {
     access_task: Option<Task<()>>,
     revision: u64,
     row: MessageMetadataRow,
+    links: Vec<(&'static str, MessageLink)>,
     tab: MessageTab,
     payload: ResourceSlot<MessagePayload>,
     task: Option<Task<()>>,
@@ -64,6 +105,13 @@ impl MessageDetail {
             session_owner,
             access_task: None,
             revision,
+            links: [
+                MessageLink::topic(&row.identity.topic).map(|link| ("Open Topic", link)),
+                MessageLink::dlq(&row).map(|link| ("Open in DLQ Messages", link)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             row,
             tab: MessageTab::Overview,
             payload: ResourceSlot::default(),
@@ -76,8 +124,16 @@ impl MessageDetail {
             trace_subscription: None,
         }
     }
-    pub fn read_only(services: AppServices, revision: u64, row: MessageMetadataRow, reason: &'static str) -> Self {
+    /// The detail of a dead-letter message. The page that shows it knows its original.
+    pub fn read_only(
+        services: AppServices,
+        revision: u64,
+        row: MessageMetadataRow,
+        links: Vec<(&'static str, MessageLink)>,
+        reason: &'static str,
+    ) -> Self {
         let mut detail = Self::new(services, revision, row);
+        detail.links = links;
         detail.consume_disabled_reason = Some(reason);
         detail
     }

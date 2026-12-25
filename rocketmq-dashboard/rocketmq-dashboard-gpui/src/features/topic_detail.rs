@@ -40,6 +40,7 @@ pub enum TopicDetailIntent {
     ReplaceRoute(AppRoute),
     NavigateConsumer(AppRoute),
     QueryMessages(TopicIdentity),
+    QueryDlq(String),
     EditTarget {
         target: TopicConfigTargetView,
         targets: Vec<TopicConfigTargetView>,

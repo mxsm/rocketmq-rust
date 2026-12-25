@@ -123,6 +123,11 @@ impl MessageTraceView {
                 tr("Select “Find messages” to apply the changes."),
                 cx,
             )),
+            Loadable::Idle if candidates.applied.is_some() => Some(states::empty_state(
+                tr("The results are no longer shown"),
+                tr("Leaving the page removes them. “Find messages” repeats the search."),
+                cx,
+            )),
             Loadable::Idle => Some(states::empty_state(
                 tr("No search yet"),
                 tr("Enter a Topic and a Message ID or Key first."),

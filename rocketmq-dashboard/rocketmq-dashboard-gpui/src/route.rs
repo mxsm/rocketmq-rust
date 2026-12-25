@@ -194,6 +194,16 @@ impl AppRoute {
         }
     }
 
+    /// The page that lists the resource of a detail. Other routes stay the same.
+    pub(crate) fn list(&self) -> Self {
+        match self {
+            Self::BrokerDetail { .. } => Self::Brokers,
+            Self::TopicDetail { .. } => Self::Topics,
+            Self::ConsumerDetail { .. } => Self::Consumers,
+            route => route.clone(),
+        }
+    }
+
     /// Parses a path. Compatibility aliases are accepted only at this boundary.
     pub fn parse(path: &str) -> Result<Self, RouteRejection> {
         let path = path.split_once('?').map_or(path, |(path, _)| path);
@@ -400,6 +410,20 @@ impl NavigationHistory {
         self.back.clear();
         self.current = route;
         self.forward.clear();
+    }
+
+    /// Replaces every detail with its list. The next connection can use the same names for other resources.
+    pub(crate) fn drop_details(&mut self) {
+        self.current = self.current.list();
+        for routes in [&mut self.back, &mut self.forward] {
+            for route in routes.iter_mut() {
+                *route = route.list();
+            }
+            routes.dedup();
+            if routes.last() == Some(&self.current) {
+                routes.pop();
+            }
+        }
     }
 
     /// Returns to the preceding route when present.
@@ -633,6 +657,25 @@ pub(crate) mod tests {
         history.navigate(AppRoute::Consumers);
         assert_eq!(history.forward(), None);
         assert_eq!(history.current(), &AppRoute::Consumers);
+    }
+
+    #[test]
+    fn dropped_details_leave_their_lists_once() {
+        let detail = AppRoute::parse("/topics/orders/stats").unwrap();
+        let mut history = NavigationHistory::new(AppRoute::Topics);
+        history.navigate(detail.clone());
+        history.navigate(AppRoute::Messages);
+        history.navigate(detail);
+        history.navigate(AppRoute::Proxy);
+        assert!(history.back().is_some());
+
+        history.drop_details();
+
+        assert_eq!(history.current(), &AppRoute::Topics);
+        assert_eq!(history.forward_target(), Some(&AppRoute::Proxy));
+        assert_eq!(history.back(), Some(&AppRoute::Messages));
+        assert_eq!(history.back(), Some(&AppRoute::Topics));
+        assert_eq!(history.back(), None);
     }
 
     #[test]
