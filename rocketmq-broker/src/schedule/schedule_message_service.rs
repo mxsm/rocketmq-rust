@@ -440,10 +440,14 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
         }
     }
 
-    /// Updates the offset for a specific delay level and manages data version.
+    /// Records a delay level's consume queue position. A message that is not due
+    /// can record its current offset before delivery. A successful send can
+    /// record the next offset.
     ///
-    /// This method is called after successfully delivering a scheduled message.
-    /// It updates the offset table and periodically updates the data version for persistence.
+    /// Only the first offset for a level or a higher offset is stored and advances
+    /// the update counter shared by all levels. The data version advances at each
+    /// multiple of `delay_offset_update_version_step`. A zero step disables version
+    /// increments.
     ///
     /// # Arguments
     ///
