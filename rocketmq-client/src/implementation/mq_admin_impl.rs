@@ -306,18 +306,20 @@ impl MQAdminImpl {
         message_queue_array: &[MessageQueue],
         client_config: &ClientConfig,
     ) -> Vec<MessageQueue> {
-        let mut message_queues = Vec::new();
-        for message_queue in message_queue_array {
-            let user_topic = NamespaceUtil::without_namespace_with_namespace(
-                message_queue.topic_str(),
-                client_config.resolved_namespace().unwrap_or_default().as_str(),
-            );
-
-            let message_queue =
-                MessageQueue::from_parts(user_topic, message_queue.broker_name(), message_queue.queue_id());
-            message_queues.push(message_queue);
+        if message_queue_array.is_empty() {
+            return Vec::new();
         }
-        message_queues
+        let Some(namespace) = client_config.resolved_namespace().filter(|ns| !ns.is_empty()) else {
+            return message_queue_array.to_vec();
+        };
+
+        message_queue_array
+            .iter()
+            .map(|queue| {
+                let topic = NamespaceUtil::without_namespace_with_namespace(queue.topic_str(), namespace.as_str());
+                MessageQueue::from_parts(topic, queue.broker_name(), queue.queue_id())
+            })
+            .collect()
     }
 
     pub async fn fetch_publish_message_queues(
