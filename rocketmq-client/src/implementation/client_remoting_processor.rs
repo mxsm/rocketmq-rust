@@ -1259,7 +1259,13 @@ mod tests {
         assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
         assert_eq!(response.opaque(), request.opaque());
         assert!(response.remark().is_none());
-        assert!(request_future.get_response_msg().is_some());
+        let reply = request_future.wait_response_message(Duration::ZERO).await;
+        assert_eq!(
+            reply.as_deref().and_then(|message| message.body.as_deref()),
+            Some(b"reply-body".as_slice())
+        );
+        assert!(request_future.get_cause().is_none());
+        assert!(request_future.get_response_msg().is_none());
         assert!(
             request_future_holder
                 .get_request(correlation_id.as_str())
