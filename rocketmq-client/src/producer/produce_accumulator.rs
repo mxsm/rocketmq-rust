@@ -645,11 +645,7 @@ fn split_send_results(mut send_result: SendResult, count: usize) -> crate::Clien
     Ok(results)
 }
 
-fn build_message_batch(
-    messages: Vec<Message>,
-    aggregate_key: &AggregateKey,
-    keys: &HashSet<String>,
-) -> crate::ClientResult<Outgoing> {
+fn build_message_batch(messages: Vec<Message>, aggregate_key: &AggregateKey) -> crate::ClientResult<Outgoing> {
     let mut batch = MessageBatch::try_from(messages)?;
     batch.final_message.set_topic(aggregate_key.topic.clone());
     if let Some(tag) = aggregate_key.tag.as_ref() {
@@ -658,8 +654,15 @@ fn build_message_batch(
             .set_tags(tag)
             .map_err(crate::base::validators::Validators::invalid_properties)?;
     }
+    let keys = batch
+        .messages
+        .iter()
+        .filter_map(|message| message.property(MessageConst::PROPERTY_KEYS))
+        .flat_map(|keys| keys.split(MessageConst::KEY_SEPARATOR))
+        .filter(|key| !key.is_empty())
+        .collect::<HashSet<_>>();
     if !keys.is_empty() {
-        let mut sorted_keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
+        let mut sorted_keys = keys.into_iter().collect::<Vec<_>>();
         sorted_keys.sort_unstable();
         batch
             .final_message
@@ -965,14 +968,12 @@ mod tests {
 
     #[test]
     fn message_accumulation_batch_sets_java_accumulator_keys_and_tags() {
-        let producer = DefaultMQProducer::unbound();
         let aggregate_key = AggregateKey::new(
             CheetahString::from("test-topic"),
             None,
             true,
             Some(CheetahString::from("TagA")),
         );
-        let mut accumulation = MessageAccumulation::new(aggregate_key, producer);
         let first = Message::builder()
             .topic("test-topic")
             .tags("TagA")
@@ -986,13 +987,7 @@ mod tests {
             .body_slice(b"world")
             .build_unchecked();
 
-        assert!(accumulation.add(first, None, usize::MAX, 30_000).unwrap().is_some());
-        assert!(accumulation.add(second, None, usize::MAX, 30_000).unwrap().is_some());
-
-        let messages = std::mem::take(&mut accumulation.messages);
-        let Outgoing::Batch(batch) =
-            build_message_batch(messages, &accumulation.aggregate_key, &accumulation.keys).unwrap()
-        else {
+        let Outgoing::Batch(batch) = build_message_batch(vec![first, second], &aggregate_key).unwrap() else {
             panic!("the accumulator must flush using a batch request");
         };
         assert_eq!(batch.messages.len(), 2);
@@ -1474,7 +1469,6 @@ struct MessageAccumulation {
     on_finish: Option<tokio::sync::oneshot::Sender<()>>,
     resource_permits: Vec<ResourcePermit>,
     send_callbacks: Vec<ArcSendCallback>,
-    keys: HashSet<String>,
     state: AtomicU8,
     send_results: Option<Vec<SendResult>>, // Stores results for sync send
     send_error: Option<ClientError>,
@@ -1575,7 +1569,6 @@ impl MessageAccumulation {
             on_finish: None,
             resource_permits: vec![],
             send_callbacks: vec![],
-            keys: HashSet::new(),
             state: AtomicU8::new(BatchState::Open as u8),
             send_results: None,
             send_error: None,
@@ -1663,13 +1656,6 @@ impl MessageAccumulation {
 
         // Calculate message body size
         let body_size = msg.body_slice().len() as i32;
-        if let Some(keys) = msg.property(MessageConst::PROPERTY_KEYS) {
-            self.keys.extend(
-                keys.split(MessageConst::KEY_SEPARATOR)
-                    .filter(|key| !key.is_empty())
-                    .map(ToOwned::to_owned),
-            );
-        }
 
         // Add message to batch
         self.messages.push(msg);
