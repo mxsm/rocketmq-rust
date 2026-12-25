@@ -7,9 +7,9 @@ _version: 2
 " · far side": {zh-CN: " · 远侧"}
 "%{added} nodes added · %{changed} node observations changed · %{removed} confirmed node removals · %{missing} expired/unconfirmed missing": {zh-CN: "新增 %{added} 个节点 · %{changed} 个节点的观测值已变化 · 已确认移除 %{removed} 个节点 · %{missing} 个节点已过期或尚未确认缺失"}
 "%{address} · selected": {zh-CN: "%{address} · 已选中"}
+"%{broker} · ID %{id} · %{cluster}": {zh-CN: "%{broker} · ID %{id} · %{cluster}"}
 "%{bytes} bytes in source · %{kind}": {zh-CN: "源数据大小：%{bytes} 字节 · %{kind}"}
 "%{cluster} · ID %{id}": {zh-CN: "%{cluster} · ID %{id}"}
-"%{count} observed points": {zh-CN: "%{count} 个观测点"}
 "%{error} Your changes are kept. Send the same update again?": {zh-CN: "%{error} 你的修改已保留。是否再次提交相同的更新？"}
 "%{matches} of %{total}": {zh-CN: "%{matches} / %{total}"}
 "%{name}: %{value}": {zh-CN: "%{name}：%{value}"}
@@ -23,7 +23,9 @@ _version: 2
 "%{title}: Refreshing…": {zh-CN: "%{title}：正在刷新…"}
 "%{topic} · %{id} · Group %{group} · %{state}%{receipt}": {zh-CN: "%{topic} · %{id} · 消费者组 %{group} · %{state}%{receipt}"}
 "(empty)": {zh-CN: "（空）"}
+"1 hour": {zh-CN: "1 小时"}
 "2D map": {zh-CN: "二维拓扑图"}
+"6 hours": {zh-CN: "6 小时"}
 "<redacted>": {zh-CN: "<已脱敏>"}
 "A non-empty Key is required (up to 1,024 bytes).": {zh-CN: "Key 不能为空，最多可输入 1,024 字节。"}
 "A non-empty Message ID is required (up to 1,024 bytes).": {zh-CN: "消息 ID 不能为空，最多可输入 1,024 字节。"}
@@ -32,7 +34,6 @@ _version: 2
 "A valid Trace Topic is required.": {zh-CN: "请填写有效的轨迹主题。"}
 "Address": {zh-CN: "地址"}
 "After": {zh-CN: "新值"}
-"All Topics · topics": {zh-CN: "所有主题 · 主题数"}
 "All clusters": {zh-CN: "所有集群"}
 "All roles": {zh-CN: "所有角色"}
 "All topics": {zh-CN: "所有主题"}
@@ -109,14 +110,15 @@ _version: 2
 "Copy": {zh-CN: "复制"}
 "Copy Message ID": {zh-CN: "复制消息 ID"}
 "Copy address": {zh-CN: "复制地址"}
-"Count": {zh-CN: "数量"}
 "Current Broker throughput": {zh-CN: "Broker 当前吞吐"}
+"Current throughput": {zh-CN: "当前吞吐"}
 "DLQ Group discovery requires NameServer Direct scope.": {zh-CN: "发现死信消费者组需要直连 NameServer。"}
 "DLQ Message ID": {zh-CN: "死信消息 ID"}
 "DLQ batch is executing sequentially…": {zh-CN: "正在依次处理本批死信…"}
 "DLQ identity metadata conflicts; recovery is disabled.": {zh-CN: "死信标识元数据冲突，已禁用恢复。"}
 "DLQ query and recovery require NameServer Direct scope.": {zh-CN: "查询和恢复死信需要直连 NameServer。"}
 "DLQ source ID: %{id}": {zh-CN: "死信来源消息 ID：%{id}"}
+"Day": {zh-CN: "当日"}
 "Dead-letter message details": {zh-CN: "死信消息详情"}
 "Direct consume did not confirm success": {zh-CN: "直接消费未确认成功"}
 "Direct consume is executing…": {zh-CN: "正在直接消费…"}
@@ -142,6 +144,7 @@ _version: 2
 "Group discovery is partial. Enter any additional Group manually.": {zh-CN: "仅发现了部分消费者组。其他组可以手动输入。"}
 "HA lag %{lag} bytes · HA in-sync %{sync} · transfer %{rate} bytes/s": {zh-CN: "HA 滞后 %{lag} 字节 · HA 同步状态 %{sync} · 传输 %{rate} 字节/秒"}
 "Hidden": {zh-CN: "已隐藏"}
+"Hide exact values": {zh-CN: "收起精确值"}
 "History collection is off": {zh-CN: "历史采集未开启"}
 "History contains real observations only, up to the latest 1,440 points per query. Collection status describes this session.": {zh-CN: "历史记录仅包含实际观测值，每次查询最多返回最近 1,440 个数据点。采集状态反映本次会话的情况。"}
 "Key": {zh-CN: "键"}
@@ -149,7 +152,6 @@ _version: 2
 "Keyboard list": {zh-CN: "键盘导航列表"}
 "Keys": {zh-CN: "消息键"}
 "Keys: %{keys}": {zh-CN: "消息键：%{keys}"}
-"Last successful page load: %{time}": {zh-CN: "上次成功加载此页：%{time}"}
 "Last updated: %{hours}h ago": {zh-CN: "上次更新：%{hours} 小时前"}
 "Last updated: %{minutes}m ago": {zh-CN: "上次更新：%{minutes} 分钟前"}
 "Last updated: just now": {zh-CN: "上次更新：刚刚"}
@@ -193,15 +195,18 @@ _version: 2
 "No entries returned.": {zh-CN: "未返回任何条目。"}
 "No messages returned for the applied query.": {zh-CN: "当前查询未返回消息。"}
 "No observations for this UTC day and selection.": {zh-CN: "所选 UTC 日期和筛选条件下没有观测数据。"}
+"No observations in this part of the day.": {zh-CN: "所选时段没有观测数据。"}
 "No properties returned.": {zh-CN: "未返回消息属性。"}
 "No remark returned.": {zh-CN: "未返回备注。"}
 "No route was returned for this Trace Topic.": {zh-CN: "此轨迹主题未返回路由信息。"}
+"No sample": {zh-CN: "无采样"}
 "No traffic metrics were observed in this view.": {zh-CN: "此视图中尚无流量指标观测值。"}
 "Node changes": {zh-CN: "节点变化"}
 "None this session": {zh-CN: "本次会话暂无记录"}
 "Not attempted": {zh-CN: "尚未尝试"}
 "Nothing was changed. The Broker is at version %{actual_generation}, and this edit started from version %{expected_generation}. Load the current version and keep your changes?": {zh-CN: "没有任何更改。Broker 当前为版本 %{actual_generation}，而本次编辑基于版本 %{expected_generation}。是否加载当前版本并保留你的修改？"}
 "Observed %{time} · availability %{availability}": {zh-CN: "观测时间 %{time} · 可用性 %{availability}"}
+"Observed times: %{count}": {zh-CN: "观测时间点：%{count}"}
 "Observed traffic (msg/s, messages)": {zh-CN: "观测流量（消息/秒、消息数）"}
 "Offset Message ID": {zh-CN: "偏移量消息 ID"}
 "Offsets": {zh-CN: "偏移量"}
@@ -243,14 +248,13 @@ _version: 2
 "Rates": {zh-CN: "速率"}
 "Recall": {zh-CN: "撤回"}
 "Recover once": {zh-CN: "恢复一次"}
-"Refresh Broker history": {zh-CN: "刷新 Broker 历史数据"}
 "Refresh Groups": {zh-CN: "刷新消费者组"}
-"Refresh Topic history": {zh-CN: "刷新主题历史数据"}
 "Refresh Topics": {zh-CN: "刷新主题"}
 "Refresh Topics to discover candidates, or enter a Topic manually.": {zh-CN: "刷新主题以发现候选项，或手动输入主题。"}
 "Refresh again": {zh-CN: "再次刷新"}
 "Refresh applied": {zh-CN: "刷新已应用的查询"}
 "Refresh applied query": {zh-CN: "刷新已应用的查询"}
+"Refresh history": {zh-CN: "刷新历史"}
 "Reload": {zh-CN: "重新加载"}
 "Reload Trace": {zh-CN: "重新加载轨迹"}
 "Reload and revalidate this Broker before editing its configuration.": {zh-CN: "请先重新加载并验证此 Broker，再编辑配置。"}
@@ -280,11 +284,13 @@ _version: 2
 "Saved %{bytes} full CSV bytes for the applied page.": {zh-CN: "已将当前查询页的完整 CSV 数据写入文件，共 %{bytes} 字节。"}
 "Search and select a node": {zh-CN: "搜索并选择节点"}
 "Search cluster, Broker, or address": {zh-CN: "搜索集群、Broker 或地址"}
+"Select a Broker": {zh-CN: "选择 Broker"}
 "Select a UTC date on or after 1970-01-01.": {zh-CN: "请选择不早于 1970-01-01 的 UTC 日期。"}
 "Select a candidate message to load its Trace.": {zh-CN: "选择一条候选消息以加载轨迹。"}
 "Select a valid Consumer Group and its DLQ.": {zh-CN: "请选择有效的消费者组及其死信队列。"}
 "Selected observation": {zh-CN: "所选观测数据"}
 "Show %{count} rows": {zh-CN: "显示 %{count} 行"}
+"Show exact values": {zh-CN: "查看精确值"}
 "Show fewer": {zh-CN: "收起"}
 "Show plain text": {zh-CN: "显示纯文本"}
 "Slave": {zh-CN: "从节点"}
@@ -298,7 +304,6 @@ _version: 2
 "Store host: %{host}": {zh-CN: "存储主机：%{host}"}
 "Stored (UTC)": {zh-CN: "存储时间（UTC）"}
 "Stored Topic messages": {zh-CN: "主题已存储消息数"}
-"Stored Topic messages · messages": {zh-CN: "已存储的主题消息 · 消息数"}
 "Stored UTC": {zh-CN: "存储时间（UTC）"}
 "Stored bytes: %{bytes} · Reconsumed: %{reconsumed}": {zh-CN: "存储字节数：%{bytes} · 重新消费次数：%{reconsumed}"}
 "Submitted": {zh-CN: "已提交"}
@@ -315,6 +320,8 @@ _version: 2
 "The update is saved, but the configuration could not be loaded again.": {zh-CN: "更新已保存，但无法重新加载配置。"}
 "The verified message has no producer ID. A physical offset alone cannot identify its Trace records.": {zh-CN: "已验证的消息没有生产者 ID，仅凭物理偏移量无法确定其轨迹记录。"}
 "This Broker configuration key is not editable.": {zh-CN: "该 Broker 配置项不可编辑。"}
+"Throughput trend": {zh-CN: "吞吐趋势"}
+"Time (UTC)": {zh-CN: "时间（UTC）"}
 "Timestamp (UTC): %{time} · Status: %{status}": {zh-CN: "时间戳（UTC）：%{time} · 状态：%{status}"}
 "Topic (required in every mode)": {zh-CN: "主题（所有模式均必填）"}
 "Topic / Time": {zh-CN: "主题 / 时间"}
@@ -322,6 +329,7 @@ _version: 2
 "Topic discovery failed. Enter a valid Topic manually or refresh the candidates.": {zh-CN: "主题发现失败。请手动输入有效主题，或刷新候选列表。"}
 "Topic discovery failed: %{error} Enter an explicit Topic above.": {zh-CN: "主题发现失败：%{error} 请在上方手动输入主题。"}
 "Topic discovery is partial. Additional Topics can be entered manually.": {zh-CN: "仅发现了部分主题。其他主题可以手动输入。"}
+"Topic history": {zh-CN: "主题历史"}
 "Topic routes": {zh-CN: "主题路由"}
 "Topic: %{topic}": {zh-CN: "主题：%{topic}"}
 "Topic: %{topic} · Group: %{group}": {zh-CN: "主题：%{topic} · 消费者组：%{group}"}
@@ -332,7 +340,6 @@ _version: 2
 "Trace is unavailable in Proxy scope; no forwarding capability is configured.": {zh-CN: "Proxy 模式下无法查询轨迹，尚未配置转发能力。"}
 "Trace preview limit reached. Additional records may exist.": {zh-CN: "轨迹预览已达到上限，可能还有其他记录。"}
 "Transaction state": {zh-CN: "事务状态"}
-"UTC day (00:00–23:59:59.999)": {zh-CN: "UTC 日期（00:00–23:59:59.999）"}
 "UTF-8 text": {zh-CN: "UTF-8 文本"}
 "Unable to open the native Save File chooser.": {zh-CN: "无法打开系统文件保存对话框。"}
 "Unconfirmed — verify before any new attempt": {zh-CN: "结果未确认，请核实后再尝试"}
@@ -344,7 +351,6 @@ _version: 2
 "Version": {zh-CN: "版本"}
 "Version %{version}. The values of sensitive keys are hidden and cannot be edited.": {zh-CN: "版本 %{version}。敏感配置项的值已隐藏，不能编辑。"}
 "View all": {zh-CN: "查看全部"}
-"Warming Up — no successful samples yet": {zh-CN: "暂无样本：尚未成功采样"}
 "Zoom +": {zh-CN: "放大 +"}
 "Zoom −": {zh-CN: "缩小 −"}
 "brokers": {zh-CN: "个 Broker"}

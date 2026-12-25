@@ -22,7 +22,12 @@ use rocketmq_dashboard_common::{
     BrokerCurrentMetric, BrokerIdentity, DashboardOverview, HistoryPoint, TopicCurrentLoad, TopicCurrentObservation,
 };
 
-use super::*;
+use rocketmq_dashboard_common::HistoryMetricKind;
+
+use super::{
+    history::{Span, utc_day_range},
+    *,
+};
 use crate::services::{
     dashboard::DashboardOverviewLoad, dashboard_broker::test_support::FakeDashboardBrokerOperations,
 };
@@ -45,7 +50,9 @@ fn environment_clear_discards_all_dashboard_values_and_rejects_old_requests(cx: 
             view.store.topic_current.replace(TopicCurrentLoad::default());
             view.store.broker_current.replace(Vec::new());
             view.store.topic_history.replace(Vec::new());
-            view.store.broker_history.replace(Vec::new());
+            view.store.broker_produce_history.replace(Vec::new());
+            view.store.broker_consume_history.replace(Vec::new());
+            view.main_view = Some(MainView::Throughput);
             view.selected_topic = Some("orders".into());
             view.selected_broker = Some(BrokerIdentity {
                 cluster: "a".into(),
@@ -71,7 +78,9 @@ fn environment_clear_discards_all_dashboard_values_and_rejects_old_requests(cx: 
             assert!(view.store.topic_current.state.value().is_none());
             assert!(view.store.broker_current.state.value().is_none());
             assert!(view.store.topic_history.state.value().is_none());
-            assert!(view.store.broker_history.state.value().is_none());
+            assert!(view.store.broker_produce_history.state.value().is_none());
+            assert!(view.store.broker_consume_history.state.value().is_none());
+            assert_eq!(view.shown_view(), MainView::Current);
             assert!(view.selected_topic.is_none());
             assert!(view.selected_broker.is_none());
             assert!(
@@ -391,19 +400,20 @@ fn utc_day_topic_and_broker_metric_controls_issue_the_selected_history_queries(c
     cx.simulate_resize(size(px(1440.), px(1400.)));
     cx.draw(point(px(0.), px(0.)), size(px(1440.), px(1400.)), |_, _| root.clone());
     let initial = fake.calls();
-    assert!(initial.topic_history.is_empty());
-    assert!(
-        initial
-            .count_history
-            .iter()
-            .any(|(metric, _, _)| *metric == HistoryMetricKind::TopicCount)
+    assert!(initial.topic_history.is_empty() && initial.broker_history.is_empty());
+    assert!(initial.count_history.is_empty(), "history is read when it is opened");
+    click(cx, "dashboard-view-broker-count");
+    assert_eq!(
+        fake.calls().count_history.last().unwrap().0,
+        HistoryMetricKind::BrokerCount
     );
-    assert!(
-        initial
-            .count_history
-            .iter()
-            .any(|(metric, _, _)| *metric == HistoryMetricKind::BrokerCount)
+    cx.draw(point(px(0.), px(0.)), size(px(1440.), px(1400.)), |_, _| root.clone());
+    click(cx, "dashboard-view-topics");
+    assert_eq!(
+        fake.calls().count_history.last().unwrap().0,
+        HistoryMetricKind::TopicCount
     );
+    cx.draw(point(px(0.), px(0.)), size(px(1440.), px(1400.)), |_, _| root.clone());
     let original_day = cx.read(|app| view.read(app).history_date);
     click(cx, "dashboard-history-previous-day");
     assert_eq!(
@@ -417,9 +427,8 @@ fn utc_day_topic_and_broker_metric_controls_issue_the_selected_history_queries(c
         fake.calls()
             .count_history
             .iter()
-            .rev()
-            .take(2)
-            .all(|(_, start, end)| (*start, *end) == expected)
+            .next_back()
+            .is_some_and(|(_, start, end)| (*start, *end) == expected)
     );
     cx.draw(point(px(0.), px(0.)), size(px(1440.), px(1400.)), |_, _| root.clone());
     fake.queue_topic_history(Ok(vec![HistoryPoint {
@@ -441,19 +450,6 @@ fn utc_day_topic_and_broker_metric_controls_issue_the_selected_history_queries(c
         &("orders".into(), expected.0, expected.1)
     );
     cx.draw(point(px(0.), px(0.)), size(px(1440.), px(1400.)), |_, _| root.clone());
-    fake.queue_broker_history(Ok(vec![HistoryPoint {
-        metric: HistoryMetricKind::BrokerConsumeTps,
-        series_identity: "broker".into(),
-        timestamp_epoch_ms: expected.0 + 1_000,
-        value: 0.5,
-        source_revision: 9,
-    }]));
-    click(cx, "dashboard-history-broker-consume");
-    assert_eq!(
-        fake.calls().broker_history.last().unwrap().0,
-        HistoryMetricKind::BrokerConsumeTps
-    );
-    assert_eq!(fake.calls().broker_history.last().unwrap().2, expected.0);
     assert_eq!(fake.calls().overview_revisions, [9]);
     assert_eq!(fake.calls().topic_current_revisions, [9]);
     let last_success = cx
@@ -461,7 +457,7 @@ fn utc_day_topic_and_broker_metric_controls_issue_the_selected_history_queries(c
         .unwrap();
     fake.queue_topic_history(Err(error()));
     cx.draw(point(px(0.), px(0.)), size(px(1440.), px(1400.)), |_, _| root.clone());
-    click(cx, "retry-topic-history");
+    click(cx, "refresh-dashboard-history");
     cx.read(|app| {
         let view = view.read(app);
         assert!(matches!(
@@ -471,6 +467,21 @@ fn utc_day_topic_and_broker_metric_controls_issue_the_selected_history_queries(c
         assert_eq!(view.store.topic_history.state.value().unwrap()[0].value, 2.0);
         assert_eq!(view.store.topic_history.last_updated_epoch_ms(), Some(last_success));
     });
+    cx.draw(point(px(0.), px(0.)), size(px(1440.), px(1400.)), |_, _| root.clone());
+    click(cx, "retry-dashboard-topic-history");
+    cx.draw(point(px(0.), px(0.)), size(px(1440.), px(1400.)), |_, _| root.clone());
+    click(cx, "dashboard-view-throughput");
+    let rates = fake.calls().broker_history;
+    assert_eq!(rates.len(), 2, "one read for each line");
+    assert_eq!(rates[0].0, HistoryMetricKind::BrokerProduceTps);
+    assert_eq!(rates[1].0, HistoryMetricKind::BrokerConsumeTps);
+    assert!(
+        rates
+            .iter()
+            .all(|(_, broker, start, end)| (broker, *start, *end) == (&rates[0].1, expected.0, expected.1))
+    );
+    cx.draw(point(px(0.), px(0.)), size(px(1440.), px(1400.)), |_, _| root.clone());
+    click(cx, "dashboard-view-topics");
 
     // Returning to All topics uses the count metric; it does not sum the twenty sampled Topics.
     cx.draw(point(px(0.), px(0.)), size(px(1440.), px(1400.)), |_, _| root.clone());
@@ -523,97 +534,224 @@ fn utc_day_ranges_include_the_final_millisecond_and_exclude_the_next_day() {
     );
 }
 
+fn rate_points(metric: HistoryMetricKind, start: u64, values: &[(u64, f64)]) -> Vec<HistoryPoint> {
+    values
+        .iter()
+        .map(|(offset, value)| HistoryPoint {
+            metric,
+            series_identity: "broker".into(),
+            timestamp_epoch_ms: start + offset,
+            value: *value,
+            source_revision: 9,
+        })
+        .collect()
+}
+
+struct HistoryPage {
+    fake: Arc<FakeDashboardBrokerOperations>,
+    view: Entity<DashboardView>,
+    root: Entity<Root>,
+}
+
+impl HistoryPage {
+    /// Opens the page with collection on and two Brokers that differ in their ID only.
+    fn open(cx: &mut gpui::TestAppContext) -> (Self, &mut gpui::VisualTestContext) {
+        cx.update(gpui_component::init);
+        let fake = Arc::new(FakeDashboardBrokerOperations::default());
+        fake.collect_history_every(60);
+        fake.queue_broker_current(Ok(vec![
+            broker("broker-a", 0, Some((2., 1.))),
+            broker("broker-a", 1, Some((1., 1.))),
+        ]));
+        let capture = Rc::new(RefCell::new(None));
+        let capturing = capture.clone();
+        let services = AppServices::default().with_dashboard_broker_operations(fake.clone());
+        let (root, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|cx| DashboardView::new(window, services, 9, cx));
+            capturing.replace(Some(view.clone()));
+            Root::new(view, window, cx)
+        });
+        let view = capture.borrow_mut().take().unwrap();
+        cx.run_until_parked();
+        let page = Self { fake, view, root };
+        page.draw(1_440., cx);
+        (page, cx)
+    }
+
+    fn draw(&self, width: f32, cx: &mut gpui::VisualTestContext) {
+        let area = size(px(width), px(1_600.));
+        cx.simulate_resize(area);
+        for _ in 0..2 {
+            cx.draw(point(px(0.), px(0.)), area, |_, _| self.root.clone());
+        }
+    }
+
+    fn click(&self, selector: &'static str, cx: &mut gpui::VisualTestContext) {
+        click(cx, selector);
+        self.draw(1_440., cx);
+    }
+
+    fn read<T>(&self, cx: &gpui::VisualTestContext, read: impl FnOnce(&DashboardView) -> T) -> T {
+        cx.read(|app| read(self.view.read(app)))
+    }
+}
+
 #[gpui::test]
-fn history_cards_share_width_and_separate_exact_point_labels_at_compact_and_fullscreen_sizes(
-    cx: &mut gpui::TestAppContext,
-) {
-    cx.update(gpui_component::init);
-    let services =
-        AppServices::default().with_dashboard_broker_operations(Arc::new(FakeDashboardBrokerOperations::default()));
-    let capture = Rc::new(RefCell::new(None));
-    let capturing = capture.clone();
-    let (root, cx) = cx.add_window_view(move |window, cx| {
-        let view = cx.new(|cx| DashboardView::new(window, services, 9, cx));
-        capturing.replace(Some(view.clone()));
-        Root::new(view, window, cx)
+fn one_failed_rate_keeps_the_other_line_and_a_new_broker_drops_both(cx: &mut gpui::TestAppContext) {
+    let (page, cx) = HistoryPage::open(cx);
+    // Collected samples open the trend without a click.
+    assert_eq!(page.read(cx, DashboardView::shown_view), MainView::Throughput);
+    let first = page.read(cx, |view| view.selected_broker.clone()).unwrap();
+    assert_eq!(first.broker_id, 0);
+
+    page.click("dashboard-history-previous-day", cx);
+    let day = page.read(cx, |view| view.history_date);
+    let (start, end) = utc_day_range(day).unwrap();
+    let hour = end - 3_600_000;
+    page.fake.queue_broker_history(Ok(rate_points(
+        HistoryMetricKind::BrokerProduceTps,
+        hour,
+        &[(60_000, 4.), (120_000, 6.)],
+    )));
+    page.fake.queue_broker_history(Err(error()));
+    page.click("refresh-dashboard-history", cx);
+    assert!(cx.debug_bounds("dashboard-history-chart").is_some());
+    assert!(cx.debug_bounds("dashboard-broker-consume-history-error").is_some());
+    assert!(cx.debug_bounds("dashboard-broker-produce-history-error").is_none());
+
+    // The retry reads the failed line alone.
+    let before = page.fake.calls().broker_history.len();
+    page.fake.queue_broker_history(Ok(rate_points(
+        HistoryMetricKind::BrokerConsumeTps,
+        hour,
+        &[(60_000, 0.)],
+    )));
+    page.click("retry-dashboard-broker-consume-history", cx);
+    let calls = page.fake.calls().broker_history;
+    assert_eq!(calls.len(), before + 1);
+    let retry = calls.last().unwrap();
+    assert_eq!(
+        (retry.0, &retry.1, retry.2, retry.3),
+        (HistoryMetricKind::BrokerConsumeTps, &first, start, end)
+    );
+
+    // A late answer of the first Broker must not reach the second one.
+    let late = cx.update(|_, app| {
+        page.view
+            .update(app, |view, _| view.store.broker_produce_history.begin(9).unwrap())
     });
-    let view = capture.borrow_mut().take().unwrap();
+    let second = BrokerIdentity {
+        broker_id: 1,
+        address: "broker-a-1:10911".into(),
+        ..first
+    };
+    cx.update(|_, app| {
+        page.view
+            .update(app, |view, cx| view.select_history_broker(second.clone(), cx))
+    });
     cx.run_until_parked();
     cx.update(|_, app| {
-        view.update(app, |view, cx| {
-            view.selected_topic = Some("orders".into());
-            view.store.topic_history.replace(vec![HistoryPoint {
-                metric: HistoryMetricKind::TopicMessages,
-                series_identity: "orders".into(),
-                timestamp_epoch_ms: 1_793_232_000_000,
-                value: 12_345_678_901.0,
-                source_revision: 9,
-            }]);
-            cx.notify();
+        page.view.update(app, |view, _| {
+            let points = rate_points(HistoryMetricKind::BrokerProduceTps, hour, &[(0, 99.)]);
+            assert!(!view.store.broker_produce_history.finish(late, 9, Ok(Some(points))));
+            assert!(view.store.broker_produce_history.state.value().is_none());
+            assert!(view.store.broker_consume_history.state.value().is_none());
         });
     });
+    let calls = page.fake.calls().broker_history;
+    assert!(calls[calls.len() - 2..].iter().all(|call| call.1 == second));
+}
 
-    for metric in [HistoryMetricKind::BrokerCount, HistoryMetricKind::BrokerConsumeTps] {
-        cx.update(|_, app| {
-            view.update(app, |view, cx| {
-                view.broker_metric = metric;
-                view.store.broker_history.replace(vec![HistoryPoint {
-                    metric,
-                    series_identity: "broker".into(),
-                    timestamp_epoch_ms: 1_793_232_000_000,
-                    value: if metric == HistoryMetricKind::BrokerCount {
-                        1.0
-                    } else {
-                        0.0
-                    },
-                    source_revision: 9,
-                }]);
-                cx.notify();
-            });
-        });
-        for width in [960., 1_440., 2_560.] {
-            let viewport = size(px(width), px(1_600.));
-            cx.simulate_resize(viewport);
-            cx.draw(point(px(0.), px(0.)), viewport, |_, _| root.clone());
-            let topic = cx.debug_bounds("dashboard-topic-history-card").unwrap();
-            let broker = cx.debug_bounds("dashboard-broker-history-card").unwrap();
+#[gpui::test]
+fn the_window_stays_in_the_day_and_samples_are_read_with_pointer_and_keyboard(cx: &mut gpui::TestAppContext) {
+    let (page, cx) = HistoryPage::open(cx);
+    page.click("dashboard-history-previous-day", cx);
+    let day = page.read(cx, |view| view.history_date);
+    let (start, end) = utc_day_range(day).unwrap();
+    let last = end - 60_000;
+    let points = |metric| {
+        rate_points(
+            metric,
+            start,
+            &[(0, 1.), (last - start - 60_000, 2.), (last - start, 3.)],
+        )
+    };
+    page.fake
+        .queue_broker_history(Ok(points(HistoryMetricKind::BrokerProduceTps)));
+    page.fake
+        .queue_broker_history(Ok(points(HistoryMetricKind::BrokerConsumeTps)));
+    page.click("refresh-dashboard-history", cx);
+    assert_eq!(page.read(cx, DashboardView::chart_window), (end - 3_600_000, end));
+
+    let chart = cx.debug_bounds("dashboard-history-chart").unwrap();
+    cx.simulate_mouse_move(
+        point(chart.right() - px(30.), chart.center().y),
+        None,
+        gpui::Modifiers::default(),
+    );
+    assert_eq!(page.read(cx, |view| view.chart.inspected), Some(last));
+    let calls = page.fake.calls().broker_history.len();
+    page.click("dashboard-span-day", cx);
+    assert_eq!(page.read(cx, |view| view.chart.span), Span::Day);
+    assert_eq!(page.read(cx, DashboardView::chart_window), (start, end));
+    assert_eq!(
+        page.fake.calls().broker_history.len(),
+        calls,
+        "a window needs no new read"
+    );
+
+    cx.update(|window, app| page.view.read(app).chart.focus.clone().focus(window));
+    page.draw(1_440., cx);
+    for (key, time) in [
+        ("left", last - 60_000),
+        ("home", start),
+        ("right", last - 60_000),
+        ("end", last),
+    ] {
+        cx.simulate_keystrokes(key);
+        page.draw(1_440., cx);
+        assert_eq!(page.read(cx, |view| view.chart.inspected), Some(time), "after {key}");
+    }
+}
+
+#[gpui::test]
+fn exact_values_are_paged_and_fit_at_compact_and_fullscreen_sizes(cx: &mut gpui::TestAppContext) {
+    let (page, cx) = HistoryPage::open(cx);
+    page.click("dashboard-history-previous-day", cx);
+    let day = page.read(cx, |view| view.history_date);
+    let hour = utc_day_range(day).unwrap().1 - 3_600_000;
+    let values = (0..30).map(|index| (index * 60_000, 0.25)).collect::<Vec<_>>();
+    page.fake
+        .queue_broker_history(Ok(rate_points(HistoryMetricKind::BrokerProduceTps, hour, &values)));
+    page.click("refresh-dashboard-history", cx);
+    page.click("dashboard-history-points", cx);
+    assert!(cx.debug_bounds("dashboard-points-row-23").is_some());
+    assert!(cx.debug_bounds("dashboard-points-row-24").is_none());
+    page.click("dashboard-points-older", cx);
+    assert_eq!(page.read(cx, |view| view.chart.page), 1);
+    page.click("dashboard-points-newer", cx);
+    assert_eq!(page.read(cx, |view| view.chart.page), 0);
+    for width in [640., 960., 1_440., 2_560.] {
+        page.draw(width, cx);
+        let panel = cx.debug_bounds("dashboard-main-panel").unwrap();
+        assert!(panel.left() >= px(0.) && panel.right() <= px(width));
+        for selector in [
+            "dashboard-history-chart",
+            "dashboard-history-window",
+            "dashboard-history-value-1",
+            "dashboard-points",
+            "refresh-dashboard-history",
+        ] {
+            let bounds = cx.debug_bounds(selector).unwrap();
             assert!(
-                (f32::from(topic.size.width) - f32::from(broker.size.width)).abs() < 1.,
-                "unequal history cards at {width}px: {topic:?}, {broker:?}"
+                bounds.left() >= panel.left() && bounds.right() <= panel.right(),
+                "{selector} leaves the panel at {width}px"
             );
-            assert!(topic.right() < broker.left());
-            assert_eq!(topic.top(), broker.top());
-            assert!(topic.left() >= px(0.) && broker.right() <= px(width));
-            for (series, card, chart_selector, time_selector, value_selector) in [
-                (
-                    "topic",
-                    topic,
-                    "dashboard-topic-history-chart",
-                    "dashboard-topic-history-time-0",
-                    "dashboard-topic-history-value-0",
-                ),
-                (
-                    "broker",
-                    broker,
-                    "dashboard-broker-history-chart",
-                    "dashboard-broker-history-time-0",
-                    "dashboard-broker-history-value-0",
-                ),
-            ] {
-                let chart = cx.debug_bounds(chart_selector).unwrap();
-                let time = cx.debug_bounds(time_selector).unwrap();
-                let value = cx.debug_bounds(value_selector).unwrap();
-                assert!(chart.size.width >= card.size.width - px(1.));
-                assert!(chart.size.width > px(width / 3.), "narrow {series} chart at {width}px");
-                assert!(time.size.width > px(120.), "timestamp clipped at {width}px");
-                assert!(value.size.width > px(20.), "value clipped at {width}px");
-                assert!(time.left() >= card.left() && time.right() <= card.right());
-                assert!(value.left() >= card.left() && value.right() <= card.right());
-                assert!(
-                    value.left() >= time.right() + px(12.) || value.top() > time.bottom(),
-                    "point labels run together for {series} at {width}px: {time:?}, {value:?}"
-                );
-            }
         }
+        let chart = cx.debug_bounds("dashboard-history-chart").unwrap();
+        assert!(
+            chart.size.width >= panel.size.width - px(50.),
+            "narrow chart at {width}px"
+        );
     }
 }
