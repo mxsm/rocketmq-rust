@@ -713,18 +713,6 @@ impl ConsumersView {
         cx.notify();
     }
 
-    fn switch_query_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let scope = match self.query_scope {
-            rocketmq_dashboard_common::ConsumerQueryScope::Configured => {
-                rocketmq_dashboard_common::ConsumerQueryScope::BrokerDirect
-            }
-            rocketmq_dashboard_common::ConsumerQueryScope::BrokerDirect => {
-                rocketmq_dashboard_common::ConsumerQueryScope::Configured
-            }
-        };
-        self.apply_query_scope(scope, window, cx);
-    }
-
     fn apply_query_scope(
         &mut self,
         scope: rocketmq_dashboard_common::ConsumerQueryScope,
@@ -756,6 +744,7 @@ impl ConsumersView {
 impl Render for ConsumersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         table_columns::fit(&self.table, self.detail_host.compact_list(window, cx), cx);
+        let connection = self.services.connection_state().config.connection_snapshot();
         let page = self.store.page();
         let partial = self
             .store
@@ -869,19 +858,18 @@ impl Render for ConsumersView {
                             .gap_2()
                             .child(div().min_w_0().whitespace_normal().child(tr_format!(
                                 "Consumer reads: %{scope}",
-                                scope = query_scope_description(
-                                    self.query_scope,
-                                    &self.services.connection_state().config.connection_snapshot(),
-                                ),
+                                scope = query_scope_description(self.query_scope, &connection),
                             )))
-                            .child(
+                            .children(query_scope_switch(self.query_scope, connection.scope).map(|(label, scope)| {
                                 Button::new("consumer-query-scope")
                                     .debug_selector(|| "consumer-query-scope".to_owned())
-                                    .label(tr("Switch query scope"))
+                                    .label(tr(label))
                                     .small()
                                     .outline()
-                                    .on_click(cx.listener(|view, _, window, cx| view.switch_query_scope(window, cx))),
-                            ),
+                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                        view.apply_query_scope(scope, window, cx);
+                                    }))
+                            })),
                     )
                     .child(
                         div()
@@ -1019,6 +1007,23 @@ pub(super) fn failure_code_label(code: ConsumerFailureCode) -> &'static str {
         ConsumerFailureCode::InvalidData => tr("invalid answer"),
         ConsumerFailureCode::Authorization => tr("permission denied"),
         ConsumerFailureCode::NotApplied => tr("not run"),
+    }
+}
+
+/// The other source for consumer reads. A connection without a Proxy has one source only.
+pub(super) fn query_scope_switch(
+    scope: rocketmq_dashboard_common::ConsumerQueryScope,
+    connection: rocketmq_dashboard_common::ConnectionScope,
+) -> Option<(&'static str, rocketmq_dashboard_common::ConsumerQueryScope)> {
+    use rocketmq_dashboard_common::{ConnectionScope, ConsumerQueryScope};
+    match (connection, scope) {
+        (ConnectionScope::NameServer, _) => None,
+        (ConnectionScope::Proxy, ConsumerQueryScope::Configured) => {
+            Some(("Read from the Brokers", ConsumerQueryScope::BrokerDirect))
+        }
+        (ConnectionScope::Proxy, ConsumerQueryScope::BrokerDirect) => {
+            Some(("Read through the Proxy", ConsumerQueryScope::Configured))
+        }
     }
 }
 

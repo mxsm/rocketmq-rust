@@ -495,13 +495,6 @@ impl Render for DlqView {
             .flex()
             .flex_col()
             .gap_3()
-            .when(!direct, |page| {
-                page.child(states::notice(
-                    NoticeTone::Info,
-                    tr("DLQ query and recovery require NameServer Direct scope."),
-                    cx,
-                ))
-            })
             .children(self.render_status(cx))
             .child(self.render_query(direct, cx));
         let workspace = div()

@@ -369,6 +369,8 @@ pub enum ConfigMutation {
     AddProxy(String),
     /// Selects an existing Proxy and enables Proxy scope.
     SwitchProxy(String),
+    /// Returns the query scope to the selected NameServer. Every Proxy stays configured.
+    UseNameServer,
     /// Removes a Proxy with replacement or explicit NameServer fallback.
     RemoveProxy {
         /// Removed address.
@@ -408,6 +410,7 @@ impl fmt::Debug for ConfigMutation {
             Self::SaveTransport(_) => "SaveTransport",
             Self::AddProxy(_) => "AddProxy",
             Self::SwitchProxy(_) => "SwitchProxy",
+            Self::UseNameServer => "UseNameServer",
             Self::RemoveProxy { .. } => "RemoveProxy",
             Self::SetAuthEnabled(_) => "SetAuthEnabled",
             Self::SetCredentialSource(_) => "SetCredentialSource",
@@ -642,7 +645,12 @@ impl AppServices {
         auth: Arc<dyn TestAuth>,
     ) -> Self {
         Self {
-            backend: Arc::new(InjectedBackend { startup, config, auth }),
+            backend: Arc::new(InjectedBackend {
+                startup,
+                config,
+                auth,
+                connection: DesktopConfig::default(),
+            }),
             runtime_bridge: None,
             audit: None,
             sessions: None,
@@ -950,6 +958,22 @@ impl AppServices {
                 backend.open_config_location().await
             })
             .await
+    }
+}
+
+#[cfg(test)]
+impl AppServices {
+    /// Test services whose connection has this configuration.
+    pub(crate) fn connected_for_test(connection: DesktopConfig) -> Self {
+        Self {
+            backend: Arc::new(InjectedBackend {
+                startup: Arc::new(DefaultTestStartup),
+                config: Arc::new(UnavailableTestConfig),
+                auth: Arc::new(UnavailableTestAuth),
+                connection,
+            }),
+            ..Self::default()
+        }
     }
 }
 
@@ -1476,6 +1500,18 @@ fn open_platform_location(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Leaving the Proxy scope needs an endpoint that the queries can use.
+fn require_nameserver(config: &DesktopConfig) -> Result<(), UiError> {
+    if config.current_nameserver.is_some() {
+        return Ok(());
+    }
+    Err(UiError::new(
+        "NameServer fallback requires a selected NameServer endpoint.",
+        UiErrorCode::Validation,
+        false,
+    ))
+}
+
 fn apply_mutation(config: &mut DesktopConfig, mutation: &ConfigMutation) -> Result<(), UiError> {
     let result = match mutation {
         ConfigMutation::SaveHistorySettings {
@@ -1534,17 +1570,18 @@ fn apply_mutation(config: &mut DesktopConfig, mutation: &ConfigMutation) -> Resu
             }
             result
         }
+        ConfigMutation::UseNameServer => {
+            require_nameserver(config)?;
+            config.scope = ConnectionScope::NameServer;
+            Ok(())
+        }
         ConfigMutation::RemoveProxy {
             address,
             replacement,
             fallback_to_nameserver,
         } => {
-            if *fallback_to_nameserver && config.current_nameserver.is_none() {
-                return Err(UiError::new(
-                    "NameServer fallback requires a selected NameServer endpoint.",
-                    UiErrorCode::Validation,
-                    false,
-                ));
+            if *fallback_to_nameserver {
+                require_nameserver(config)?;
             }
             let result = remove_endpoint(
                 &mut config.proxies,
@@ -1662,6 +1699,7 @@ struct InjectedBackend {
     startup: Arc<dyn TestStartup>,
     config: Arc<dyn TestConfig>,
     auth: Arc<dyn TestAuth>,
+    connection: DesktopConfig,
 }
 
 #[cfg(test)]
@@ -1696,7 +1734,10 @@ impl ApplicationBackend for InjectedBackend {
     }
 
     fn connection_state(&self) -> GlobalConnectionState {
-        GlobalConnectionState::default()
+        GlobalConnectionState {
+            config: self.connection.clone(),
+            ..GlobalConnectionState::default()
+        }
     }
 
     fn open_config_location(&self) -> ServiceFuture<'_, Result<(), UiError>> {

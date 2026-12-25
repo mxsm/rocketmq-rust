@@ -150,6 +150,27 @@ pub(crate) enum PageCapability {
     Proxy,
 }
 
+impl PageCapability {
+    /// Whether every read of the page needs the NameServer scope. The provider has no Proxy path for it.
+    pub(crate) const fn needs_nameserver_scope(self) -> bool {
+        match self {
+            Self::Acl | Self::Topology | Self::Producers | Self::Messages | Self::MessageTrace | Self::DlqMessages => {
+                true
+            }
+            Self::Login
+            | Self::Dashboard
+            | Self::Brokers
+            | Self::Topics
+            | Self::Consumers
+            | Self::Monitors
+            | Self::Audit
+            | Self::Sessions
+            | Self::OpsSettings
+            | Self::Proxy => false,
+        }
+    }
+}
+
 impl AppRoute {
     /// Selects only pages backed by the current production implementation.
     pub(crate) const fn page_capability(&self) -> PageCapability {

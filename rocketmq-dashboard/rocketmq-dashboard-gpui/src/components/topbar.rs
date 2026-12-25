@@ -29,6 +29,7 @@ pub struct ConnectionSummary {
     pub revision: u64,
     nameserver_configured: bool,
     scope_configured: bool,
+    uses_proxy: bool,
     signed_in: bool,
     /// Name of the selected environment, or the selected NameServer without an environment.
     pub environment: String,
@@ -109,6 +110,7 @@ impl ConnectionSummary {
             revision: state.config.revision,
             nameserver_configured: state.config.current_nameserver.is_some(),
             scope_configured: state.config.scope == ConnectionScope::NameServer || state.config.current_proxy.is_some(),
+            uses_proxy: state.config.scope == ConnectionScope::Proxy,
             signed_in,
             environment,
             nameserver,
@@ -136,6 +138,9 @@ impl ConnectionSummary {
         if !self.nameserver_configured {
             return (BadgeTone::Warning, "Not configured");
         }
+        if !self.scope_configured {
+            return (BadgeTone::Warning, "No Proxy selected");
+        }
         match self.admin_session {
             AdminSessionStatus::Connecting => (BadgeTone::Neutral, "Connecting"),
             AdminSessionStatus::Closed => (BadgeTone::Neutral, "Closed"),
@@ -148,6 +153,11 @@ impl ConnectionSummary {
                 self.health,
             ),
         }
+    }
+
+    /// Whether the consumer queries of this environment go through a Proxy.
+    pub const fn uses_proxy(&self) -> bool {
+        self.uses_proxy
     }
 
     /// Every connection field in display order.
@@ -188,6 +198,21 @@ mod tests {
         assert_eq!(summary.session, "Auth off");
         assert_eq!(summary.admin_session, AdminSessionStatus::NotConfigured);
         assert_eq!(summary.health, "Health unknown");
+    }
+
+    #[test]
+    fn a_proxy_scope_without_a_selected_proxy_is_not_reported_as_healthy() {
+        let mut state = GlobalConnectionState::default();
+        state.config.current_nameserver = Some("one:9876".into());
+        state.config.scope = ConnectionScope::Proxy;
+        state.session.status = AdminSessionStatus::Connected;
+        let summary = ConnectionSummary::from_state(&state, &SessionState::signed_out());
+        assert!(summary.uses_proxy());
+        assert_eq!(summary.status(), (BadgeTone::Warning, "No Proxy selected"));
+
+        state.config.current_proxy = Some("proxy:8080".into());
+        let summary = ConnectionSummary::from_state(&state, &SessionState::signed_out());
+        assert_eq!(summary.status(), (BadgeTone::Neutral, "Health unknown"));
     }
 
     #[test]

@@ -15,28 +15,44 @@
 //! Proxy endpoint product workflow. Proxy health remains explicitly Unknown.
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _, Task, Window,
-    div, prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _,
+    Disableable as _, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
-    input::{Input, InputState},
+    input::{InputEvent, InputState},
     scroll::ScrollableElement as _,
 };
-use rocketmq_dashboard_common::ConnectionScope;
+use rocketmq_dashboard_common::{ConnectionScope, EndpointAvailability};
 
 use crate::{
     components::{
-        dialog, states,
+        app_shell::{ShellLayout, page_gutter},
+        dialog,
+        endpoints::{self, EndpointRow, ReplacementForm},
+        figures::fact,
+        form_dialog::single_line,
+        list_panel::card,
+        states::{self, NoticeTone},
         status_badge::{self, BadgeTone},
         toast,
     },
-    i18n::{Message, tr, tr_format},
+    i18n::{tr, tr_format},
     infrastructure::config_store::DesktopConfig,
     services::{AppServices, ConfigMutation, ConfigUpdated},
     state::UiError,
+    theme::ActivePalette as _,
 };
+
+/// What the consumer queries use after the current Proxy is removed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Replacement {
+    Proxy(String),
+    NameServer(String),
+    /// The removed endpoint was not in use.
+    None,
+}
 
 /// Entity-owned Proxy page state.
 pub struct ProxyView {
@@ -47,6 +63,7 @@ pub struct ProxyView {
     busy: bool,
     error: Option<UiError>,
     task: Option<Task<()>>,
+    _input: Subscription,
 }
 
 impl EventEmitter<ConfigUpdated> for ProxyView {}
@@ -54,7 +71,20 @@ impl EventEmitter<ConfigUpdated> for ProxyView {}
 impl ProxyView {
     /// Creates the page and its stable Proxy endpoint editor.
     pub fn new(window: &mut Window, services: AppServices, cx: &mut Context<Self>) -> Self {
-        let endpoint_input = cx.new(|cx| InputState::new(window, cx).placeholder("proxy.example:8080"));
+        let endpoint_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .validate(single_line)
+                .placeholder("proxy.example:8080")
+        });
+        let input = cx.subscribe_in(
+            &endpoint_input,
+            window,
+            |view: &mut Self, _, event, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => view.add_proxy(window, cx),
+                _ => {}
+            },
+        );
         Self {
             config: services.connection_state().config,
             services,
@@ -63,6 +93,7 @@ impl ProxyView {
             busy: false,
             error: None,
             task: None,
+            _input: input,
         }
     }
 
@@ -98,6 +129,9 @@ impl ProxyView {
 
     fn add_proxy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let address = self.endpoint_input.read(cx).value().to_string();
+        if address.trim().is_empty() {
+            return;
+        }
         self.run_mutation(ConfigMutation::AddProxy(address), true, window, cx);
     }
 
@@ -105,24 +139,22 @@ impl ProxyView {
         self.run_mutation(ConfigMutation::Reload, false, window, cx);
     }
 
+    /// The Proxy that the consumer queries use now.
+    fn active(&self) -> Option<&str> {
+        (self.config.scope == ConnectionScope::Proxy)
+            .then_some(self.config.current_proxy.as_deref())
+            .flatten()
+    }
+
     fn request_switch(&mut self, address: String, window: &mut Window, cx: &mut Context<Self>) {
-        let old = if self.config.scope == ConnectionScope::Proxy {
-            self.config
-                .current_proxy
-                .clone()
-                .map_or_else(|| Message::text("Not configured"), Message::raw)
-        } else {
-            Message::text("NameServer scope")
-        };
-        let impact = Message::with_messages(
-            "Switch consumer scope from %{old} to Proxy %{address}. Old reads become stale; no mutation is replayed.",
-            [("old", old), ("address", Message::raw(address.clone()))],
-        );
         let view = cx.entity().downgrade();
-        dialog::open_confirm(
-            "Switch Proxy scope",
-            impact,
-            "Switch",
+        dialog::Confirm::new(
+            "Use this Proxy",
+            "Consumer queries go through this Proxy. Pages that read only through the NameServer are not available until you return to it. Running reads are dropped. A write is never sent again.",
+            "Use this Proxy",
+        )
+        .target(address.clone())
+        .open(
             move |_, window, cx| {
                 let address = address.clone();
                 let _ = view.update(cx, |this, cx| {
@@ -135,63 +167,113 @@ impl ProxyView {
         );
     }
 
-    fn request_delete(
-        &mut self,
-        address: String,
-        replacement: Option<String>,
-        fallback_to_nameserver: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let active = self.config.scope == ConnectionScope::Proxy
-            && self.config.current_proxy.as_deref() == Some(address.as_str());
-        if active && !fallback_to_nameserver && replacement.is_none() {
-            self.error = Some(UiError::new(
-                "Choose NameServer fallback or add another Proxy before deleting the active endpoint.",
-                crate::state::UiErrorCode::Validation,
-                false,
-            ));
-            cx.notify();
+    fn request_nameserver(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(nameserver) = self.config.current_nameserver.clone() else {
             return;
-        }
-        let impact = if fallback_to_nameserver {
-            Message::formatted(
-                "Delete active Proxy %{address} and explicitly fall back to NameServer scope.",
-                [("address", address.clone())],
-            )
-        } else if let Some(replacement) = replacement.as_deref() {
-            Message::formatted(
-                "Delete active Proxy %{address} and explicitly replace it with %{replacement}.",
-                [("address", address.clone()), ("replacement", replacement.to_owned())],
-            )
-        } else {
-            Message::formatted("Delete Proxy %{address}.", [("address", address.clone())])
         };
         let view = cx.entity().downgrade();
-        dialog::Confirm::new("Delete Proxy endpoint", impact, "Delete")
+        dialog::Confirm::new(
+            "Return to the NameServer",
+            "Consumer queries go to the Brokers that this NameServer lists. The Proxy endpoints stay saved. Running reads are dropped.",
+            "Use NameServer",
+        )
+        .target(nameserver)
+        .open(
+            move |_, window, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.run_mutation(ConfigMutation::UseNameServer, false, window, cx);
+                });
+                true
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn request_remove(&mut self, address: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let view = cx.entity().downgrade();
+        if self.active() != Some(address.as_str()) {
+            dialog::Confirm::new(
+                "Remove Proxy",
+                "This environment no longer offers this endpoint.",
+                "Remove",
+            )
             .target(address.clone())
             .destructive()
             .open(
                 move |_, window, cx| {
                     let address = address.clone();
-                    let replacement = replacement.clone();
                     let _ = view.update(cx, |this, cx| {
-                        this.run_mutation(
-                            ConfigMutation::RemoveProxy {
-                                address,
-                                replacement,
-                                fallback_to_nameserver,
-                            },
-                            false,
-                            window,
-                            cx,
-                        );
+                        this.remove(address, Replacement::None, window, cx);
                     });
                     true
                 },
                 window,
                 cx,
             );
+            return;
+        }
+        let replacements = self.replacements(&address);
+        if replacements.is_empty() {
+            return;
+        }
+        let options = replacements
+            .iter()
+            .map(|replacement| match replacement {
+                Replacement::Proxy(address) => tr_format!("Proxy %{address}", address = address).into(),
+                Replacement::NameServer(address) => tr_format!("NameServer %{address}", address = address).into(),
+                Replacement::None => tr("None").into(),
+            })
+            .collect();
+        ReplacementForm::open(
+            "Remove the current Proxy",
+            address.clone(),
+            "Consumer queries use the endpoint that you choose. Running reads are dropped. A write is never sent again.",
+            options,
+            move |choice, window, cx| {
+                let Some(replacement) = replacements.get(choice).cloned() else {
+                    return;
+                };
+                let _ = view.update(cx, |this, cx| {
+                    this.remove(address.clone(), replacement, window, cx);
+                });
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The other saved Proxy endpoints, then the selected NameServer.
+    fn replacements(&self, address: &str) -> Vec<Replacement> {
+        self.config
+            .proxies
+            .iter()
+            .filter(|candidate| candidate.as_str() != address)
+            .cloned()
+            .map(Replacement::Proxy)
+            .chain(self.config.current_nameserver.clone().map(Replacement::NameServer))
+            .collect()
+    }
+
+    fn remove(&mut self, address: String, replacement: Replacement, window: &mut Window, cx: &mut Context<Self>) {
+        let fallback_to_nameserver = matches!(replacement, Replacement::NameServer(_));
+        let replacement = match replacement {
+            Replacement::Proxy(address) => Some(address),
+            Replacement::NameServer(_) | Replacement::None => None,
+        };
+        self.run_mutation(
+            ConfigMutation::RemoveProxy {
+                address,
+                replacement,
+                fallback_to_nameserver,
+            },
+            false,
+            window,
+            cx,
+        );
     }
 
     fn run_mutation(
@@ -265,180 +347,199 @@ impl ProxyView {
     }
 }
 
-impl Render for ProxyView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        if !self.loaded {
-            return div().size_full().child(states::loading_state(cx));
-        }
-        let current = if self.config.scope == ConnectionScope::Proxy {
-            self.config.current_proxy.as_deref().unwrap_or(tr("Not configured"))
-        } else {
-            tr("NameServer scope")
+impl ProxyView {
+    fn render_scope(&self, cx: &mut Context<Self>) -> Div {
+        let proxy = self.config.scope == ConnectionScope::Proxy;
+        let nameserver = self.config.current_nameserver.as_deref();
+        let source = match (proxy, self.active()) {
+            (true, Some(address)) => tr_format!("Proxy %{address}", address = address),
+            (true, None) => tr("No Proxy selected").to_owned(),
+            (false, _) => tr_format!(
+                "Brokers listed by NameServer %{address}",
+                address = nameserver.unwrap_or_else(|| tr("not selected"))
+            ),
         };
-        let rows = self
-            .config
-            .proxies
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(row_id, address)| {
-                let active = self.config.scope == ConnectionScope::Proxy
-                    && self.config.current_proxy.as_deref() == Some(address.as_str());
-                let switch_address = address.clone();
-                let delete_address = address.clone();
-                let fallback_address = address.clone();
-                let mut row = div()
-                    .min_h(px(44.))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(div().flex_1().min_w_0().child(address.clone()))
-                    .when(active, |row| {
-                        row.child(status_badge::render(tr("Current"), BadgeTone::Accent, cx))
-                    })
-                    .child(status_badge::render(tr("Unknown"), BadgeTone::Neutral, cx))
-                    .when(!active, |row| {
-                        row.child(
-                            Button::new(("switch-proxy", row_id))
-                                .label(tr("Set current"))
-                                .ghost()
-                                .disabled(self.busy)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.request_switch(switch_address.clone(), window, cx);
-                                })),
-                        )
-                    });
-                if active {
-                    for (replacement_id, replacement) in self
-                        .config
-                        .proxies
-                        .iter()
-                        .filter(|candidate| candidate.as_str() != address)
-                        .cloned()
-                        .enumerate()
-                    {
-                        let address = address.clone();
-                        let selected_replacement = replacement.clone();
-                        row = row.child(
-                            Button::new(gpui::SharedString::from(format!(
-                                "replace-delete-proxy-{row_id}-{replacement_id}"
-                            )))
-                            .label(tr_format!("Use %{replacement} & delete", replacement = replacement))
-                            .danger()
-                            .disabled(self.busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.request_delete(
-                                    address.clone(),
-                                    Some(selected_replacement.clone()),
-                                    false,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                        );
-                    }
-                    row = row.child(
-                        Button::new(("fallback-delete-proxy", row_id))
-                            .label(tr("Fallback & delete"))
-                            .danger()
-                            .disabled(self.busy || self.config.current_nameserver.is_none())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.request_delete(fallback_address.clone(), None, true, window, cx);
-                            })),
-                    );
-                } else {
-                    row = row.child(
-                        Button::new(("delete-proxy", row_id))
-                            .label(tr("Delete"))
-                            .danger()
-                            .disabled(self.busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.request_delete(delete_address.clone(), None, false, window, cx);
-                            })),
-                    );
-                }
-                row
+        let direct = nameserver.map_or_else(
+            || tr("Not configured").to_owned(),
+            |address| tr_format!("Brokers listed by NameServer %{address}", address = address),
+        );
+        let back = proxy.then(|| {
+            Button::new("proxy-use-nameserver")
+                .debug_selector(|| "proxy-use-nameserver".into())
+                .label(tr("Return to the NameServer…"))
+                .small()
+                .outline()
+                .disabled(self.busy || nameserver.is_none())
+                .on_click(cx.listener(|this, _, window, cx| this.request_nameserver(window, cx)))
+                .into_any_element()
+        });
+        let body = div()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .when(proxy && self.active().is_none(), |body| {
+                body.child(states::notice(
+                    NoticeTone::Warning,
+                    tr("No Proxy is selected. Consumer queries never fall back to the NameServer on their own."),
+                    cx,
+                ))
+            })
+            .child(fact(tr("Consumer list, clients and progress"), source, cx))
+            .child(fact(tr("Configuration, diagnostics and other pages"), direct, cx))
+            .when(proxy, |body| {
+                body.child(fact(
+                    tr("Not available"),
+                    tr("Consumer changes, topology, producers, messages, traces, dead letters and access control"),
+                    cx,
+                ))
             });
-        div().size_full().child(
-            div()
-                .size_full()
-                .overflow_y_scrollbar()
-                .px(crate::components::app_shell::page_gutter(window))
-                .pb_6()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(
-                    div()
-                        .p_4()
-                        .rounded(theme.radius)
-                        .border_1()
-                        .border_color(theme.border)
-                        .flex()
-                        .gap_6()
-                        .child(div().child(tr_format!("Current endpoint: %{current}", current = current)))
-                        .child(div().child(tr_format!("Configured: %{count}", count = self.config.proxies.len()))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(div().flex_1().child(Input::new(&self.endpoint_input)))
-                        .child(
-                            Button::new("add-proxy")
-                                .label(tr("Add Proxy"))
-                                .primary()
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|this, _, window, cx| this.add_proxy(window, cx))),
-                        )
-                        .child(
-                            Button::new("reload-proxy")
-                                .label(tr("Retry / Reload"))
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
-                        ),
-                )
-                .when_some(self.error.as_ref(), |view, error| {
-                    view.child(states::error_state(
-                        tr("Proxy operation needs attention"),
-                        error.localized_summary(),
-                        error
-                            .is_retryable()
-                            .then(|| cx.listener(|this, _, window, cx| this.reload(window, cx))),
-                        None::<states::NoAction>,
-                        cx,
-                    ))
-                })
-                .when(self.config.proxies.is_empty(), |view| {
-                    view.child(states::empty_state(
-                        tr("No Proxy configured"),
-                        tr("Add a host:port endpoint. Availability remains Unknown until a later Proxy probe exists."),
-                        cx,
-                    ))
-                })
-                .when(!self.config.proxies.is_empty(), |view| {
-                    view.child(
-                        div()
-                            .rounded(theme.radius)
-                            .border_1()
-                            .border_color(theme.border)
-                            .children(rows),
-                    )
-                }),
+        card(
+            "Query scope",
+            "Where this environment reads from. It changes only when you choose another endpoint.",
+            back,
+            body,
+            cx,
+        )
+        .debug_selector(|| "proxy-scope".into())
+    }
+
+    fn render_endpoints(&self, cx: &mut Context<Self>) -> Div {
+        let health = self.services.connection_state().health;
+        let active = self.active();
+        let rows = self.config.proxies.iter().enumerate().map(|(index, address)| {
+            let current = active == Some(address.as_str());
+            let failed = health.as_ref().filter(|health| {
+                current && &health.endpoint == address && health.availability == EndpointAvailability::Unavailable
+            });
+            let (label, tone) = if failed.is_some() {
+                ("Unavailable", BadgeTone::Danger)
+            } else {
+                ("Not checked", BadgeTone::Neutral)
+            };
+            let switch = {
+                let address = address.clone();
+                Button::new(("switch-proxy", index))
+                    .debug_selector(move || format!("switch-proxy-{index}"))
+                    .label(tr("Set current…"))
+                    .small()
+                    .outline()
+                    .disabled(self.busy)
+                    .on_click(cx.listener(move |this, _, window, cx| this.request_switch(address.clone(), window, cx)))
+            };
+            let remove = {
+                let blocked = current && self.replacements(address).is_empty();
+                let address = address.clone();
+                Button::new(("remove-proxy", index))
+                    .debug_selector(move || format!("remove-proxy-{index}"))
+                    .label(tr("Remove…"))
+                    .small()
+                    .outline()
+                    .danger()
+                    .disabled(self.busy || blocked)
+                    .on_click(cx.listener(move |this, _, window, cx| this.request_remove(address.clone(), window, cx)))
+            };
+            EndpointRow {
+                address: address.clone(),
+                current,
+                status: status_badge::dot(tr(label), tone, cx).into_any_element(),
+                note: failed
+                    .and_then(|health| health.failure_summary.as_deref())
+                    .map(|summary| tr(summary).to_owned()),
+                actions: if current { vec![remove] } else { vec![switch, remove] },
+            }
+        });
+        let empty = self.endpoint_input.read(cx).value().trim().is_empty();
+        let editor = endpoints::editor(
+            &self.endpoint_input,
+            self.busy,
+            vec![
+                Button::new("add-proxy")
+                    .debug_selector(|| "add-proxy".into())
+                    .label(tr("Add"))
+                    .primary()
+                    .disabled(self.busy || empty)
+                    .on_click(cx.listener(|this, _, window, cx| this.add_proxy(window, cx))),
+                Button::new("reset-proxy-draft")
+                    .debug_selector(|| "reset-proxy-draft".into())
+                    .label(tr("Reset"))
+                    .ghost()
+                    .disabled(self.busy || empty)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.endpoint_input
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                    })),
+            ],
+        );
+        let content = if self.config.proxies.is_empty() {
+            states::empty_state(
+                tr("No Proxy configured"),
+                tr("Add an endpoint as host:port. The queries do not use it until you set it as the current one."),
+                cx,
+            )
+        } else {
+            endpoints::rows("proxy", rows, cx)
+        };
+        let body = div()
+            .child(div().p_4().border_b_1().border_color(cx.palette().rule).child(editor))
+            .child(content);
+        let reload = Button::new("reload-proxy")
+            .debug_selector(|| "reload-proxy".into())
+            .icon(IconName::Redo)
+            .label(tr("Reload configuration"))
+            .tooltip(tr("Reads the saved settings again. The data of the pages is not read."))
+            .small()
+            .ghost()
+            .disabled(self.busy)
+            .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx)));
+        card(
+            "Proxy endpoints",
+            "The Dashboard does not check whether a Proxy answers. A failed consumer query shows its own reason.",
+            Some(reload.into_any_element()),
+            body,
+            cx,
         )
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn proxy_page_never_claims_availability() {
-        let label = "Unknown";
-        assert_ne!(label, "Available");
-        assert_ne!(label, "Healthy");
+impl Render for ProxyView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.loaded {
+            return div().size_full().child(states::loading_state(cx));
+        }
+        let gutter = page_gutter(window);
+        let width = ShellLayout::for_window(window).content_width(window, cx) + gutter * 2.;
+        let page = div()
+            // A scrolled column shrinks to its content without a definite width.
+            .w(width)
+            .px(gutter)
+            .pb_6()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .children(self.error.as_ref().map(|error| {
+                states::notice(NoticeTone::Danger, error.localized_summary(), cx)
+                    .debug_selector(|| "proxy-error".into())
+                    .when(error.is_retryable(), |notice| {
+                        notice.child(
+                            Button::new("proxy-error-reload")
+                                .debug_selector(|| "proxy-error-reload".into())
+                                .label(tr("Reload configuration"))
+                                .small()
+                                .outline()
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
+                        )
+                    })
+            }))
+            .child(self.render_scope(cx))
+            .child(self.render_endpoints(cx));
+        div()
+            .size_full()
+            .child(div().size_full().overflow_y_scrollbar().child(page))
     }
 }
+
+#[cfg(test)]
+#[path = "proxy_tests.rs"]
+mod tests;

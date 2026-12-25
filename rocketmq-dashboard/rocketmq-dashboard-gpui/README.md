@@ -180,6 +180,12 @@ selected NameServer, including when Consumer reads are configured for Proxy.
 This Direct read evidence does not enable unsupported Proxy mutations, and a
 missing selected Proxy never falls back to a default endpoint.
 
+The Proxy page selects the endpoint for Consumer reads and returns to the NameServer
+without removing a saved Proxy. The current Proxy is removed only with an explicit
+replacement, which can be the NameServer. Topology, Producers, Messages, Message Trace,
+DLQ and ACL need the NameServer scope, and each names this reason with a link to the
+Proxy page. The Dashboard does not probe a Proxy, so its state is shown as Not checked.
+
 Producer inspection discovers real Topic candidates, accepts group row selection,
 and freezes Topic and Group together when Apply is pressed. Discovery failures keep
 a validated manual query available. Client details provide copy controls for client

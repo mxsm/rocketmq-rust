@@ -19,7 +19,7 @@ use gpui_component::{
     button::ButtonVariants as _,
     tab::{Tab, TabBar},
 };
-use rocketmq_dashboard_common::{BrokerCurrentMetric, TopicCurrentLoad, TopicCurrentStage};
+use rocketmq_dashboard_common::{BrokerCurrentMetric, EndpointAvailability, TopicCurrentLoad, TopicCurrentStage};
 
 use super::*;
 use crate::{
@@ -124,6 +124,11 @@ impl DashboardView {
             .map(|load| dashboard_actions(&load.overview))
             .unwrap_or_default()
             .into_iter()
+            // A Proxy connection does not check the NameServer. That is no reason to act.
+            .filter(|action| {
+                *action != DashboardAction::OpenOperations
+                    || load.is_some_and(|load| load.overview.nameserver_availability != EndpointAvailability::Unknown)
+            })
             .enumerate()
             .map(|(index, action)| {
                 let label = match action {

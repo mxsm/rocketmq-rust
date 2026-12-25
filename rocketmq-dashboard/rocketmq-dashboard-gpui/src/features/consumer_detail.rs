@@ -24,7 +24,8 @@ mod render;
 mod progress;
 
 use crate::features::consumers::{
-    category_label, connection_label, observed_count, observed_value, query_scope_description, render_consumer_outcome,
+    category_label, connection_label, observed_count, observed_value, query_scope_description, query_scope_switch,
+    render_consumer_outcome,
 };
 use crate::i18n::{Language, Message, tr, tr_format};
 use gpui::prelude::FluentBuilder as _;
@@ -41,7 +42,7 @@ use gpui_component::{
 use rocketmq_dashboard_common::{
     CONSUMER_DIAGNOSTIC_MAX_BYTES, ConsumerCapabilities, ConsumerConfigPatchCommand, ConsumerDiagnosticKind,
     ConsumerDiagnosticRequest, ConsumerIdentity, ConsumerInventory, ConsumerMutationReport, ConsumerObservation,
-    ConsumerTargetIdentity,
+    ConsumerTargetIdentity, ConsumerUnknownReason,
 };
 
 use crate::{
@@ -516,6 +517,8 @@ impl Render for ConsumerDetail {
             (ConsumerTab::OffsetActions, "Offset Actions"),
         ];
         let selected = TABS.iter().position(|(tab, _)| *tab == self.store.active_tab);
+        let configuration = self.store.active_tab == ConsumerTab::Configuration;
+        let connection = self.services.connection_state().config.connection_snapshot();
         let palette = cx.palette();
         let header = div()
             .flex_none()
@@ -571,33 +574,36 @@ impl Render for ConsumerDetail {
                             .flex_1()
                             .min_w(gpui::px(200.))
                             .whitespace_normal()
-                            .child(tr_format!(
-                                "Consumer reads: %{scope}",
-                                scope = query_scope_description(
-                                    self.query_scope,
-                                    &self.services.connection_state().config.connection_snapshot()
-                                ),
-                            )),
+                            .child(if configuration {
+                                tr_format!(
+                                    "Configuration read: %{scope}",
+                                    scope = query_scope_description(
+                                        rocketmq_dashboard_common::ConsumerQueryScope::BrokerDirect,
+                                        &connection
+                                    ),
+                                )
+                            } else {
+                                tr_format!(
+                                    "Consumer reads: %{scope}",
+                                    scope = query_scope_description(self.query_scope, &connection),
+                                )
+                            }),
                     )
-                    .child(
-                        Button::new("consumer-detail-query-scope")
-                            .debug_selector(|| "consumer-detail-query-scope".to_owned())
-                            .label(tr("Switch query scope"))
-                            .xsmall()
-                            .outline()
-                            .on_click(cx.listener(|detail, _, _, cx| {
-                                detail.diagnostic_task = None;
-                                detail.store.clear_diagnostic();
-                                let scope = match detail.query_scope {
-                                    rocketmq_dashboard_common::ConsumerQueryScope::Configured => {
-                                        rocketmq_dashboard_common::ConsumerQueryScope::BrokerDirect
-                                    }
-                                    rocketmq_dashboard_common::ConsumerQueryScope::BrokerDirect => {
-                                        rocketmq_dashboard_common::ConsumerQueryScope::Configured
-                                    }
-                                };
-                                cx.emit(ConsumerDetailIntent::QueryScopeChanged(scope));
-                            })),
+                    .children(
+                        query_scope_switch(self.query_scope, connection.scope)
+                            .filter(|_| !configuration)
+                            .map(|(label, scope)| {
+                                Button::new("consumer-detail-query-scope")
+                                    .debug_selector(|| "consumer-detail-query-scope".to_owned())
+                                    .label(tr(label))
+                                    .xsmall()
+                                    .outline()
+                                    .on_click(cx.listener(move |detail, _, _, cx| {
+                                        detail.diagnostic_task = None;
+                                        detail.store.clear_diagnostic();
+                                        cx.emit(ConsumerDetailIntent::QueryScopeChanged(scope));
+                                    }))
+                            }),
                     ),
             )
             .child(
@@ -671,8 +677,20 @@ impl Render for ConsumerDetail {
 
 /// States what an incomplete observation leaves out. A complete one needs no words.
 fn observation_notice<T>(observation: &ConsumerObservation<T>, cx: &gpui::App) -> Option<gpui::Div> {
-    (!observation.is_complete())
-        .then(|| states::notice(states::NoticeTone::Warning, observation_state_label(observation), cx))
+    let text = match observation {
+        ConsumerObservation::Complete(_) => return None,
+        ConsumerObservation::Partial { .. } => observation_state_label(observation).to_owned(),
+        ConsumerObservation::Unknown { reason } => {
+            let reason = match reason {
+                ConsumerUnknownReason::NotRequested => tr("This read was not requested."),
+                ConsumerUnknownReason::Unsupported => tr("The endpoint does not support this read."),
+                ConsumerUnknownReason::Unavailable => tr("The endpoint gave no result for this group."),
+                ConsumerUnknownReason::InvalidResponse => tr("The answer could not be read."),
+            };
+            format!("{} {reason}", observation_state_label(observation))
+        }
+    };
+    Some(states::notice(states::NoticeTone::Warning, text, cx))
 }
 
 fn observation_state_label<T>(observation: &ConsumerObservation<T>) -> &'static str {

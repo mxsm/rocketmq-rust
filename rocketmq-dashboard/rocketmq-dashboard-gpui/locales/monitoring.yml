@@ -126,7 +126,6 @@ _version: 2
 "Current throughput": {zh-CN: "当前吞吐"}
 "DLQ Group discovery requires NameServer Direct scope.": {zh-CN: "发现死信消费者组需要直连 NameServer。"}
 "DLQ identity metadata conflicts; recovery is disabled.": {zh-CN: "死信标识元数据冲突，已禁用恢复。"}
-"DLQ query and recovery require NameServer Direct scope.": {zh-CN: "查询和恢复死信需要直连 NameServer。"}
 "Day": {zh-CN: "当日"}
 "Dead-letter Message ID": {zh-CN: "死信消息 ID"}
 "Dead-letter message %{id}": {zh-CN: "死信消息 %{id}"}
@@ -410,7 +409,6 @@ _version: 2
 "Topic routes and clients": {zh-CN: "主题路由与客户端"}
 "Trace": {zh-CN: "消息轨迹"}
 "Trace Topic": {zh-CN: "轨迹主题"}
-"Trace is unavailable in Proxy scope; no forwarding capability is configured.": {zh-CN: "Proxy 模式下无法查询轨迹，尚未配置转发能力。"}
 "Trace records": {zh-CN: "轨迹记录"}
 "Transaction offset": {zh-CN: "事务偏移量"}
 "Transaction state": {zh-CN: "事务状态"}
