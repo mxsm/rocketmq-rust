@@ -11,12 +11,11 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-//! List panels: a toolbar, a scrolling body and a pager. The three kinds of paging differ in what
 //! A small read-only table inside a detail.
 //!
 //! It draws every row it gets. Page long results before.
 
-use gpui::{App, Div, InteractiveElement as _, ParentElement as _, SharedString, Styled as _, div, px};
+use gpui::{AnyElement, App, Div, InteractiveElement as _, ParentElement as _, SharedString, Styled as _, div, px};
 use gpui_component::StyledExt as _;
 
 use crate::{
@@ -56,9 +55,39 @@ pub(crate) const fn number(title: &'static str, width: f32) -> GridColumn {
     }
 }
 
+pub(crate) enum GridCell {
+    Text(SharedString),
+    /// An action or a value with its own style.
+    Element(AnyElement),
+}
+
+impl From<SharedString> for GridCell {
+    fn from(text: SharedString) -> Self {
+        Self::Text(text)
+    }
+}
+
+impl From<String> for GridCell {
+    fn from(text: String) -> Self {
+        Self::Text(text.into())
+    }
+}
+
+impl From<&'static str> for GridCell {
+    fn from(text: &'static str) -> Self {
+        Self::Text(text.into())
+    }
+}
+
+impl From<AnyElement> for GridCell {
+    fn from(element: AnyElement) -> Self {
+        Self::Element(element)
+    }
+}
+
 pub(crate) struct GridRow {
     /// One value for each column.
-    pub(crate) cells: Vec<SharedString>,
+    pub(crate) cells: Vec<GridCell>,
     /// Quiet text below the values.
     pub(crate) note: Option<SharedString>,
 }
@@ -105,12 +134,10 @@ pub(crate) fn render(
                 .border_t_1()
                 .border_color(palette.rule)
                 .child(
-                    line().children(
-                        columns
-                            .iter()
-                            .zip(row.cells)
-                            .map(|(column, value)| cell(column).child(value)),
-                    ),
+                    line().children(columns.iter().zip(row.cells).map(|(column, value)| match value {
+                        GridCell::Text(text) => cell(column).child(text),
+                        GridCell::Element(element) => cell(column).child(element),
+                    })),
                 )
                 .children(row.note.map(|note| {
                     div()

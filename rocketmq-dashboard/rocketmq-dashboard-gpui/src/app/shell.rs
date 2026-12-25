@@ -526,6 +526,12 @@ impl RocketmqDashboard {
             PageCapability::Login => ("Sign in to continue.", div()),
         };
 
+        let actions = matches!(route, AppRoute::Dashboard).then(|| {
+            self.legacy_pages
+                .dashboard
+                .update(cx, |view, cx| view.render_header_actions(cx))
+        });
+
         // A flex item knows its limited width while its children are laid out. A percentage width
         // with a maximum would lay them out against the full window.
         div().flex_1().min_h_0().w_full().flex().justify_center().child(
@@ -546,7 +552,7 @@ impl RocketmqDashboard {
                         .px(layout.gutter)
                         .pt_5()
                         .pb_3()
-                        .child(page_header::render(route.title(), description, cx)),
+                        .child(page_header::render(route.title(), description, actions, cx)),
                 )
                 .child(
                     div()

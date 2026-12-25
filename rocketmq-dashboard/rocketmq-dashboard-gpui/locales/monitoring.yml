@@ -8,7 +8,7 @@ _version: 2
 "%{added} nodes added · %{changed} node observations changed · %{removed} confirmed node removals · %{missing} expired/unconfirmed missing": {zh-CN: "新增 %{added} 个节点 · %{changed} 个节点的观测值已变化 · 已确认移除 %{removed} 个节点 · %{missing} 个节点已过期或尚未确认缺失"}
 "%{address} · selected": {zh-CN: "%{address} · 已选中"}
 "%{bytes} bytes in source · %{kind}": {zh-CN: "源数据大小：%{bytes} 字节 · %{kind}"}
-"%{count} messages": {zh-CN: "%{count} 条消息"}
+"%{cluster} · ID %{id}": {zh-CN: "%{cluster} · ID %{id}"}
 "%{count} observed points": {zh-CN: "%{count} 个观测点"}
 "%{error} Your changes are kept. Send the same update again?": {zh-CN: "%{error} 你的修改已保留。是否再次提交相同的更新？"}
 "%{matches} of %{total}": {zh-CN: "%{matches} / %{total}"}
@@ -20,7 +20,6 @@ _version: 2
 "%{stage}: %{count} target observations unavailable": {zh-CN: "%{stage}：%{count} 个目标的观测值不可用"}
 "%{status} · Latest successful collection: %{latest}": {zh-CN: "%{status} · 最近一次成功采集：%{latest}"}
 "%{title}: %{error}": {zh-CN: "%{title}：%{error}"}
-"%{title}: %{message}": {zh-CN: "%{title}：%{message}"}
 "%{title}: Refreshing…": {zh-CN: "%{title}：正在刷新…"}
 "%{topic} · %{id} · Group %{group} · %{state}%{receipt}": {zh-CN: "%{topic} · %{id} · 消费者组 %{group} · %{state}%{receipt}"}
 "(empty)": {zh-CN: "（空）"}
@@ -54,7 +53,6 @@ _version: 2
 "Born (UTC): %{born} · Stored (UTC): %{stored}": {zh-CN: "生产时间（UTC）：%{born} · 存储时间（UTC）：%{stored}"}
 "Born host: %{host}": {zh-CN: "生产主机：%{host}"}
 "Broker": {zh-CN: "Broker"}
-"Broker Current": {zh-CN: "Broker 实时数据"}
 "Broker configuration changed": {zh-CN: "Broker 配置已更改"}
 "Broker configuration has not loaded.": {zh-CN: "尚未加载 Broker 配置。"}
 "Broker configuration update failed": {zh-CN: "Broker 配置更新失败"}
@@ -64,9 +62,11 @@ _version: 2
 "Broker details": {zh-CN: "Broker 详情"}
 "Broker inventory and runtime": {zh-CN: "Broker 列表与运行状态"}
 "Broker inventory unavailable": {zh-CN: "无法获取 Broker 列表"}
+"Broker node": {zh-CN: "Broker 节点"}
 "Broker produce rate": {zh-CN: "Broker 生产速率"}
 "Broker scan pages · No exact total is inferred. A full page may permit an empty next page. Unsafe original identities cannot be selected.": {zh-CN: "按 Broker 扫描结果分页，不估算总数。本页已满时，下一页仍可能为空。无法验证原始标识的条目不可选。"}
 "Brokers and client routes": {zh-CN: "Broker 与客户端路由"}
+"Brokers: %{count}": {zh-CN: "Broker 数：%{count}"}
 "By Key": {zh-CN: "按消息键"}
 "By Message ID": {zh-CN: "按消息 ID"}
 "Call failed before dispatch": {zh-CN: "分发前调用失败"}
@@ -84,6 +84,7 @@ _version: 2
 "Cluster %{cluster} · Broker %{broker} · id %{id} · %{address} · version %{version}": {zh-CN: "集群 %{cluster} · Broker %{broker} · ID %{id} · %{address} · 版本 %{version}"}
 "Cluster filters the display. Counts and traffic describe the captured environment-wide reads.": {zh-CN: "集群筛选仅影响显示。计数和流量反映整个环境的采集结果。"}
 "Collection disabled": {zh-CN: "采集已关闭"}
+"Collection settings": {zh-CN: "采集设置"}
 "Collection status unavailable": {zh-CN: "无法获取采集状态"}
 "Completed %{count} batch entries. Review each outcome below.": {zh-CN: "已完成 %{count} 个批次条目，请在下方核对各项结果。"}
 "Config": {zh-CN: "配置"}
@@ -109,6 +110,7 @@ _version: 2
 "Copy Message ID": {zh-CN: "复制消息 ID"}
 "Copy address": {zh-CN: "复制地址"}
 "Count": {zh-CN: "数量"}
+"Current Broker throughput": {zh-CN: "Broker 当前吞吐"}
 "DLQ Group discovery requires NameServer Direct scope.": {zh-CN: "发现死信消费者组需要直连 NameServer。"}
 "DLQ Message ID": {zh-CN: "死信消息 ID"}
 "DLQ batch is executing sequentially…": {zh-CN: "正在依次处理本批死信…"}
@@ -140,8 +142,8 @@ _version: 2
 "Group discovery is partial. Enter any additional Group manually.": {zh-CN: "仅发现了部分消费者组。其他组可以手动输入。"}
 "HA lag %{lag} bytes · HA in-sync %{sync} · transfer %{rate} bytes/s": {zh-CN: "HA 滞后 %{lag} 字节 · HA 同步状态 %{sync} · 传输 %{rate} 字节/秒"}
 "Hidden": {zh-CN: "已隐藏"}
+"History collection is off": {zh-CN: "历史采集未开启"}
 "History contains real observations only, up to the latest 1,440 points per query. Collection status describes this session.": {zh-CN: "历史记录仅包含实际观测值，每次查询最多返回最近 1,440 个数据点。采集状态反映本次会话的情况。"}
-"In: %{incoming} · Out: %{outgoing}": {zh-CN: "流入：%{incoming} · 流出：%{outgoing}"}
 "Key": {zh-CN: "键"}
 "Key results reached the 64-match limit; additional matches may exist.": {zh-CN: "按消息键查询已达到 64 条上限，可能还有其他匹配结果。"}
 "Keyboard list": {zh-CN: "键盘导航列表"}
@@ -166,6 +168,7 @@ _version: 2
 "Message ID: %{id}": {zh-CN: "消息 ID：%{id}"}
 "Message Key": {zh-CN: "消息键"}
 "Message Topic": {zh-CN: "消息主题"}
+"Message backlog": {zh-CN: "消息积压"}
 "Message details": {zh-CN: "消息详情"}
 "Message operations require NameServer Direct scope; Proxy forwarding is unavailable.": {zh-CN: "消息操作需要直连 NameServer，当前不支持 Proxy 转发。"}
 "Message properties": {zh-CN: "消息属性"}
@@ -180,12 +183,12 @@ _version: 2
 "Newer points": {zh-CN: "较新的数据点"}
 "Next day": {zh-CN: "后一天"}
 "No Broker available": {zh-CN: "无可用 Broker"}
+"No Broker is registered.": {zh-CN: "没有已注册的 Broker。"}
 "No Brokers match the current inventory filters.": {zh-CN: "没有符合当前筛选条件的 Broker。"}
 "No Trace records returned for this producer ID.": {zh-CN: "此生产者 ID 未返回轨迹记录。"}
 "No application Topics are registered.": {zh-CN: "没有已注册的应用主题。"}
 "No candidate messages returned.": {zh-CN: "未返回候选消息。"}
 "No configuration key matches.": {zh-CN: "没有匹配的配置项。"}
-"No data returned.": {zh-CN: "未返回数据。"}
 "No dead-letter messages returned for the applied page.": {zh-CN: "当前查询页未返回死信消息。"}
 "No entries returned.": {zh-CN: "未返回任何条目。"}
 "No messages returned for the applied query.": {zh-CN: "当前查询未返回消息。"}
@@ -204,6 +207,7 @@ _version: 2
 "Offsets": {zh-CN: "偏移量"}
 "Older points": {zh-CN: "较早的数据点"}
 "Only changed keys": {zh-CN: "仅显示已修改项"}
+"Only the busiest Brokers are shown. Others: %{count}": {zh-CN: "仅显示吞吐最高的 Broker，其余 %{count} 个"}
 "Open Brokers": {zh-CN: "打开 Broker 列表"}
 "Open Operations": {zh-CN: "打开运维设置"}
 "Open entity": {zh-CN: "打开实体"}
@@ -272,6 +276,7 @@ _version: 2
 "Rows / page": {zh-CN: "每页行数"}
 "Rows per page must be from 1 to 50.": {zh-CN: "每页行数必须在 1 至 50 之间。"}
 "Runtime": {zh-CN: "运行时"}
+"Sampled Topics: %{count} of %{total}": {zh-CN: "已采样主题：%{count} / %{total}"}
 "Saved %{bytes} full CSV bytes for the applied page.": {zh-CN: "已将当前查询页的完整 CSV 数据写入文件，共 %{bytes} 字节。"}
 "Search and select a node": {zh-CN: "搜索并选择节点"}
 "Search cluster, Broker, or address": {zh-CN: "搜索集群、Broker 或地址"}
@@ -279,6 +284,8 @@ _version: 2
 "Select a candidate message to load its Trace.": {zh-CN: "选择一条候选消息以加载轨迹。"}
 "Select a valid Consumer Group and its DLQ.": {zh-CN: "请选择有效的消费者组及其死信队列。"}
 "Selected observation": {zh-CN: "所选观测数据"}
+"Show %{count} rows": {zh-CN: "显示 %{count} 行"}
+"Show fewer": {zh-CN: "收起"}
 "Show plain text": {zh-CN: "显示纯文本"}
 "Slave": {zh-CN: "从节点"}
 "Sources and observation times": {zh-CN: "数据源与观测时间"}
@@ -311,7 +318,6 @@ _version: 2
 "Timestamp (UTC): %{time} · Status: %{status}": {zh-CN: "时间戳（UTC）：%{time} · 状态：%{status}"}
 "Topic (required in every mode)": {zh-CN: "主题（所有模式均必填）"}
 "Topic / Time": {zh-CN: "主题 / 时间"}
-"Topic Current": {zh-CN: "主题实时数据"}
 "Topic count": {zh-CN: "主题数量"}
 "Topic discovery failed. Enter a valid Topic manually or refresh the candidates.": {zh-CN: "主题发现失败。请手动输入有效主题，或刷新候选列表。"}
 "Topic discovery failed: %{error} Enter an explicit Topic above.": {zh-CN: "主题发现失败：%{error} 请在上方手动输入主题。"}
@@ -331,11 +337,13 @@ _version: 2
 "Unable to open the native Save File chooser.": {zh-CN: "无法打开系统文件保存对话框。"}
 "Unconfirmed — verify before any new attempt": {zh-CN: "结果未确认，请核实后再尝试"}
 "Unknown group": {zh-CN: "未知消费者组"}
+"Updated %{time} UTC": {zh-CN: "更新于 %{time} UTC"}
 "Use Review selected on the DLQ page to recover the verified original Topic, Group and Message ID.": {zh-CN: "请在死信页点击“核对所选条目”，按已验证的原始主题、消费者组和消息 ID 恢复消息。"}
 "Use YYYY-MM-DD HH:MM:SS for UTC timestamps.": {zh-CN: "UTC 时间戳请使用 YYYY-MM-DD HH:MM:SS 格式。"}
 "Use a valid UTC range, Message ID and page size from 1 to 50.": {zh-CN: "请填写有效的 UTC 时间范围和消息 ID，每页条数须为 1 到 50。"}
 "Version": {zh-CN: "版本"}
 "Version %{version}. The values of sensitive keys are hidden and cannot be edited.": {zh-CN: "版本 %{version}。敏感配置项的值已隐藏，不能编辑。"}
+"View all": {zh-CN: "查看全部"}
 "Warming Up — no successful samples yet": {zh-CN: "暂无样本：尚未成功采样"}
 "Zoom +": {zh-CN: "放大 +"}
 "Zoom −": {zh-CN: "缩小 −"}

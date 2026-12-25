@@ -225,23 +225,6 @@ pub(crate) fn notice(tone: NoticeTone, summary: impl Into<SharedString>, cx: &Ap
         .child(div().flex_1().min_w(px(200.)).child(summary.into()))
 }
 
-/// Renders the first-load, empty or failed state of a resource that has no value to show.
-pub(crate) fn resource_message<T>(title: &str, state: &Loadable<T>, cx: &App) -> Div {
-    let palette = cx.palette();
-    let (message, color) = match state {
-        Loadable::Idle | Loadable::InitialLoading => (tr("Loading…"), palette.secondary_text),
-        Loadable::Refreshing(_) => (tr("Refreshing…"), palette.secondary_text),
-        Loadable::Empty => (tr("No data returned."), palette.secondary_text),
-        Loadable::Failed { error, .. } => (error.localized_summary(), palette.danger.base),
-        Loadable::Ready(_) => ("", palette.secondary_text),
-    };
-    div()
-        .p_4()
-        .text_sm()
-        .text_color(color)
-        .child(tr_format!("%{title}: %{message}", title = title, message = message))
-}
-
 /// Renders how current a retained value is.
 ///
 /// A refresh or a failed refresh keeps the time of the value on screen, never the time of the
