@@ -14,7 +14,21 @@
 
 use super::*;
 
-#[whichever::dispatch]
+#[whichever::dispatch(forward(
+    is_message_in_cold_area,
+    pickup_store_timestamp,
+    lmq_queue_offset,
+    contains_lmq,
+    get_lmq_topic_names,
+    consume_queue_statistics,
+    look_stored_message_by_offset,
+    look_stored_message_by_offset_with_size,
+    select_one_message_by_offset,
+    select_one_message_by_offset_with_size,
+    get_timing_message_count,
+    get_earliest_message_time_store,
+    check_in_mem_by_consume_offset
+))]
 impl MessageStoreReader for RocksDBMessageStore {
     async fn get_message(
         &self,
