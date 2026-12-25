@@ -15,13 +15,14 @@
 //! the data source knows about further pages.
 
 use crate::{
+    components::figures,
     i18n::{tr, tr_format},
     state::UiError,
     theme::{ActivePalette as _, metrics},
 };
 use gpui::{
-    App, Div, ElementId, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Stateful,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Div, ElementId, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Stateful, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _, Icon, IconName, Sizable as _,
@@ -240,6 +241,26 @@ pub(crate) fn option_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> 
 pub(crate) fn panel(toolbar: Option<Div>, body: impl IntoElement, pager: Option<Div>, cx: &App) -> Div {
     let body = div().flex_1().min_h_0().min_w_0().child(body);
     surface(toolbar, body, pager, cx).flex_1().min_h_0()
+}
+
+/// A titled part of a settings page with one line that says what it is for.
+pub(crate) fn card(title: &'static str, about: &'static str, trailing: Option<AnyElement>, body: Div, cx: &App) -> Div {
+    let header = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .px_1()
+        .child(figures::section(tr(title), trailing, cx))
+        .child(
+            div()
+                .w_full()
+                .whitespace_normal()
+                .text_sm()
+                .text_color(cx.palette().secondary_text)
+                .child(tr(about)),
+        );
+    surface(Some(div().child(header)), body.w_full().min_w_0(), None, cx)
 }
 
 /// The same surface at the height of its rows, for a list on a page that scrolls as a whole.

@@ -18,7 +18,10 @@ use gpui::{Modifiers, point, size};
 use gpui_component::Root;
 
 use super::*;
-use crate::services::local_storage::tests::Fixture;
+use crate::{
+    infrastructure::local_storage_status::{FileReadState, FileWriteState},
+    services::local_storage::tests::Fixture,
+};
 
 fn mount<'a>(
     cx: &'a mut gpui::TestAppContext,

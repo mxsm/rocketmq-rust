@@ -114,6 +114,10 @@ fn native_workspace_controls_confirm_import_cancel_initialize_and_hold_duplicate
     let (root, view, backend, cx) = mount(cx, false);
     draw(&root, cx);
     assert!(cx.read(|app| view.read(app).can_setup()));
+    // The way out does not depend on the scroll position.
+    for name in ["storage-back", "storage-quit", "storage-continue"] {
+        assert!(cx.debug_bounds(name).unwrap().bottom() <= px(640.), "{name}");
+    }
     click(&root, cx, "storage-initialize");
     confirm(&root, cx, false);
     assert!(backend.actions.lock().is_empty());
@@ -164,8 +168,16 @@ fn engine_choice_control_saves_only_next_launch_and_external_override_blocks_it(
         cx.read(|app| view.read(app).snapshot.as_ref().unwrap().current_engine),
         Some(StorageEngine::Sqlite)
     );
+    // An engine that is not compiled cannot be chosen.
+    if !StorageEngine::Postgres.is_compiled() {
+        click(&root, cx, "storage-engine-3");
+        assert_eq!(cx.read(|app| view.read(app).draft_engine), StorageEngine::File);
+    }
+    assert!(cx.debug_bounds("storage-engine-override").is_none());
     backend.snapshot.lock().source = SelectionSource::Environment;
     click(&root, cx, "storage-refresh");
+    draw(&root, cx);
+    assert!(cx.debug_bounds("storage-engine-override").is_some());
     click(&root, cx, "storage-save-engine");
     assert_eq!(backend.saved.lock().len(), 1);
 }

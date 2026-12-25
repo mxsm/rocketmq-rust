@@ -51,7 +51,7 @@ History uses the same opened storage authority. SQL builds enable optional
 cargo build --no-default-features --features storage-sqlite
 ```
 
-OPS Storage offers File and the compiled SQL engines. Save choice for next launch writes
+OPS Storage offers File and the compiled SQL engines. Save for the next launch writes
 only the engine to `<configured config path>.storage-selection.json`; for the default path
 this is `config.json.storage-selection.json`. Quit and reopen Dashboard to apply it.
 The active authority stays fixed for the entire process, including connection retries.
@@ -64,7 +64,7 @@ file/import location. A SQL connection failure or unavailable driver is an expli
 error and cannot switch authority. Database URL values are never shown in the UI or choice file.
 
 When startup fails, Storage setup provides current engine status and recovery. A connected
-SQL authority with no native workspace offers Initialize workspace or Import legacy workspace,
+SQL authority with no native workspace offers Initialize workspace or Import workspace,
 both with confirmation. PostgreSQL and MySQL databases must already exist at the external URL;
 initializing creates native Dashboard records, not a database. Import defaults to the configured
 legacy file path and also supports a native configuration-file chooser. It imports environments,
