@@ -12,27 +12,37 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::i18n::{LiveTooltip as _, tr};
+use gpui::{
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+    MouseMoveEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, ScrollWheelEvent, SharedString,
+    Styled as _, Subscription, Task, UniformListScrollHandle, Window, div, point, prelude::FluentBuilder as _, px,
+};
+use gpui_component::{
+    scroll::ScrollableElement as _,
+    select::{SearchableVec, SelectEvent, SelectItem, SelectState},
+};
+use rocketmq_dashboard_common::topology::sphere::SphereZoom;
+use rocketmq_dashboard_common::*;
+
 use crate::{
-    components::{topology_map, topology_panels, topology_sphere},
-    features::topology_store::{TopologyStore, node_name},
+    components::{
+        app_shell::{ShellLayout, page_gutter},
+        states::{NoticeTone, notice},
+        topology_map, topology_panels,
+    },
+    features::topology_store::{TopologyStore, id_name, node_name},
+    i18n::tr,
     route::AppRoute,
     services::{AppServices, topology::now_ms},
     state::UiError,
 };
-use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px,
-};
-use gpui_component::{
-    ActiveTheme as _, Disableable as _,
-    button::{Button, ButtonVariants as _},
-    scroll::ScrollableElement as _,
-    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
-};
-use rocketmq_dashboard_common::topology::sphere::{SphereTurn, SphereZoom};
-use rocketmq_dashboard_common::*;
+
+#[path = "topology_list.rs"]
+mod list;
+#[path = "topology_render.rs"]
+mod render;
+#[path = "topology_sphere_view.rs"]
+mod sphere_view;
 
 #[derive(Clone)]
 pub(crate) struct NodeChoice {
@@ -42,12 +52,16 @@ pub(crate) struct NodeChoice {
 }
 impl SelectItem for NodeChoice {
     type Value = TopologyNodeId;
+    /// Brokers with one name differ by their Cluster, ID and address.
     fn title(&self) -> SharedString {
-        format!(
-            "{} · {}",
-            tr(self.id.kind_label()),
-            node_name(&self.id, &self.node_label, self.config_context.as_ref())
-        )
+        let kind = tr(self.id.kind_label());
+        match &self.id {
+            TopologyNodeId::Broker(broker) => format!("{kind} · {} · {}", id_name(&self.id), broker.cluster),
+            _ => format!(
+                "{kind} · {}",
+                node_name(&self.id, &self.node_label, self.config_context.as_ref())
+            ),
+        }
         .into()
     }
     fn value(&self) -> &Self::Value {
@@ -94,9 +108,12 @@ fn node_tooltip(
                     return String::new();
                 };
                 let context = store.cache.snapshot().map(|snapshot| &snapshot.context);
-                let name = node_name(&id, &placed.node.label, context);
+                let name = match &id {
+                    TopologyNodeId::Broker(_) => id_name(&id),
+                    _ => node_name(&id, &placed.node.label, context).into_owned(),
+                };
                 if presentation == Presentation::List {
-                    return name.into_owned();
+                    return name;
                 }
                 format!(
                     "{} · {}{}{}",
@@ -124,7 +141,13 @@ pub(crate) struct TopologyView {
     refresh: TopologyRefresh,
     presentation: Presentation,
     error: Option<UiError>,
+    show_all_traffic: bool,
     focus_handle: FocusHandle,
+    list_focus: FocusHandle,
+    list_scroll: UniformListScrollHandle,
+    map_scroll: ScrollHandle,
+    /// Where a drag of the map began, with the scroll offset at that time.
+    drag: Option<(Point<Pixels>, Point<Pixels>)>,
 }
 impl EventEmitter<TopologyIntent> for TopologyView {}
 impl TopologyView {
@@ -148,6 +171,7 @@ impl TopologyView {
             cx.subscribe_in(&node_picker, window, |view, _, event, _, cx| {
                 if let SelectEvent::Confirm(Some(id)) = event {
                     view.store.select(id.clone());
+                    view.reveal_selection(cx);
                     cx.notify();
                 }
             }),
@@ -169,7 +193,12 @@ impl TopologyView {
             refresh: TopologyRefresh::Manual,
             presentation: Presentation::Map,
             error: None,
+            show_all_traffic: false,
             focus_handle: cx.focus_handle().tab_stop(false),
+            list_focus: cx.focus_handle().tab_stop(true),
+            list_scroll: UniformListScrollHandle::new(),
+            map_scroll: ScrollHandle::new(),
+            drag: None,
         }
     }
     pub fn set_visible(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -337,8 +366,76 @@ impl TopologyView {
         }) = &self.store.selection
         {
             cx.emit(TopologyIntent::Producer(group.clone()));
-        } else if let Some(route) = &self.store.route {
+        } else if let Some(route) = self.store.detail.as_ref().and_then(|detail| detail.route.as_ref()) {
             cx.emit(TopologyIntent::Navigate(route.clone()));
+        }
+    }
+    /// Scrolls the map or the list, so that a node selected elsewhere is visible.
+    fn reveal_selection(&mut self, cx: &mut Context<Self>) {
+        self.reveal_row();
+        if let Some(bounds) = self
+            .store
+            .layout
+            .nodes
+            .iter()
+            .find(|placed| self.store.selected(&placed.node.id))
+            .map(|placed| placed.bounds)
+        {
+            let offset = self.map_scroll.offset();
+            let viewport = self.map_scroll.bounds().size;
+            // Keeps the position when the card is already visible.
+            let shift = |offset: Pixels, view: Pixels, start: f32, size: f32| {
+                if view <= px(0.) || (px(start) + offset >= px(0.) && px(start + size) + offset <= view) {
+                    offset
+                } else {
+                    (view / 2. - px(start + size / 2.)).min(px(0.))
+                }
+            };
+            self.map_scroll.set_offset(point(
+                shift(offset.x, viewport.width, bounds.x, bounds.width),
+                shift(offset.y, viewport.height, bounds.y, bounds.height),
+            ));
+        }
+        cx.notify();
+    }
+    /// Moves the map with the pointer. The scroll area limits the position to the map.
+    fn pan(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((start, offset)) = self.drag else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.drag = None;
+            return;
+        }
+        let limit = self.map_scroll.max_offset();
+        let next = offset + event.position - start;
+        self.map_scroll.set_offset(point(
+            next.x.min(px(0.)).max(-limit.width),
+            next.y.min(px(0.)).max(-limit.height),
+        ));
+        cx.notify();
+    }
+    /// The wheel moves the page only when the map or the list has reached its end.
+    fn wheel(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = match self.presentation {
+            Presentation::List => self.list_scroll.0.borrow().base_handle.clone(),
+            _ if self.shows_map() => self.map_scroll.clone(),
+            _ => return,
+        };
+        let delta = event.delta.pixel_delta(window.line_height());
+        let (offset, limit) = (handle.offset(), handle.max_offset());
+        let moves = |delta: Pixels, offset: Pixels, limit: Pixels| {
+            delta < px(0.) && offset > -limit || delta > px(0.) && offset < px(0.)
+        };
+        if moves(delta.y, offset.y, limit.height) || moves(delta.x, offset.x, limit.width) {
+            cx.stop_propagation();
+        }
+    }
+    fn shows_map(&self) -> bool {
+        match self.presentation {
+            Presentation::Map => true,
+            Presentation::List => false,
+            Presentation::Sphere => self.store.sphere.projection.is_err(),
         }
     }
     fn zoom(&mut self, increase: bool, cx: &mut Context<Self>) {
@@ -351,227 +448,67 @@ impl TopologyView {
         }
         cx.notify();
     }
-    fn sphere_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.presentation != Presentation::Sphere || !event.keystroke.modifiers.alt {
-            return;
-        }
-        match event.keystroke.key.as_str() {
-            "left" => self.store.sphere.turn(SphereTurn::Left),
-            "right" => self.store.sphere.turn(SphereTurn::Right),
-            "up" => self.store.sphere.turn(SphereTurn::Up),
-            "down" => self.store.sphere.turn(SphereTurn::Down),
-            "pageup" => self.zoom(true, cx),
-            "pagedown" => self.zoom(false, cx),
-            "f" => self.store.sphere.focus(),
-            "r" => self.store.sphere.reset(),
-            _ => return,
-        }
-        cx.stop_propagation();
-        cx.notify();
-    }
-    fn render_sphere(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut surface = div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .top_0()
-            .bottom_0()
-            .debug_selector(|| "topology-sphere-surface".into());
-        let Ok(projection) = &self.store.sphere.projection else {
-            return surface;
-        };
-        for globe in &projection.globes {
-            surface = surface.child(
-                div()
-                    .absolute()
-                    .left(px(globe.center[0] - 105.))
-                    .top(px(globe.center[1] + globe.radius + 6.))
-                    .w(px(210.))
-                    .text_center()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(tr(globe.globe.label())),
-            );
-        }
-        for label in &projection.labels {
-            surface = surface.child(
-                div()
-                    .absolute()
-                    .left(px(label.bounds.x))
-                    .top(px(label.bounds.y))
-                    .w(px(label.bounds.width))
-                    .h(px(label.bounds.height))
-                    .text_xs()
-                    .overflow_hidden()
-                    .truncate()
-                    .child(label.text.clone()),
-            );
-        }
-        for (index, point) in projection.nodes.iter().enumerate() {
-            let id = point.placed.node.id.clone();
-            let selected = self
-                .store
-                .selection
-                .as_ref()
-                .is_some_and(|selection| selection.node == id);
-            let diameter = if selected { 18. } else { 12. };
-            surface = surface.child(
-                div()
-                    .absolute()
-                    .left(px(point.center[0] - diameter / 2.))
-                    .top(px(point.center[1] - diameter / 2.))
-                    .child(
-                        Button::new(SharedString::from(format!("topology-sphere:{id:?}")))
-                            .label("●")
-                            .compact()
-                            .outline()
-                            .when(selected, |button| button.primary())
-                            .w(px(diameter))
-                            .h(px(diameter))
-                            .p_0()
-                            .rounded_full()
-                            .when(!point.front, |button| button.opacity(0.45))
-                            .live_tooltip(node_tooltip(cx.weak_entity(), id.clone(), Presentation::Sphere))
-                            .debug_selector(move || format!("topology-sphere-node-{index}"))
-                            .on_click(cx.listener(move |view, _, window, cx| view.select(id.clone(), window, cx))),
-                    ),
-            );
-        }
-        surface
-    }
-
-    fn render_map(&self, cx: &Context<Self>) -> gpui::Div {
-        let context = self.store.cache.snapshot().map(|snapshot| &snapshot.context);
-        let layout = &self.store.layout;
-        topology_map::board(layout.width, layout.height)
-            .child(topology_map::links(layout, cx.theme().border))
-            .children(layout.nodes.iter().enumerate().map(|(index, placed)| {
-                let id = placed.node.id.clone();
-                let selected = self
-                    .store
-                    .selection
-                    .as_ref()
-                    .is_some_and(|selection| selection.node == id);
-                div()
-                    .absolute()
-                    .left(px(placed.bounds.x))
-                    .top(px(placed.bounds.y))
-                    .w(px(placed.bounds.width))
-                    .h(px(placed.bounds.height))
-                    .child(
-                        Button::new(SharedString::from(format!("topology-map:{id:?}")))
-                            .child(topology_map::node_label(placed, index, context))
-                            .live_tooltip(node_tooltip(cx.weak_entity(), id.clone(), Presentation::Map))
-                            .outline()
-                            .when(selected, |button| button.primary())
-                            .w_full()
-                            .h_full()
-                            .overflow_hidden()
-                            .debug_selector(move || format!("topology-node-{index}"))
-                            .on_click(cx.listener(move |view, _, window, cx| view.select(id.clone(), window, cx))),
-                    )
-            }))
-    }
-
-    fn render_list(&self, cx: &Context<Self>) -> gpui::Div {
-        let context = self.store.cache.snapshot().map(|snapshot| &snapshot.context);
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .children(self.store.layout.nodes.iter().enumerate().map(|(index, placed)| {
-                let id = placed.node.id.clone();
-                let name = node_name(&id, &placed.node.label, context);
-                let selected = self
-                    .store
-                    .selection
-                    .as_ref()
-                    .is_some_and(|selection| selection.node == id);
-                Button::new(SharedString::from(format!("topology-list:{id:?}")))
-                    .label(format!(
-                        "{} · {}{}",
-                        tr(id.kind_label()),
-                        name,
-                        if placed.stale { tr(" · cached") } else { "" }
-                    ))
-                    .live_tooltip(node_tooltip(cx.weak_entity(), id.clone(), Presentation::List))
-                    .outline()
-                    .when(selected, |button| button.primary())
-                    .w_full()
-                    .debug_selector(move || format!("topology-list-node-{index}"))
-                    .on_click(cx.listener(move |view, _, window, cx| view.select(id.clone(), window, cx)))
-            }))
-    }
 }
 
 impl Render for TopologyView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let unavailable = self
             .store
             .cache
             .snapshot()
             .is_some_and(TopologySnapshot::all_remote_failed);
-        let projection = if self.presentation == Presentation::Sphere {
-            self.store.sphere.projection.as_ref().ok().cloned()
-        } else {
-            None
-        };
-        let drawing = if projection.is_some() {
-            self.render_sphere(cx).into_any_element()
-        } else {
-            let content = match self.presentation {
-                Presentation::List => self.render_list(cx),
-                Presentation::Map | Presentation::Sphere => self.render_map(cx),
-            };
-            div().size_full().overflow_scrollbar().child(content).into_any_element()
-        };
-        let weak = cx.entity().downgrade();
-        let observer = topology_sphere::surface(
-            projection,
-            cx.theme().border,
-            cx.theme().muted_foreground,
-            move |viewport, cx| {
-                cx.defer(move |cx| {
-                    let _ = weak.update(cx, |view, cx| {
-                        if view.store.sphere.set_viewport(viewport) {
-                            cx.notify();
-                        }
-                    });
-                });
-            },
-        );
-        div().id("topology-workspace").track_focus(&self.focus_handle).on_key_down(cx.listener(Self::sphere_key)).debug_selector(|| "topology-workspace".into()).size_full().min_w_0().overflow_y_scrollbar().child(div().w_full().min_w_0().p_4().flex().flex_col().gap_3()
-            .child(div().flex().flex_wrap().gap_2().items_center()
-                .child(Button::new("topology-refresh").label(if self.loading { tr("Refresh again") } else { tr("Refresh") }).outline().debug_selector(|| "topology-refresh".into()).on_click(cx.listener(|view, _, window, cx| view.restart(window, cx))))
-                .children([(TopologyRefresh::Manual, tr("Manual")), (TopologyRefresh::FiveSeconds, "5s"), (TopologyRefresh::TenSeconds, "10s"), (TopologyRefresh::ThirtySeconds, "30s")].into_iter().enumerate().map(|(index, (mode, label))| Button::new(("topology-interval", index)).label(label).outline().when(self.refresh == mode, |button| button.primary()).debug_selector(move || format!("topology-interval-{index}")).on_click(cx.listener(move |view, _, window, cx| { view.refresh = mode; view.restart(window, cx); }))))
-                .child(div().w(px(240.)).debug_selector(|| "topology-cluster".into()).child(Select::new(&self.cluster_picker).search_placeholder(tr("Search...")).placeholder(tr("All clusters"))))
-                .child(Button::new("topology-all-clusters").label(tr("All clusters")).outline().debug_selector(|| "topology-all-clusters".into()).on_click(cx.listener(|view, _, window, cx| { view.store.set_cluster(None); view.cluster_picker.update(cx, |picker, cx| picker.set_selected_index(None, window, cx)); view.sync_node_picker(window, cx); cx.notify(); }))))
-            .child(div().text_xs().child(if !self.visible || !self.active { tr("Paused while the page or application is inactive.") } else if self.refresh == TopologyRefresh::Manual { tr("Manual refresh · Read-only observations · Unknown values remain unknown.") } else { tr("Automatic refresh waits for the previous read to finish. The loop pauses off-page and while inactive.") }))
-            .when(unavailable, |this| this.child(div().text_color(cx.theme().danger).child(tr("Operational topology sources are unavailable. Retained observations keep their original time; no healthy empty topology is inferred."))))
-            .child(div().text_xs().child(tr("Cluster filters the display. Counts and traffic describe the captured environment-wide reads.")))
-            .children(self.error.as_ref().map(|error| div().text_color(cx.theme().danger).child(error.localized_summary())))
-            .child(div().flex().flex_wrap().gap_2()
-                .child(Button::new("topology-map").label(tr("2D map")).outline().debug_selector(|| "topology-map".into()).on_click(cx.listener(|view, _, _, cx| { view.presentation = Presentation::Map; cx.notify(); })))
-                .child(Button::new("topology-list").label(tr("Keyboard list")).outline().debug_selector(|| "topology-list".into()).on_click(cx.listener(|view, _, _, cx| { view.presentation = Presentation::List; cx.notify(); })))
-                .child(Button::new("topology-sphere").label(tr("Sphere")).outline().debug_selector(|| "topology-sphere".into()).on_click(cx.listener(|view, _, window, cx| { view.presentation = Presentation::Sphere; view.focus_handle.focus(window); cx.notify(); })))
-                .child(Button::new("topology-zoom-out").label(tr("Zoom −")).outline().debug_selector(|| "topology-zoom-out".into()).on_click(cx.listener(|view, _, _, cx| view.zoom(false, cx))))
-                .child(Button::new("topology-zoom-in").label(tr("Zoom +")).outline().debug_selector(|| "topology-zoom-in".into()).on_click(cx.listener(|view, _, _, cx| view.zoom(true, cx))))
-                .child(div().w(px(300.)).debug_selector(|| "topology-node-picker".into()).child(Select::new(&self.node_picker).search_placeholder(tr("Search...")).placeholder(tr("Search and select a node")))))
-            .when(self.presentation == Presentation::Sphere, |body| body
-                .child(div().flex().flex_wrap().gap_2()
-                    .children([(SphereTurn::Left, tr("Rotate left")), (SphereTurn::Right, tr("Rotate right")), (SphereTurn::Up, tr("Rotate up")), (SphereTurn::Down, tr("Rotate down"))].into_iter().enumerate().map(|(index, (direction, label))| Button::new(("topology-sphere-turn", index)).label(label).outline().debug_selector(move || format!("topology-sphere-turn-{index}")).on_click(cx.listener(move |view, _, _, cx| { view.store.sphere.turn(direction); cx.notify(); }))))
-                    .child(Button::new("topology-sphere-focus").label(tr("Focus selected")).outline().disabled(self.store.selection.is_none()).debug_selector(|| "topology-sphere-focus".into()).on_click(cx.listener(|view, _, _, cx| { view.store.sphere.focus(); cx.notify(); })))
-                    .child(Button::new("topology-sphere-reset").label(tr("Reset camera")).outline().debug_selector(|| "topology-sphere-reset".into()).on_click(cx.listener(|view, _, _, cx| { view.store.sphere.reset(); cx.notify(); }))))
-                .child(div().text_xs().child(tr("Static native projection · Dimmed nodes indicate the far side · Up to 32 labels. Keyboard: Alt+arrows rotate, Alt+PageUp/PageDown zoom, Alt+F focuses selection, Alt+R resets. Node search and the list share selection.")))
-                .children(self.store.sphere.projection.as_ref().err().map(|reason| div().debug_selector(|| "topology-sphere-fallback".into()).text_color(cx.theme().muted_foreground).child(tr(reason.message())))))
-            .child(div().relative().min_w_0().h(px(400.)).flex_shrink_0().overflow_hidden().on_mouse_down(MouseButton::Left, cx.listener(|view, _, window, _| view.focus_handle.focus(window))).debug_selector(|| "topology-viewport".into()).child(observer).child(drawing))
-            .child(topology_panels::lines(tr("Selected observation"), &self.store.detail))
-            .child(Button::new("topology-open-entity").label(tr("Open entity")).outline().disabled(self.store.route.is_none()).debug_selector(|| "topology-open-entity".into()).on_click(cx.listener(|view, _, _, cx| view.open_selected(cx))))
-            .child(topology_panels::lines(tr("Sources and observation times"), &self.store.sources))
-            .child(topology_panels::lines(tr("Node changes"), &self.store.changes))
-            .child(topology_panels::lines(tr("Observed traffic (msg/s, messages)"), &self.store.traffic))
-        )
+        let gutter = page_gutter(window);
+        let width = ShellLayout::for_window(window).content_width(window, cx);
+        // The summary of the selection stays visible below the canvas in a usual window.
+        let height = (window.viewport_size().height - px(480.)).max(px(400.)).min(px(760.));
+        let main = topology_panels::panel(cx)
+            .child(self.render_view_header(cx))
+            .when(self.presentation == Presentation::Sphere, |main| {
+                main.child(self.render_sphere_controls(cx))
+            })
+            .child(self.render_canvas(height, cx))
+            .when(self.shows_map(), |main| main.child(topology_map::legend(cx)));
+        div()
+            .id("topology-workspace")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::sphere_key))
+            .debug_selector(|| "topology-workspace".into())
+            .size_full()
+            .min_w_0()
+            .overflow_y_scrollbar()
+            .child(
+                // A scrolled column would shrink the panels to their content.
+                div()
+                    .w(width + gutter * 2.)
+                    .px(gutter)
+                    .pb_6()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(self.render_toolbar(cx))
+                    .when(unavailable, |page| {
+                        page.child(notice(
+                            NoticeTone::Danger,
+                            tr("Operational topology sources are unavailable. Retained observations keep their original time; no healthy empty topology is inferred."),
+                            cx,
+                        ))
+                    })
+                    .children(
+                        self.error
+                            .as_ref()
+                            .map(|error| notice(NoticeTone::Danger, error.localized_summary(), cx)),
+                    )
+                    .children(
+                        self.store
+                            .lost
+                            .as_ref()
+                            .map(|lost| topology_panels::lost_selection(lost, cx)),
+                    )
+                    .child(main)
+                    .child(self.render_detail(cx))
+                    .child(topology_panels::sources(&self.store, cx))
+                    .child(self.render_traffic(cx)),
+            )
     }
 }
 

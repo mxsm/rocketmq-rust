@@ -72,7 +72,7 @@ fn sphere_uses_the_bounded_filtered_map_membership_edges_and_observation_quality
         )],
         200,
     );
-    let layout = layout_topology(cache.snapshot().unwrap(), Some("a"), 1.);
+    let layout = layout_topology(cache.snapshot().unwrap(), Some("a"), 1_100., 1.);
     let scene = sphere_scene(&layout);
     assert_eq!(scene.nodes.len(), layout.nodes.len());
     assert_eq!(scene.edges, layout.edges);
@@ -106,7 +106,7 @@ fn sphere_uses_the_bounded_filtered_map_membership_edges_and_observation_quality
     reversed.nodes.reverse();
     assert_eq!(scene, sphere_scene(&reversed));
     cache.expire(100 + TOPOLOGY_CACHE_TTL_MS + 1);
-    let expired = sphere_scene(&layout_topology(cache.snapshot().unwrap(), Some("a"), 1.));
+    let expired = sphere_scene(&layout_topology(cache.snapshot().unwrap(), Some("a"), 1_100., 1.));
     assert!(expired.nodes.is_empty() && expired.edges.is_empty());
 }
 
@@ -132,7 +132,7 @@ fn sphere_cameras_stay_finite_focus_every_globe_and_reset_without_altering_obser
         generated_at_ms: 100,
         layers: std::collections::BTreeMap::from([(TopologySource::Topics, layer)]),
     };
-    let scene = sphere_scene(&layout_topology(&snapshot, None, 1.));
+    let scene = sphere_scene(&layout_topology(&snapshot, None, 1_100., 1.));
     let original = scene.clone();
     let mut camera = SphereCamera::default();
     camera.rotate(f32::NAN, f32::INFINITY);
@@ -191,7 +191,7 @@ fn sphere_labels_have_a_fixed_budget_no_overlap_and_selected_node_priority() {
             observed((0..320).map(|index| topic(index, "a", 100)).collect(), 100),
         )]),
     };
-    let scene = sphere_scene(&layout_topology(&snapshot, None, 1.));
+    let scene = sphere_scene(&layout_topology(&snapshot, None, 1_100., 1.));
     let selected = scene.nodes.last().unwrap().placed.node.id.clone();
     let projection = project_sphere(&scene, SphereCamera::default(), viewport(), Some(&selected)).unwrap();
     assert!(!projection.labels.is_empty() && projection.labels.len() <= SPHERE_LABEL_LIMIT);

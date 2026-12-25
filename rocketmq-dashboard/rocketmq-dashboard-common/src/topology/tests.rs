@@ -49,7 +49,7 @@ fn topology_partial_failure_keeps_other_layers_and_never_claims_an_unknown_delet
     let diff = cache.apply(context(1), vec![partial], 200);
     assert!(diff.removed.is_empty());
     assert_eq!(cache.snapshot().unwrap().nodes().len(), 2);
-    let layout = layout_topology(cache.snapshot().unwrap(), None, 1.);
+    let layout = layout_topology(cache.snapshot().unwrap(), None, 1_100., 1.);
     assert!(
         layout
             .nodes
@@ -83,7 +83,10 @@ fn topology_partial_failure_keeps_other_layers_and_never_claims_an_unknown_delet
     assert_eq!(snapshot.layers[&TopologySource::Topics].total, 1);
     assert!(snapshot.layers[&TopologySource::Topics].total_complete);
     assert_eq!(snapshot.nodes().len(), 2);
-    assert!(layout_topology(snapshot, None, 1.).nodes.iter().all(|node| node.stale));
+    assert!(layout_topology(snapshot, None, 1_100., 1.)
+        .nodes
+        .iter()
+        .all(|node| node.stale));
 }
 
 #[test]
@@ -132,13 +135,13 @@ fn topology_layout_is_stable_clips_cross_cluster_edges_and_compares_every_broker
     ));
     let mut cache = TopologyCache::default();
     cache.apply(context(1), vec![layer.clone()], 100);
-    let first = layout_topology(cache.snapshot().unwrap(), Some("a"), 1.);
+    let first = layout_topology(cache.snapshot().unwrap(), Some("a"), 1_100., 1.);
     assert_eq!(first.nodes.len(), 1);
     assert!(first.edges.is_empty());
     layer.nodes.reverse();
     let diff = cache.apply(context(1), vec![layer], 100);
     assert!(diff.added.is_empty() && diff.changed.is_empty() && diff.removed.is_empty());
-    assert_eq!(first, layout_topology(cache.snapshot().unwrap(), Some("a"), 1.));
+    assert_eq!(first, layout_topology(cache.snapshot().unwrap(), Some("a"), 1_100., 1.));
     let broker = BrokerIdentity {
         cluster: "a".into(),
         broker_name: "same".into(),
@@ -166,7 +169,7 @@ fn topology_display_and_cache_are_bounded_and_keep_pretruncation_counts() {
     assert_eq!(snapshot.layers[&TopologySource::Topics].total, total);
     assert!(snapshot.layers[&TopologySource::Topics].truncated);
     assert_eq!(snapshot.nodes().len(), TOPOLOGY_NODE_LIMIT);
-    let layout = layout_topology(snapshot, None, 0.75);
+    let layout = layout_topology(snapshot, None, 1_100., 0.75);
     assert_eq!(layout.nodes.len(), TOPOLOGY_NODE_LIMIT);
     assert!(layout.height.is_finite() && layout.width.is_finite());
 }
@@ -225,7 +228,7 @@ fn topology_group_display_limits_keep_totals_and_do_not_draw_edges_to_omitted_gr
     let mut cache = TopologyCache::default();
     cache.apply(context(1), vec![producers, consumers], 100);
     let snapshot = cache.snapshot().unwrap();
-    let layout = layout_topology(snapshot, None, 1.);
+    let layout = layout_topology(snapshot, None, 1_100., 1.);
     assert_eq!(snapshot.layers[&TopologySource::Producers].total, 70);
     assert_eq!(snapshot.layers[&TopologySource::Consumers].total, 70);
     assert_eq!(
@@ -384,7 +387,7 @@ fn topology_partial_refresh_expires_each_controller_and_replication_fact_without
         .all(|replica| replica.lag_bytes.is_none() && replica.in_sync.is_none() && replica.bytes_per_second.is_none()));
     assert!(fresh.sync_state.is_some());
     assert!(!source.expired && !snapshot.all_remote_failed());
-    assert!(layout_topology(snapshot, None, 1.)
+    assert!(layout_topology(snapshot, None, 1_100., 1.)
         .nodes
         .iter()
         .all(|placed| !placed.stale));
@@ -403,7 +406,7 @@ fn topology_expiring_an_old_route_does_not_expire_a_fresh_topic_observation() {
     assert!(diff.removed.is_empty());
     assert_eq!(diff.unconfirmed_missing, 1);
     assert!(!snapshot.layers[&TopologySource::Topics].expired && !snapshot.all_remote_failed());
-    let layout = layout_topology(snapshot, Some("a"), 1.);
+    let layout = layout_topology(snapshot, Some("a"), 1_100., 1.);
     assert_eq!(layout.nodes.len(), 1);
     assert_eq!(layout.nodes[0].node.label, "fresh");
     assert!(!layout.nodes[0].stale);
@@ -429,4 +432,158 @@ fn topology_replication_enrichment_cache_is_bounded_across_partial_refreshes() {
     assert!(layer.truncated);
     assert!(layer.replication.iter().any(|group| group.broker_name == "group-351"));
     assert!(!layer.replication.iter().any(|group| group.broker_name == "group-000"));
+}
+
+#[test]
+fn topology_map_keeps_cards_apart_and_connects_every_drawn_edge() {
+    let broker = |cluster: &str, name: &str, id: u64| {
+        TopologyNodeId::Broker(BrokerIdentity {
+            cluster: cluster.into(),
+            broker_name: name.into(),
+            broker_id: id,
+            address: format!("{cluster}-{name}-{id}:10911"),
+        })
+    };
+    let mut layer = observed(
+        (0..23)
+            .map(|index| topic(&format!("topic-{index:02}"), "a", 100))
+            .collect(),
+        100,
+    );
+    let mut add = |id: TopologyNodeId| {
+        layer
+            .nodes
+            .push(TopologyNode::new(id, "same".into(), TopologySource::Topics, 100));
+    };
+    add(TopologyNodeId::Configuration);
+    add(TopologyNodeId::NameServer("ns:9876".into()));
+    add(TopologyNodeId::Controller("controller:9878".into()));
+    for cluster in ["a", "b"] {
+        add(TopologyNodeId::Cluster(cluster.into()));
+        // Broker 2 of the group is the observed master, although its ID is not the lowest one.
+        for id in [0, 1, 2] {
+            add(broker(cluster, "same", id));
+        }
+    }
+    add(TopologyNodeId::Producer("producer".into()));
+    add(TopologyNodeId::Consumer("consumer".into()));
+    let namesrv = TopologyNodeId::NameServer("ns:9876".into());
+    let mut links = vec![
+        (
+            TopologyNodeId::Configuration,
+            namesrv.clone(),
+            TopologyEdgeKind::ConfiguredEndpoint,
+        ),
+        (
+            TopologyNodeId::Controller("controller:9878".into()),
+            broker("a", "same", 2),
+            TopologyEdgeKind::Controller,
+        ),
+        (
+            TopologyNodeId::Producer("producer".into()),
+            broker("a", "same", 2),
+            TopologyEdgeKind::Produce,
+        ),
+        (
+            broker("b", "same", 2),
+            TopologyNodeId::Consumer("consumer".into()),
+            TopologyEdgeKind::Consume,
+        ),
+        (
+            broker("b", "same", 2),
+            TopologyNodeId::Topic("topic-22".into()),
+            TopologyEdgeKind::TopicRoute,
+        ),
+    ];
+    for cluster in ["a", "b"] {
+        links.push((
+            namesrv.clone(),
+            TopologyNodeId::Cluster(cluster.into()),
+            TopologyEdgeKind::Registration,
+        ));
+        for id in [0, 1, 2] {
+            links.push((
+                TopologyNodeId::Cluster(cluster.into()),
+                broker(cluster, "same", id),
+                TopologyEdgeKind::Registration,
+            ));
+        }
+        for id in [0, 1] {
+            links.push((
+                broker(cluster, "same", 2),
+                broker(cluster, "same", id),
+                TopologyEdgeKind::Replication,
+            ));
+        }
+    }
+    layer.edges = links
+        .into_iter()
+        .map(|(from, to, kind)| TopologyEdge::new(from, to, kind, TopologySource::Topics, 100))
+        .collect();
+    let snapshot = TopologySnapshot {
+        context: context(1),
+        generated_at_ms: 100,
+        layers: BTreeMap::from([(TopologySource::Topics, layer)]),
+    };
+    for (width, scale) in [(1_800., 1.), (1_100., 1.25), (560., 0.75), (0., 1.), (f32::NAN, 1.)] {
+        let layout = layout_topology(&snapshot, None, width, scale);
+        let bounds = |id: &TopologyNodeId| {
+            layout
+                .nodes
+                .iter()
+                .find(|placed| placed.node.id == *id)
+                .map(|placed| placed.bounds)
+                .unwrap()
+        };
+        for (index, placed) in layout.nodes.iter().enumerate() {
+            let one = placed.bounds;
+            assert!(one.x >= 0. && one.y >= 0.);
+            assert!(one.x + one.width <= layout.width && one.y + one.height <= layout.height);
+            for other in &layout.nodes[index + 1..] {
+                let two = other.bounds;
+                assert!(
+                    one.x + one.width <= two.x
+                        || two.x + two.width <= one.x
+                        || one.y + one.height <= two.y
+                        || two.y + two.height <= one.y,
+                    "{:?} covers {:?} at {width}",
+                    placed.node.id,
+                    other.node.id
+                );
+            }
+        }
+        for cluster in ["a", "b"] {
+            assert!(
+                bounds(&broker(cluster, "same", 2)).y < bounds(&broker(cluster, "same", 0)).y,
+                "the observed master is above its replicas"
+            );
+        }
+        assert_eq!(layout.paths.len(), layout.edges.len());
+        for (edge, path) in layout.edges.iter().zip(&layout.paths) {
+            for (id, end) in [(&edge.id.from, path[0]), (&edge.id.to, path[path.len() - 1])] {
+                let card = bounds(id);
+                let inside = |value: f32, start: f32, size: f32| value >= start - 0.01 && value <= start + size + 0.01;
+                assert!(
+                    inside(end[0], card.x, card.width) && inside(end[1], card.y, card.height),
+                    "{:?} does not reach {id:?} at {width}: {path:?} {card:?}",
+                    edge.id
+                );
+            }
+            assert!(path.iter().all(|[x, y]| {
+                x.is_finite() && y.is_finite() && *x >= 0. && *y >= 0. && *x <= layout.width && *y <= layout.height
+            }));
+        }
+        assert_eq!(
+            layout
+                .bands
+                .iter()
+                .map(|band| (band.kind, band.count))
+                .collect::<Vec<_>>(),
+            [
+                (TopologyBandKind::Topics, 23),
+                (TopologyBandKind::Producers, 1),
+                (TopologyBandKind::Consumers, 1)
+            ]
+        );
+    }
 }

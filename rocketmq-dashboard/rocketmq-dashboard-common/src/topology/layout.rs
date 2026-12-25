@@ -27,19 +27,37 @@ pub struct PlacedTopologyNode {
     pub bounds: TopologyBox,
     pub stale: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopologyBandKind {
+    Topics,
+    Producers,
+    Consumers,
+}
+/// The caption above the cards of one kind.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TopologyBand {
+    pub kind: TopologyBandKind,
+    /// Cards in this view. Cards over the display limit are not counted.
+    pub count: usize,
+    pub bounds: TopologyBox,
+}
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TopologyLayout {
     pub nodes: Vec<PlacedTopologyNode>,
     pub edges: Vec<TopologyEdge>,
-    pub paths: Vec<(TopologyBox, TopologyBox)>,
+    /// The corners of the line of each edge, in the order of `edges`.
+    pub paths: Vec<Vec<[f32; 2]>>,
+    pub bands: Vec<TopologyBand>,
     pub width: f32,
     pub height: f32,
     pub omitted_nodes: usize,
     pub omitted_edges: usize,
 }
 
-/// Deterministic columns and structural edge clipping, computed before a renderer paints.
-pub fn layout_topology(snapshot: &TopologySnapshot, cluster: Option<&str>, scale: f32) -> TopologyLayout {
+/// Deterministic layers and structural edge clipping, computed before a renderer paints.
+///
+/// `width` is the visible width. At the scale 1 the map fits into it.
+pub fn layout_topology(snapshot: &TopologySnapshot, cluster: Option<&str>, width: f32, scale: f32) -> TopologyLayout {
     let mut nodes = snapshot
         .nodes()
         .into_iter()
@@ -73,43 +91,9 @@ pub fn layout_topology(snapshot: &TopologySnapshot, cluster: Option<&str>, scale
         }
         _ => true,
     });
-    let mut layout = TopologyLayout {
-        width: 1560. * scale,
-        ..Default::default()
-    };
-    layout.omitted_nodes = before.saturating_sub(nodes.len()) + nodes.len().saturating_sub(TOPOLOGY_NODE_LIMIT);
-    let mut rows = [0usize; 7];
-    for node in nodes.into_iter().take(TOPOLOGY_NODE_LIMIT) {
-        let column = match &node.id {
-            TopologyNodeId::Configuration | TopologyNodeId::Producer(_) => 0,
-            TopologyNodeId::NameServer(_) => 1,
-            TopologyNodeId::Cluster(_) | TopologyNodeId::Controller(_) => 2,
-            TopologyNodeId::Broker(_) => 3,
-            TopologyNodeId::Topic(_) => 4,
-            TopologyNodeId::Consumer(_) => 5,
-        };
-        let row = rows[column];
-        rows[column] += 1;
-        let stale = snapshot.layers.get(&node.source).is_some_and(|layer| {
-            layer.state == TopologySourceState::Failed || layer.expired || node.observed_at_ms < layer.attempted_at_ms
-        });
-        layout.nodes.push(PlacedTopologyNode {
-            node,
-            bounds: TopologyBox {
-                x: (12. + column as f32 * 260.) * scale,
-                y: (40. + row as f32 * 90.) * scale,
-                width: 230. * scale,
-                height: 72. * scale,
-            },
-            stale,
-        });
-    }
-    layout.height = (60. + rows.into_iter().max().unwrap_or_default() as f32 * 90.) * scale;
-    let visible = layout
-        .nodes
-        .iter()
-        .map(|node| node.node.id.clone())
-        .collect::<BTreeSet<_>>();
+    let omitted_nodes = before.saturating_sub(nodes.len()) + nodes.len().saturating_sub(TOPOLOGY_NODE_LIMIT);
+    nodes.truncate(TOPOLOGY_NODE_LIMIT);
+    let visible = nodes.iter().map(|node| node.id.clone()).collect::<BTreeSet<_>>();
     let mut edges = BTreeMap::new();
     for layer in snapshot.layers.values() {
         for edge in &layer.edges {
@@ -118,17 +102,25 @@ pub fn layout_topology(snapshot: &TopologySnapshot, cluster: Option<&str>, scale
             }
         }
     }
-    layout.omitted_edges = edges.len().saturating_sub(TOPOLOGY_EDGE_LIMIT);
-    layout.edges = edges.into_values().take(TOPOLOGY_EDGE_LIMIT).collect();
-    let positions = layout
-        .nodes
-        .iter()
-        .map(|node| (&node.node.id, node.bounds))
-        .collect::<BTreeMap<_, _>>();
-    layout.paths = layout
-        .edges
-        .iter()
-        .filter_map(|edge| Some((*positions.get(&edge.id.from)?, *positions.get(&edge.id.to)?)))
-        .collect();
-    layout
+    let omitted_edges = edges.len().saturating_sub(TOPOLOGY_EDGE_LIMIT);
+    let edges = edges.into_values().take(TOPOLOGY_EDGE_LIMIT).collect::<Vec<_>>();
+    let arrangement = arrangement::arrange(&nodes, &edges, width, scale);
+    TopologyLayout {
+        nodes: nodes
+            .into_iter()
+            .zip(arrangement.boxes)
+            .map(|(node, bounds)| PlacedTopologyNode {
+                stale: snapshot.is_stale(&node),
+                node,
+                bounds,
+            })
+            .collect(),
+        edges,
+        paths: arrangement.paths,
+        bands: arrangement.bands,
+        width: arrangement.width,
+        height: arrangement.height,
+        omitted_nodes,
+        omitted_edges,
+    }
 }

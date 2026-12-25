@@ -542,10 +542,17 @@ displayed only when observed. A missing HA connection is Unknown, rather than a
 fabricated failure. Other independently observed layers remain available when a
 source fails.
 
-The native 2D map supports a scrollable viewport, zoom, Cluster filtering, node
-selection, entity navigation, and an equivalent searchable keyboard list. Layout,
-traffic panels, and changes are prepared before rendering, using structural node
-identities. Rendering is bounded to 320 nodes and 640 edges. Partial/failed reads
+The native 2D map draws the layers from the top to the bottom: the configured
+connection, NameServers and Controllers, then Clusters, Brokers with their
+replicas, Topics, and Producer and Consumer groups. It fits the width of the
+canvas and moves with the wheel or by dragging. Zoom, Cluster filter, searchable
+picker and keyboard list share one selection by the complete node identity. The
+filter changes only what the map shows; source totals and traffic always cover
+the environment. A selection that leaves the view is dropped with its reason, and
+an expired observation is never reported as a deletion. A Broker shows a role only
+when an HA connection, a Controller sync set, or a configured election proves it.
+Layout, lines, traffic panels, and changes are prepared before rendering.
+Rendering is bounded to 320 nodes and 640 edges. Partial/failed reads
 retain previous observations for up to 120 seconds with their original UTC times;
 expiry is unconfirmed absence, while only complete current inventory can confirm
 a removal. Returning to a paused page expires old data before the next read.
