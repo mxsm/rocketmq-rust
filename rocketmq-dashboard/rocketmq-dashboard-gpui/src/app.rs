@@ -1211,7 +1211,16 @@ impl Render for RocketmqDashboard {
             StartupState::Ready(ReadyScreen::MainShell) => self.render_app_shell(window, cx),
         };
         let sheet_layer = Root::render_sheet_layer(window, cx);
-        let notification_layer = Root::render_notification_layer(window, cx);
+        // Clip both painting and hit testing while toasts slide down from above the body.
+        let notification_layer = Root::render_notification_layer(window, cx).map(|layer| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .overflow_hidden()
+                .child(layer)
+        });
         let dialog_layer = Root::render_dialog_layer(window, cx);
 
         div()
@@ -1262,7 +1271,6 @@ impl Render for RocketmqDashboard {
                                     )
                                 },
                             )
-                            // Toasts are placed inside the body, so they never cover the audit warning above it.
                             .children(sheet_layer)
                             .children(notification_layer),
                     ),
