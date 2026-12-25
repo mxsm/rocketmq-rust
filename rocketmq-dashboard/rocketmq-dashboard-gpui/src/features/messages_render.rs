@@ -35,7 +35,7 @@ use crate::{
         table_columns, topic_picker,
         trace_timeline::format_time,
     },
-    features::messages_store::MessageSearchMode,
+    features::{message_dialogs::ConsumeState, messages_store::MessageSearchMode},
     i18n::{tr, tr_format},
     state::Loadable,
     theme::{ActivePalette as _, NumericText as _},
@@ -424,6 +424,35 @@ impl MessagesView {
     }
 }
 
+impl MessagesView {
+    /// The last direct consumption. It outlives its dialog, its detail and the results.
+    fn render_consumed(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (identity, outcome) = self.consumed.as_ref()?;
+        let running = outcome.state == ConsumeState::Running;
+        let id = table_columns::short_id(&identity.message_id, 8, 10);
+        Some(
+            outcome
+                .notice(cx)
+                .debug_selector(|| "message-consume-outcome".to_owned())
+                .child(div().flex_none().text_xs().child(tr_format!("Message %{id}", id = id)))
+                .when(!running, |notice| {
+                    notice.child(
+                        Button::new("message-consume-dismiss")
+                            .debug_selector(|| "message-consume-dismiss".to_owned())
+                            .icon(IconName::Close)
+                            .tooltip(tr("Close"))
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.consumed = None;
+                                cx.notify();
+                            })),
+                    )
+                }),
+        )
+    }
+}
+
 impl Render for MessagesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         table_columns::fit(&self.table, self.detail_host.compact_list(window, cx), cx);
@@ -446,11 +475,7 @@ impl Render for MessagesView {
                     cx,
                 ))
             })
-            .children(
-                self.status
-                    .as_ref()
-                    .map(|status| states::notice(NoticeTone::Info, status.to_string(), cx)),
-            )
+            .children(self.render_consumed(cx))
             .child(self.render_query(direct, cx))
             .child(detail_host::split(&self.detail_host, results, window, cx))
     }

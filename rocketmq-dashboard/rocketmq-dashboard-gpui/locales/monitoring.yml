@@ -18,10 +18,10 @@ _version: 2
 "%{node} is missing from a complete read, so it is no longer selected.": {zh-CN: "完整读取的结果中已没有 %{node}，因此已取消选中。"}
 "%{node} is not in the Cluster %{cluster}, so it is no longer selected. Its observation is not affected.": {zh-CN: "%{node} 不在集群 %{cluster} 中，因此已取消选中。它的观测数据不受影响。"}
 "%{node} is over the display limit of this view, so it is no longer selected.": {zh-CN: "%{node} 超出此视图的显示上限，因此已取消选中。"}
-"%{outcome} · consumeResult: %{code} · success: %{success}. %{remark}": {zh-CN: "%{outcome} · consumeResult：%{code} · 成功：%{success}。%{remark}"}
 "%{scope} · revision %{revision}": {zh-CN: "%{scope} · 修订版本 %{revision}"}
 "%{stage}: %{count} target observations unavailable": {zh-CN: "%{stage}：%{count} 个目标的观测值不可用"}
 "%{status} · Latest successful collection: %{latest}": {zh-CN: "%{status} · 最近一次成功采集：%{latest}"}
+"%{summary} Result: %{code}. %{remark}": {zh-CN: "%{summary}结果：%{code}。%{remark}"}
 "%{title}: %{error}": {zh-CN: "%{title}：%{error}"}
 "%{title}: Refreshing…": {zh-CN: "%{title}：正在刷新…"}
 "%{topic} · %{begin} to %{end} UTC": {zh-CN: "%{topic} · %{begin} 至 %{end} UTC"}
@@ -43,6 +43,8 @@ _version: 2
 "All clusters": {zh-CN: "所有集群"}
 "All roles": {zh-CN: "所有角色"}
 "All topics": {zh-CN: "所有主题"}
+"An earlier attempt with this message has no known result. The client can consume it twice.": {zh-CN: "此消息之前的一次尝试结果未知，再次执行可能导致重复消费。"}
+"Another direct consumption is still running.": {zh-CN: "另一次直接消费仍在执行。"}
 "Applied Group: %{group} · UTC %{begin} – %{end} · page %{page}. CSV uses exactly this page, with full values or an explicit size error.": {zh-CN: "已应用的消费者组：%{group} · UTC %{begin} – %{end} · 第 %{page} 页。CSV 仅导出此页的完整数据，超出大小限制时会报错。"}
 "Applied log index": {zh-CN: "已应用日志索引"}
 "Apply Broker configuration?": {zh-CN: "应用 Broker 配置？"}
@@ -132,9 +134,7 @@ _version: 2
 "DLQ source ID: %{id}": {zh-CN: "死信来源消息 ID：%{id}"}
 "Day": {zh-CN: "当日"}
 "Dead-letter message details": {zh-CN: "死信消息详情"}
-"Direct consume did not confirm success": {zh-CN: "直接消费未确认成功"}
-"Direct consume is executing…": {zh-CN: "正在直接消费…"}
-"Direct consume succeeded": {zh-CN: "直接消费成功"}
+"Direct consumption": {zh-CN: "直接消费"}
 "Display omitted %{nodes} nodes and %{edges} edges. Producer and Consumer sides are limited to 50 each.": {zh-CN: "已省略 %{nodes} 个节点和 %{edges} 条边。生产者和消费者分别最多显示 50 个。"}
 "Draft changed. Search applies it; Refresh replays the previous applied query.": {zh-CN: "草稿已更改。点击“搜索”应用更改，点击“刷新”则重新执行上次查询。"}
 "Drag to rotate. With the focus on the canvas: Alt+arrows rotate, Alt+PageUp or PageDown zooms, Alt+F shows the selected node, Alt+R resets. Dimmed nodes are on the far side.": {zh-CN: "拖动即可旋转。画布获得焦点时：Alt+方向键旋转，Alt+PageUp 或 PageDown 缩放，Alt+F 显示所选节点，Alt+R 重置。变暗的节点位于背面。"}
@@ -147,7 +147,6 @@ _version: 2
 "Endpoints": {zh-CN: "接入点"}
 "Environment: %{environment} · NameServer: %{nameserver} · revision %{revision}": {zh-CN: "环境：%{environment} · NameServer：%{nameserver} · 配置版本 %{revision}"}
 "Every layer is read on its own for the whole environment. The Cluster filter does not change these totals.": {zh-CN: "每一层都按整个环境独立读取。集群筛选不会改变这些总数。"}
-"Execution scope: %{scope}": {zh-CN: "执行范围：%{scope}"}
 "Export applied page CSV…": {zh-CN: "将当前查询页导出为 CSV…"}
 "Export cancelled; no file was written.": {zh-CN: "已取消导出，未写入文件。"}
 "Filter configuration keys": {zh-CN: "筛选配置项"}
@@ -195,8 +194,8 @@ _version: 2
 "Master ID": {zh-CN: "主节点 ID"}
 "Master commit log offset": {zh-CN: "主节点 CommitLog 偏移量"}
 "Master epoch": {zh-CN: "主节点 epoch"}
+"Message %{id}": {zh-CN: "消息 %{id}"}
 "Message ID": {zh-CN: "消息 ID"}
-"Message ID: %{id}": {zh-CN: "消息 ID：%{id}"}
 "Message Key": {zh-CN: "消息键"}
 "Message Topic": {zh-CN: "消息主题"}
 "Message backlog": {zh-CN: "消息积压"}
@@ -206,7 +205,6 @@ _version: 2
 "Name": {zh-CN: "名称"}
 "NameServer": {zh-CN: "NameServer"}
 "NameServer Direct · Each original message is sent once to the Group through its verified Broker. Client selection uses a registered Group client.": {zh-CN: "直连 NameServer · 每条原始消息通过已验证的 Broker 发送给消费者组一次。所选客户端来自已注册的组成员。"}
-"NameServer Direct; the SDK resolves the Consumer target": {zh-CN: "直连 NameServer，由 SDK 解析目标消费者"}
 "NameServer health": {zh-CN: "NameServer 健康状况"}
 "NameServers": {zh-CN: "NameServer"}
 "NameServers and Controllers": {zh-CN: "NameServer 与 Controller"}
@@ -248,6 +246,7 @@ _version: 2
 "Offset Message ID": {zh-CN: "偏移量消息 ID"}
 "Offsets": {zh-CN: "偏移量"}
 "Older points": {zh-CN: "较早的数据点"}
+"One client of the group gets this message again, even if the group has already consumed it.": {zh-CN: "即使消费者组已消费过此消息，组内仍会有一个客户端再次收到它。"}
 "Only changed keys": {zh-CN: "仅显示已修改项"}
 "Only the busiest Brokers are shown. Others: %{count}": {zh-CN: "仅显示吞吐最高的 Broker，其余 %{count} 个"}
 "Open Brokers": {zh-CN: "打开 Broker 列表"}
@@ -278,7 +277,6 @@ _version: 2
 "Producer registrations": {zh-CN: "生产者注册信息"}
 "Properties": {zh-CN: "属性"}
 "Properties preview is limited to 128 entries / 64 KiB.": {zh-CN: "属性预览最多显示 128 项或 64 KiB。"}
-"Proxy (unavailable)": {zh-CN: "Proxy（不可用）"}
 "Publish": {zh-CN: "发布"}
 "Query results": {zh-CN: "查询结果"}
 "Queue / Offset": {zh-CN: "队列 / 偏移量"}
@@ -315,7 +313,6 @@ _version: 2
 "Review failed DLQ entries": {zh-CN: "核对失败的死信条目"}
 "Review failed entries…": {zh-CN: "核对失败条目…"}
 "Review selected…": {zh-CN: "核对所选条目…"}
-"Review the Consumer group and optional exact Client ID before confirming. This triggers one direct-consume attempt.": {zh-CN: "请核对消费者组及可选的目标客户端 ID。确认后将执行一次直接消费。"}
 "Role": {zh-CN: "角色"}
 "Rotate down": {zh-CN: "向下旋转"}
 "Rotate left": {zh-CN: "向左旋转"}
@@ -334,6 +331,7 @@ _version: 2
 "Select a candidate message to load its Trace.": {zh-CN: "选择一条候选消息以加载轨迹。"}
 "Select a node to see its observation, its links and its replication evidence.": {zh-CN: "选择一个节点，查看它的观测数据、关联关系和复制证据。"}
 "Select a valid Consumer Group and its DLQ.": {zh-CN: "请选择有效的消费者组及其死信队列。"}
+"Sends this message once to one client of a consumer group.": {zh-CN: "将此消息发送一次给消费者组中的一个客户端。"}
 "Show %{count} rows": {zh-CN: "显示 %{count} 行"}
 "Show all %{count} entries": {zh-CN: "显示全部 %{count} 项"}
 "Show exact values": {zh-CN: "查看精确值"}
@@ -355,14 +353,23 @@ _version: 2
 "Tags": {zh-CN: "标签"}
 "The Broker address cannot be represented as a route.": {zh-CN: "无法为该 Broker 地址生成路由。"}
 "The Broker configuration response no longer matches the selected revision.": {zh-CN: "Broker 配置响应与所选配置版本不再匹配。"}
+"The Broker of the message selects an online client when no Client ID is given.": {zh-CN: "未填写客户端 ID 时，由消息所在的 Broker 选择一个在线客户端。"}
 "The Broker refused the update and changed nothing. Some keys take effect only after a restart, and a value may be empty or invalid.": {zh-CN: "Broker 拒绝了更新，没有任何更改。部分配置项需要重启才能生效，或者某个值为空或无效。"}
 "The Brokers of the Topic returned no match. Keys are case sensitive.": {zh-CN: "主题所在的 Broker 未返回匹配项。Key 区分大小写。"}
 "The Consumer returned a remark; its private content is not displayed.": {zh-CN: "消费者返回了备注，私有内容已隐藏。"}
 "The Topic has no message with this physical or producer ID. It can have expired.": {zh-CN: "该主题没有此物理 ID 或生产 ID 的消息，消息可能已过期。"}
+"The answer is unclear. The client can have consumed the message; check it before you try again.": {zh-CN: "返回结果不明确，客户端可能已消费此消息，重试前请先核实。"}
 "The backlog of the groups could not be read.": {zh-CN: "无法读取各消费者组的积压。"}
 "The canvas is too small for Sphere. The same observations are shown in the 2D map; widen the window to restore Sphere.": {zh-CN: "当前画布太小，已在二维地图显示相同的观测数据。加宽窗口即可恢复球形视图。"}
+"The client answered with a commit, which does not confirm the consumption.": {zh-CN: "客户端返回了提交，但这不能确认消费成功。"}
+"The client consumed the message.": {zh-CN: "客户端已消费此消息。"}
+"The client got the message and asked for a later delivery.": {zh-CN: "客户端收到了消息，但要求稍后重新投递。"}
+"The client got the message and rolled it back.": {zh-CN: "客户端收到了消息，但执行了回滚。"}
+"The consumption is running. It ends on its own, also when you leave.": {zh-CN: "正在执行直接消费，离开后也会自行完成。"}
 "The earlier page was full, so another one was possible. There are no more messages.": {zh-CN: "上一页是满页，因此可能还有下一页；实际已没有更多消息。"}
 "The first %{shown} of %{total} entries with traffic.": {zh-CN: "共 %{total} 项有流量数据，仅显示前 %{shown} 项。"}
+"The listener of the client failed with an exception.": {zh-CN: "客户端的监听器抛出了异常。"}
+"The listener of the client returned no result.": {zh-CN: "客户端的监听器未返回结果。"}
 "The message details could not be loaded": {zh-CN: "无法加载消息详情"}
 "The message was returned without properties.": {zh-CN: "返回的消息不含任何属性。"}
 "The messages could not be loaded": {zh-CN: "无法加载消息"}
@@ -386,7 +393,6 @@ _version: 2
 "Topic history": {zh-CN: "主题历史"}
 "Topic routes": {zh-CN: "主题路由"}
 "Topic routes and clients": {zh-CN: "主题路由与客户端"}
-"Topic: %{topic}": {zh-CN: "主题：%{topic}"}
 "Topic: %{topic} · Group: %{group}": {zh-CN: "主题：%{topic} · 消费者组：%{group}"}
 "Topic: %{topic} · Message ID: %{id}": {zh-CN: "主题：%{topic} · 消息 ID：%{id}"}
 "Trace": {zh-CN: "消息轨迹"}
