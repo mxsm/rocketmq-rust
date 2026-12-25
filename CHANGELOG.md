@@ -188,6 +188,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **feat(protocol):** Decode a batch of CommitLog frames into `StoredMessage` with shared body and property bytes. `FrameView` exposes validated V1 and V2 fields and lets callers select CRC checks and decompression. CommitLog readers now reject out-of-range host ports that previously truncated to a different port ([#13464](https://github.com/mxsm/rocketmq-rust/issues/13464)).
 
 ### Fixed
+- **docs(namesrv):** Clarify the deadline and durability behavior of `KVConfigManager::delete_kv_config`, including missing keys and timeouts after submission ([#15993](https://github.com/mxsm/rocketmq-rust/issues/15993)).
 
 - **fix(client):** Read the LitePull `consume_timestamp` in the local time zone, like the push consumer, instead of UTC when computing the initial pull offset ([#15824](https://github.com/mxsm/rocketmq-rust/issues/15824)).
 - **fix(store):** Forward native timer recall registration and withdrawal, Extended Timeline recall, and the controller term of a role change from the RocksDB store to its local file store, instead of answering with the trait defaults ([#15785](https://github.com/mxsm/rocketmq-rust/issues/15785)).
