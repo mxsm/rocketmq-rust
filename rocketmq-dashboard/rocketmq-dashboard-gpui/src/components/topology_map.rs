@@ -23,7 +23,7 @@ use gpui::{
 use gpui_component::{Icon, IconName, StyledExt as _};
 use rocketmq_dashboard_common::{
     BrokerIdentity, EndpointAvailability, PlacedTopologyNode, TopologyBand, TopologyBandKind, TopologyContext,
-    TopologyEdgeKind, TopologyLayout, TopologyNodeId,
+    TopologyEdge, TopologyEdgeKind, TopologyLayout, TopologyNodeId,
 };
 
 use crate::{
@@ -47,6 +47,38 @@ pub(crate) enum LinkStyle {
     Replication(Option<bool>),
 }
 
+impl LinkStyle {
+    pub(crate) fn of(edge: &TopologyEdge) -> Self {
+        match edge.id.kind {
+            TopologyEdgeKind::TopicRoute | TopologyEdgeKind::Produce | TopologyEdgeKind::Consume => Self::Traffic,
+            TopologyEdgeKind::ConfiguredEndpoint | TopologyEdgeKind::Registration | TopologyEdgeKind::Controller => {
+                Self::Structure
+            }
+            TopologyEdgeKind::Replication => Self::Replication(edge.in_sync),
+        }
+    }
+
+    /// `marked` lines belong to the selected node. A replication keeps the color of its state.
+    pub(crate) fn color(self, marked: bool, cx: &App) -> Hsla {
+        let palette = cx.palette();
+        match self {
+            Self::Replication(Some(true)) => palette.success.base,
+            Self::Replication(Some(false)) => palette.warning.base,
+            _ if marked => palette.accent,
+            Self::Traffic => palette.line,
+            Self::Structure | Self::Replication(None) => palette.dim,
+        }
+    }
+
+    pub(crate) fn path(self, marked: bool) -> PathBuilder {
+        let path = PathBuilder::stroke(px(if marked { 1.75 } else { 1. }));
+        match self {
+            Self::Replication(_) => path.dash_array(&[px(4.), px(3.)]),
+            _ => path,
+        }
+    }
+}
+
 /// The line of one edge, prepared by the store.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MapLink {
@@ -64,32 +96,13 @@ impl MapLink {
             .iter()
             .zip(&layout.paths)
             .map(|(edge, points)| Self {
-                style: match edge.id.kind {
-                    TopologyEdgeKind::TopicRoute | TopologyEdgeKind::Produce | TopologyEdgeKind::Consume => {
-                        LinkStyle::Traffic
-                    }
-                    TopologyEdgeKind::ConfiguredEndpoint
-                    | TopologyEdgeKind::Registration
-                    | TopologyEdgeKind::Controller => LinkStyle::Structure,
-                    TopologyEdgeKind::Replication => LinkStyle::Replication(edge.in_sync),
-                },
+                style: LinkStyle::of(edge),
                 marked: selected.is_some_and(|id| edge.id.from == *id || edge.id.to == *id),
                 points: points.clone(),
             })
             .collect::<Vec<_>>();
         links.sort_by_key(|link| (link.marked, link.style != LinkStyle::Traffic));
         links.into()
-    }
-
-    fn color(&self, cx: &App) -> Hsla {
-        let palette = cx.palette();
-        match self.style {
-            LinkStyle::Replication(Some(true)) => palette.success.base,
-            LinkStyle::Replication(Some(false)) => palette.warning.base,
-            _ if self.marked => palette.accent,
-            LinkStyle::Traffic => palette.line,
-            LinkStyle::Structure | LinkStyle::Replication(None) => palette.dim,
-        }
     }
 
     fn dashed(&self) -> bool {
@@ -130,11 +143,8 @@ pub(crate) fn links(links: Rc<[MapLink]>) -> impl IntoElement {
             // Lines that look the same share one path.
             for group in links.chunk_by(|one, two| one.style == two.style && one.marked == two.marked) {
                 let first = &group[0];
-                let color = first.color(cx);
-                let mut path = PathBuilder::stroke(px(if first.marked { 1.75 } else { 1. }));
-                if first.dashed() {
-                    path = path.dash_array(&[px(4.), px(3.)]);
-                }
+                let color = first.style.color(first.marked, cx);
+                let mut path = first.style.path(first.marked);
                 for link in group {
                     for (index, corner) in link.points.iter().enumerate() {
                         let position = bounds.origin + point(px(corner[0]), px(corner[1]));
@@ -339,8 +349,9 @@ pub(crate) fn card(
         })
 }
 
-/// Explains the lines and dots. The text repeats what the color means.
-pub(crate) fn legend(cx: &App) -> Div {
+/// Explains the lines and dots. The text repeats what the color means. `kinds` are the colors of
+/// the nodes, where the shape does not show their kind.
+pub(crate) fn legend(kinds: &[(&'static str, Hsla)], cx: &App) -> Div {
     let palette = cx.palette();
     let entry = |sample: Div, label: &'static str| {
         div()
@@ -377,6 +388,14 @@ pub(crate) fn legend(cx: &App) -> Div {
         .child(entry(dashes(palette.success.base), tr("Replication in sync")))
         .child(entry(dashes(palette.warning.base), tr("Replication behind")))
         .child(entry(line(palette.line), tr("Topic routes and clients")))
-        .child(status_badge::dot(tr("Available"), BadgeTone::Success, cx).text_xs())
-        .child(status_badge::dot(tr("Unavailable"), BadgeTone::Danger, cx).text_xs())
+        .when(kinds.is_empty(), |legend| {
+            legend
+                .child(status_badge::dot(tr("Available"), BadgeTone::Success, cx).text_xs())
+                .child(status_badge::dot(tr("Unavailable"), BadgeTone::Danger, cx).text_xs())
+        })
+        .children(
+            kinds
+                .iter()
+                .map(|(label, color)| entry(div().size(px(8.)).flex_none().rounded_full().bg(*color), tr(label))),
+        )
 }

@@ -49,6 +49,8 @@ pub struct ProjectedSphereEdge {
     pub edge: TopologyEdge,
     pub from: [f32; 2],
     pub to: [f32; 2],
+    /// Both ends are on the visible side.
+    pub front: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectedSphereGlobe {
@@ -97,7 +99,8 @@ pub fn project_sphere(
     }) {
         return Err(SphereUnavailable::InvalidGeometry);
     }
-    let radius = (viewport.width * 0.18).min(viewport.height * 0.28) * camera.scale();
+    // The largest zoom still fits both directions, with the small globes beside the large one.
+    let radius = (viewport.width * 0.185).min(viewport.height * 0.34) * camera.scale();
     let mut nodes = scene
         .nodes
         .iter()
@@ -120,17 +123,20 @@ pub fn project_sphere(
     });
     let positions = nodes
         .iter()
-        .map(|node| (&node.placed.node.id, node.center))
+        .map(|node| (&node.placed.node.id, (node.center, node.front)))
         .collect::<BTreeMap<_, _>>();
     let edges = scene
         .edges
         .iter()
         .take(TOPOLOGY_EDGE_LIMIT)
         .filter_map(|edge| {
+            let (from, from_front) = *positions.get(&edge.id.from)?;
+            let (to, to_front) = *positions.get(&edge.id.to)?;
             Some(ProjectedSphereEdge {
                 edge: edge.clone(),
-                from: *positions.get(&edge.id.from)?,
-                to: *positions.get(&edge.id.to)?,
+                from,
+                to,
+                front: from_front && to_front,
             })
         })
         .collect();
@@ -167,7 +173,7 @@ fn center(globe: SphereGlobe, viewport: SphereViewport) -> [f32; 2] {
         SphereGlobe::NameServers => 0.13,
         SphereGlobe::Controllers => 0.87,
     };
-    [viewport.width * horizontal, viewport.height * 0.52]
+    [viewport.width * horizontal, viewport.height * 0.5]
 }
 
 fn grid(radius: f32, [center_x, center_y]: [f32; 2], camera: SphereCamera) -> Vec<([f32; 2], [f32; 2])> {
@@ -250,26 +256,45 @@ fn labels(
         );
         let width = (text.chars().count() as f32 * 6.5 + 8.).min(210.);
         let [x, y] = node.center;
-        for (left, top) in [
+        // A label must not hide another visible node. The selected node always keeps its label.
+        let hides_node = |bounds: TopologyBox| {
+            nodes.iter().any(|other| {
+                other.front
+                    && other.placed.node.id != node.placed.node.id
+                    && other.center[0] > bounds.x - 5.
+                    && other.center[0] < bounds.x + bounds.width + 5.
+                    && other.center[1] > bounds.y - 5.
+                    && other.center[1] < bounds.y + bounds.height + 5.
+            })
+        };
+        let positions = [
             (x + 12., y - 10.),
             (x + 12., y + 12.),
             (x - width - 12., y - 10.),
             (x - width / 2., y - 32.),
-        ] {
-            let bounds = TopologyBox {
-                x: left.clamp(8., viewport.width - width - 8.),
-                y: top.clamp(8., viewport.height - 28.),
-                width,
-                height: 20.,
-            };
-            if labels.iter().all(|label| !overlaps(label.bounds, bounds)) {
-                labels.push(SphereLabel {
-                    id: node.placed.node.id.clone(),
-                    text,
-                    bounds,
-                });
-                break;
-            }
+        ]
+        .map(|(left, top)| TopologyBox {
+            x: left.clamp(8., viewport.width - width - 8.),
+            y: top.clamp(8., viewport.height - 28.),
+            width,
+            height: 20.,
+        });
+        let free = |bounds: &TopologyBox| labels.iter().all(|label| !overlaps(label.bounds, *bounds));
+        let position = positions
+            .iter()
+            .find(|bounds| free(bounds) && !hides_node(**bounds))
+            .or_else(|| {
+                (selected == Some(&node.placed.node.id))
+                    .then(|| positions.iter().find(|bounds| free(bounds)))
+                    .flatten()
+            })
+            .copied();
+        if let Some(bounds) = position {
+            labels.push(SphereLabel {
+                id: node.placed.node.id.clone(),
+                text,
+                bounds,
+            });
         }
     }
     labels

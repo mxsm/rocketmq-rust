@@ -84,6 +84,7 @@ _version: 2
 "Client ID must be empty or a valid identifier.": {zh-CN: "客户端 ID 必须留空或填写有效标识。"}
 "Client host": {zh-CN: "客户端主机"}
 "Client-reported records indexed by this producer ID. Reused IDs can cover several sends; no edges or end-to-end latency are inferred.": {zh-CN: "记录由客户端上报，并按此生产者 ID 建立索引。ID 复用时可能包含多次发送，此处不推断关联关系及端到端延迟。"}
+"Clusters and Brokers": {zh-CN: "集群与 Broker"}
 "Collection disabled": {zh-CN: "采集已关闭"}
 "Collection settings": {zh-CN: "采集设置"}
 "Collection status unavailable": {zh-CN: "无法获取采集状态"}
@@ -127,6 +128,7 @@ _version: 2
 "Direct consume succeeded": {zh-CN: "直接消费成功"}
 "Display omitted %{nodes} nodes and %{edges} edges. Producer and Consumer sides are limited to 50 each.": {zh-CN: "已省略 %{nodes} 个节点和 %{edges} 条边。生产者和消费者分别最多显示 50 个。"}
 "Draft changed. Search applies it; Refresh replays the previous applied query.": {zh-CN: "草稿已更改。点击“搜索”应用更改，点击“刷新”则重新执行上次查询。"}
+"Drag to rotate. With the focus on the canvas: Alt+arrows rotate, Alt+PageUp or PageDown zooms, Alt+F shows the selected node, Alt+R resets. Dimmed nodes are on the far side.": {zh-CN: "拖动即可旋转。画布获得焦点时：Alt+方向键旋转，Alt+PageUp 或 PageDown 缩放，Alt+F 显示所选节点，Alt+R 重置。变暗的节点位于背面。"}
 "Edit Broker configuration": {zh-CN: "编辑 Broker 配置"}
 "Election": {zh-CN: "选举方式"}
 "End UTC (inclusive)": {zh-CN: "结束时间 UTC（含）"}
@@ -198,6 +200,7 @@ _version: 2
 "NameServer Direct; the SDK resolves the Consumer target": {zh-CN: "直连 NameServer，由 SDK 解析目标消费者"}
 "NameServer health": {zh-CN: "NameServer 健康状况"}
 "NameServers": {zh-CN: "NameServer"}
+"NameServers and Controllers": {zh-CN: "NameServer 与 Controller"}
 "Newer points": {zh-CN: "较新的数据点"}
 "Next day": {zh-CN: "后一天"}
 "No Broker available": {zh-CN: "无可用 Broker"}
@@ -331,7 +334,6 @@ _version: 2
 "Sphere could not prepare finite geometry. The same observations are shown in the 2D map.": {zh-CN: "球形视图无法计算有效的几何坐标，已在二维地图显示相同的观测数据。"}
 "Sphere is waiting for a usable canvas. The same observations are shown in the 2D map.": {zh-CN: "球形视图正在等待可用画布。二维地图显示相同的观测数据。"}
 "Stale — this Broker is no longer in current inventory": {zh-CN: "数据已过期：当前列表中已没有此 Broker"}
-"Static native projection · Dimmed nodes indicate the far side · Up to 32 labels. Keyboard: Alt+arrows rotate, Alt+PageUp/PageDown zoom, Alt+F focuses selection, Alt+R resets. Node search and the list share selection.": {zh-CN: "原生静态投影 · 变暗的节点位于远侧，最多显示 32 个标签。按 Alt+方向键旋转，Alt+PageUp/PageDown 缩放，Alt+F 聚焦所选节点，Alt+R 重置视角。节点搜索与列表使用同一选中项。"}
 "Store host": {zh-CN: "存储主机"}
 "Store host: %{host}": {zh-CN: "存储主机：%{host}"}
 "Stored (UTC)": {zh-CN: "存储时间（UTC）"}
