@@ -153,3 +153,11 @@ pub(crate) fn format_time(value: i64) -> String {
         |time| time.format("%Y-%m-%d %H:%M:%S").to_string(),
     )
 }
+
+/// The same time with milliseconds.
+pub(crate) fn precise_time(value: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(value).map_or_else(
+        || tr("Unknown").into(),
+        |time| time.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+    )
+}

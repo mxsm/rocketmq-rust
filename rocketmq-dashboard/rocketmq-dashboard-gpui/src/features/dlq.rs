@@ -17,6 +17,7 @@
 use crate::components::{
     detail_host::{self, DetailClose, DetailHost, DetailPage, DetailView},
     table_columns::{self, OPEN, ResourceTable, TableColumns, number, text},
+    trace_timeline::format_time,
 };
 use crate::i18n::{placeholder, tr};
 #[path = "dlq_actions.rs"]
@@ -29,7 +30,7 @@ use crate::{
         dashboard_store::ResourceSlot,
         dlq_dialogs::DlqConfirmation,
         dlq_store::{DlqRequest, DlqStore},
-        message_detail::{MessageDetail, format_time},
+        message_detail::MessageDetail,
     },
     services::{AppServices, consumers::ConsumerRequestScope, messages::MessageRequestScope},
     state::{Loadable, UiError, UiErrorCode},
@@ -537,7 +538,8 @@ impl DlqView {
                 || tr("Dead-letter message details").into(),
                 px(680.),
                 move |_, _| detail.clone(),
-            ),
+            )
+            .filling(),
             window,
             cx,
         );

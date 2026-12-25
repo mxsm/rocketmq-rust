@@ -398,7 +398,9 @@ See [AGENTS.md](AGENTS.md) for platform setup and graphical smoke checks.
 
 Messages supports Topic/time-range, Topic + Key and Topic + Message ID searches in
 NameServer Direct scope. UTC input uses `YYYY-MM-DD HH:MM:SS`. Search applies the
-current draft; Refresh replays the applied query. Changing filters, page or connection
+current draft; Refresh replays the applied query. Enter in a query field also searches.
+A Topic opened from a Topic or a Consumer only fills in its name, and the buttons for the
+last 15 minutes, hour and day only fill in the times. Changing filters, page or connection
 clears selection and cancels obsolete reads. Range pages scan Broker queues and sort
 only the returned page by stored time. The SDK does not provide an exact grand total;
 a full page permits trying the next page, which may be empty. Key searches return at
@@ -406,10 +408,10 @@ most 64 matches.
 
 A searchable Topic picker loads real inventory and preserves validated manual entry
 when discovery fails or is partial. Lists retain bounded Tags, Keys and host metadata only;
-Overview includes readable UTC times and a Copy Message ID control. Properties and
+Overview includes readable UTC times, and the header copies the Message ID. Properties and
 Body load when their inspector tab opens;
 one inspector retains at most 256 KiB of body and 128 properties / 64 KiB. JSON and
-plain-text previews show truncation. Closing the inspector, navigating away, changing
+plain-text previews show truncation, draw only the visible lines and can be copied. Closing the inspector, navigating away, changing
 connection or signing out clears its payload. Trace loads independently when its tab opens.
 Physical offsets are read through the selected Topic's advertised Broker addresses,
 including hostname aliases. Returned Topic and physical ID are verified before details

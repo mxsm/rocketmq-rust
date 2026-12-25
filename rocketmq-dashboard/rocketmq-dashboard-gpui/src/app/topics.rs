@@ -44,6 +44,16 @@ impl RocketmqDashboard {
         }
     }
 
+    /// Opens the message search with a Topic. It fills in the name and starts no search.
+    pub(super) fn open_message_search(&mut self, topic: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(AppRoute::Messages, window, cx);
+        if matches!(self.history.current(), AppRoute::Messages) {
+            self.legacy_pages
+                .messages
+                .update(cx, |view, cx| view.choose_topic(topic, window, cx));
+        }
+    }
+
     fn handle_topics_intent(&mut self, event: TopicsIntent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             TopicsIntent::Navigate(route @ AppRoute::TopicDetail { .. }) => {
@@ -51,14 +61,7 @@ impl RocketmqDashboard {
                 self.history.navigate(route);
             }
             TopicsIntent::Navigate(route) => self.navigate(route, window, cx),
-            TopicsIntent::QueryMessages(topic) => {
-                self.navigate(AppRoute::Messages, window, cx);
-                if matches!(self.history.current(), AppRoute::Messages) {
-                    self.legacy_pages
-                        .messages
-                        .update(cx, |view, cx| view.choose_topic(topic.as_str(), window, cx));
-                }
-            }
+            TopicsIntent::QueryMessages(topic) => self.open_message_search(topic.as_str(), window, cx),
             TopicsIntent::ReplaceRoute(route) => self.history.replace(route),
             TopicsIntent::SheetClosed => {
                 if matches!(self.history.current(), AppRoute::TopicDetail { .. }) {

@@ -419,6 +419,27 @@ pub(crate) fn identifier(
     copy: impl Fn(String, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let value = value.into();
+    shortened(id, value.clone(), value, copy)
+}
+
+/// The start and the end of a Message ID. Messages of one Broker or producer share the start.
+///
+/// `start` and `end` are the numbers of characters to keep.
+pub(crate) fn short_id(id: &str, start: usize, end: usize) -> SharedString {
+    if id.is_ascii() && id.len() > start + end + 1 {
+        format!("{}…{}", &id[..start], &id[id.len() - end..]).into()
+    } else {
+        id.to_owned().into()
+    }
+}
+
+/// An identifier that shows other text. The tooltip and the button still use all of it.
+pub(crate) fn shortened(
+    id: impl Into<ElementId>,
+    shown: SharedString,
+    value: SharedString,
+    copy: impl Fn(String, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let id = id.into();
     let selector = id.to_string();
     let tooltip = value.clone();
@@ -429,7 +450,7 @@ pub(crate) fn identifier(
         .items_center()
         .gap_1()
         .text_sm()
-        .child(div().flex_1().min_w_0().truncate().child(value.clone()))
+        .child(div().flex_1().min_w_0().truncate().child(shown))
         .child(
             Button::new(id)
                 .icon(IconName::Copy)
@@ -440,4 +461,17 @@ pub(crate) fn identifier(
                 .on_click(move |_, window, cx| copy(value.to_string(), window, cx)),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_id;
+
+    #[test]
+    fn a_short_id_keeps_both_ends_and_a_shorter_one_stays_complete() {
+        assert_eq!(short_id("AC1F0003122C6B884D577C80", 8, 6).as_ref(), "AC1F0003…577C80");
+        assert_eq!(short_id("AC1F0003122C6B8", 8, 6).as_ref(), "AC1F0003122C6B8");
+        let text = "\u{6d88}".repeat(40);
+        assert_eq!(short_id(&text, 8, 6).as_ref(), text);
+    }
 }

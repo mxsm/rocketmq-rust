@@ -15,9 +15,11 @@
 use super::*;
 use crate::services::messages::test_support::{FakeMessageBackend, page, row};
 use crate::theme::ActivePalette as _;
-use gpui::{Focusable as _, Modifiers, point, size};
+use gpui::{Focusable as _, Modifiers, Render, Styled as _, point, size};
 use gpui_component::Root;
-use rocketmq_dashboard_common::{MessageConsumeCode, MessageConsumeReceipt, MessagePayload, MessageSearchPage};
+use rocketmq_dashboard_common::{
+    MessageConsumeCode, MessageConsumeReceipt, MessagePageExtent, MessagePayload, MessageSearchPage,
+};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
 
 struct Harness {
@@ -104,13 +106,13 @@ fn message_table_language_change_preserves_resized_moved_columns_and_the_open_ac
             let mut widths: Vec<_> = (0..delegate.columns_count(cx))
                 .map(|ix| delegate.column(ix, cx).width)
                 .collect();
-            widths[1] = px(238.);
+            widths[0] = px(238.);
             cx.emit(TableEvent::ColumnWidthsChanged(widths));
         });
     });
     cx.run_until_parked();
     cx.update(|window, app| {
-        table.update(app, |table, cx| table.delegate_mut().move_column(0, 2, window, cx));
+        table.update(app, |table, cx| table.delegate_mut().move_column(1, 0, window, cx));
         app.set_global(Language::SimplifiedChinese);
     });
     draw(&root, cx);
@@ -127,17 +129,17 @@ fn message_table_language_change_preserves_resized_moved_columns_and_the_open_ac
         assert_eq!(
             columns,
             [
+                ("stored", "存储时间（UTC）", px(180.)),
                 ("id", "消息 ID", px(238.)),
-                ("topic", "主题", px(130.)),
-                ("actions", "操作", px(80.))
+                ("queue", "队列 / 偏移量", px(135.))
             ]
         );
-        assert_eq!(delegate.cell_value(0, 0), Some(row().identity.message_id));
-        assert_eq!(delegate.cell_value(0, 1), Some(row().identity.topic));
-        assert_eq!(delegate.cell_value(0, 2), None);
+        assert_eq!(delegate.cell_value(0, 0), Some(format_time(row().store_timestamp)));
+        assert_eq!(delegate.cell_value(0, 1), Some(row().identity.message_id));
+        assert_eq!(delegate.cell_value(0, 5), None);
     });
     let action_after = cx.debug_bounds("message-open-row-0").unwrap();
-    assert_eq!(action_after.left() - action_before.left(), px(238. + 130.));
+    assert_eq!(action_after.left() - action_before.left(), px(238. - 310.));
     let theme_before = cx.read(|app| app.palette().canvas);
     cx.update(|_, app| crate::theme::apply(gpui_component::ThemeMode::Dark, app));
     draw(&root, cx);
@@ -215,30 +217,36 @@ fn message_query_fields_remain_usable_after_narrowing_in_each_mode(cx: &mut gpui
                 cx.draw(point(px(0.), px(0.)), viewport, |_, _| root.clone());
             }
             let workspace = cx.debug_bounds("messages-workspace").unwrap();
-            let input = cx.debug_bounds(field).unwrap();
             let search = cx.debug_bounds("message-search").unwrap();
-            assert!(
-                input.size.width >= px(240.),
-                "collapsed {field} at {width}x{height}: {input:?}"
-            );
-            assert!(input.size.height >= px(28.), "collapsed {field} height: {input:?}");
-            assert!(input.left() >= workspace.left() && input.right() <= workspace.right());
-            assert!(
-                input.bottom() <= search.top(),
-                "query field overlaps actions: {input:?}, {search:?}"
-            );
             assert!(search.bottom() <= px(height), "Search is outside the narrow window");
-            if mode == "message-mode-range" {
-                for selector in ["message-end-field", "message-page-size-field"] {
-                    let bounds = cx.debug_bounds(selector).unwrap();
-                    let min_width = if selector == "message-end-field" { 240. } else { 90. };
-                    assert!(bounds.size.width >= px(min_width));
-                    assert!(bounds.left() >= workspace.left() && bounds.right() <= workspace.right());
-                    assert!(bounds.bottom() <= search.top());
-                }
+            let range = ["message-begin-field", "message-end-field", "message-page-size-field"];
+            let fields = if mode == "message-mode-range" {
+                &range[..]
             } else {
-                assert!(input.size.width >= workspace.size.width - px(40.));
-                cx.simulate_click(input.center(), Modifiers::default());
+                &[field]
+            };
+            for selector in fields {
+                let bounds = cx.debug_bounds(selector).unwrap();
+                let width = if *selector == "message-page-size-field" {
+                    96.
+                } else {
+                    176.
+                };
+                assert!(
+                    bounds.size.width >= px(width) && bounds.size.height >= px(40.),
+                    "collapsed {selector}: {bounds:?}"
+                );
+                assert!(bounds.left() >= workspace.left() && bounds.right() <= workspace.right());
+                assert!(
+                    !bounds.intersects(&search),
+                    "{selector} overlaps Search: {bounds:?}, {search:?}"
+                );
+            }
+            if mode != "message-mode-range" {
+                let input = cx.debug_bounds(field).unwrap();
+                assert!(input.size.width >= px(260.));
+                // The label is above the input.
+                cx.simulate_click(point(input.center().x, input.bottom() - px(12.)), Modifiers::default());
                 cx.simulate_input("readable-query");
                 cx.run_until_parked();
                 cx.read(|app| {
@@ -518,4 +526,133 @@ fn message_topic_candidates_use_real_inventory_selection_and_validated_manual_fa
         assert!(matches!(view.topic_candidates.state, Loadable::Idle));
         assert!(view.topic_picker.read(app).selected_value().is_none());
     });
+}
+
+#[gpui::test]
+fn message_results_name_their_limits_and_every_kind_of_empty_result(cx: &mut gpui::TestAppContext) {
+    let backend = Arc::new(FakeMessageBackend::default());
+    let (root, messages, cx) = open(cx, backend.clone());
+    set_topic(&messages, "orders", cx);
+    draw(&root, cx);
+    click(cx, "message-mode-key");
+    draw(&root, cx);
+    let field = cx.debug_bounds("message-key-field").unwrap();
+    cx.simulate_click(point(field.center().x, field.bottom() - px(12.)), Modifiers::default());
+    cx.simulate_input("order-1");
+    let rows = (0..64)
+        .map(|index| {
+            let mut message = row();
+            message.identity.message_id = format!("id-{index}");
+            message
+        })
+        .collect::<Vec<_>>();
+    backend.queue_query(Ok(MessageSearchPage {
+        rows,
+        extent: MessagePageExtent::KeyLimitReached,
+    }));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        backend.calls().query[0].1,
+        MessageSearchQuery::Key {
+            topic: "orders".into(),
+            key: "order-1".into()
+        },
+        "Enter searches and adds no line break"
+    );
+    draw(&root, cx);
+    assert!(cx.debug_bounds("message-key-limit").is_some());
+    cx.read(|app| assert_eq!(messages.read(app).table.read(app).delegate().rows.len(), 64));
+    assert!(
+        cx.debug_bounds("message-next-page").is_none(),
+        "a Key search has no pages"
+    );
+
+    // The same tab again keeps the result. A changed range only prepares the next search.
+    click(cx, "message-mode-key");
+    assert!(cx.read(|app| messages.read(app).store.rows.value().is_some()));
+    click(cx, "message-mode-range");
+    draw(&root, cx);
+    assert!(cx.debug_bounds("message-draft-changed").is_some());
+    let before = cx.read(|app| messages.read(app).begin.read(app).value().to_string());
+    click(cx, "message-range-1440");
+    let after = cx.read(|app| messages.read(app).begin.read(app).value().to_string());
+    assert!(parse_time(&after).unwrap() < parse_time(&before).unwrap());
+    assert_eq!(backend.calls().query.len(), 1, "a time range starts no search");
+
+    for extent in [MessagePageExtent::MoreMayExist, MessagePageExtent::End] {
+        let rows = if extent == MessagePageExtent::End {
+            Vec::new()
+        } else {
+            vec![row()]
+        };
+        backend.queue_query(Ok(MessageSearchPage { rows, extent }));
+        draw(&root, cx);
+        click(
+            cx,
+            if extent == MessagePageExtent::End {
+                "message-next-page"
+            } else {
+                "message-search"
+            },
+        );
+    }
+    draw(&root, cx);
+    assert!(cx.debug_bounds("message-result-empty").is_some());
+    assert!(cx.debug_bounds("message-previous-page").is_some());
+    let failure = || UiError::new("Read failed.", UiErrorCode::Connection, true);
+    backend.queue_query(Err(failure()));
+    draw(&root, cx);
+    click(cx, "message-search");
+    draw(&root, cx);
+    assert!(cx.debug_bounds("message-query-failed").is_some());
+}
+
+#[gpui::test]
+fn message_detail_names_truncated_content_copies_the_shown_text_and_retries_a_failed_read(
+    cx: &mut gpui::TestAppContext,
+) {
+    use rocketmq_dashboard_common::MESSAGE_BODY_MAX_BYTES;
+    let backend = Arc::new(FakeMessageBackend::default());
+    let (root, messages, cx) = open(cx, backend.clone());
+    set_topic(&messages, "orders", cx);
+    backend.queue_query(Ok(page()));
+    draw(&root, cx);
+    click(cx, "message-search");
+    draw(&root, cx);
+    click(cx, "message-open-row-0");
+    backend.queue_payload(Err(UiError::new("Read failed.", UiErrorCode::Connection, true)));
+    draw(&root, cx);
+    click(cx, "message-tab-body");
+    draw(&root, cx);
+    assert!(cx.debug_bounds("message-payload-error").is_some());
+    // One line of the largest size, and more properties than the preview holds.
+    backend.queue_payload(Ok(MessagePayload::bounded(
+        row().identity,
+        vec![b'x'; MESSAGE_BODY_MAX_BYTES + 1],
+        (0..200)
+            .map(|index| (format!("key-{index:03}"), "value".to_owned()))
+            .collect(),
+    )));
+    let detail = cx.read(|app| messages.read(app).detail.clone().unwrap());
+    cx.update(|_, app| detail.update(app, |detail, cx| detail.load_payload(cx)));
+    draw(&root, cx);
+    assert!(cx.debug_bounds("message-body-truncated").is_some());
+    let preview = cx.debug_bounds("message-body-preview").unwrap();
+    assert!(
+        preview.bottom() <= px(900.),
+        "the text scrolls inside the detail: {preview:?}"
+    );
+    click(cx, "message-body-copy");
+    let copied = cx.read(|app| app.read_from_clipboard().unwrap().text().unwrap());
+    assert_eq!(copied.len(), MESSAGE_BODY_MAX_BYTES);
+    click(cx, "message-tab-properties");
+    draw(&root, cx);
+    assert!(cx.debug_bounds("message-properties-truncated").is_some());
+    assert!(cx.debug_bounds("message-properties-row-127").is_some());
+    assert!(cx.debug_bounds("message-properties-row-128").is_none());
+    assert_eq!(backend.calls().payload.len(), 2);
+    // A changed query drops the content.
+    set_topic(&messages, "other", cx);
+    assert!(!cx.read(|app| detail.read(app).has_payload()));
 }

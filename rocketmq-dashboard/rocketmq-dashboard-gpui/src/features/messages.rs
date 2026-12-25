@@ -15,8 +15,10 @@
 //! Real Message search, lazy inspector, and one explicitly confirmed consume attempt.
 
 use crate::components::{
-    list_panel::{self, Paging},
+    figures::grouped,
+    form_dialog::single_line,
     table_columns::{self, OPEN, ResourceTable, TableColumns, text},
+    trace_timeline::format_time,
 };
 use crate::i18n::{Message, editable_dialog_title, placeholder, tr};
 use crate::{
@@ -26,7 +28,7 @@ use crate::{
     },
     features::dashboard_store::ResourceSlot,
     features::{
-        message_detail::{MessageDetail, MessageDetailIntent, format_time},
+        message_detail::{MessageDetail, MessageDetailIntent},
         message_dialogs::{MessageConsumeForm, connection_message, receipt_message},
         messages_store::{MessageQueryRequest, MessageSearchMode, MessagesStore},
     },
@@ -34,20 +36,18 @@ use crate::{
     state::{Loadable, UiError, UiErrorCode},
 };
 use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Subscription,
+    Task, WeakEntity, Window, div, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, WindowExt as _,
+    Disableable as _, WindowExt as _,
     button::Button,
     dialog::{Dialog, DialogButtonProps},
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
     select::SelectEvent,
     table::{Column, TableDelegate, TableState},
 };
-use rocketmq_dashboard_common::{
-    ConnectionScope, MessageMetadataRow, MessagePageExtent, MessageSearchQuery, TopicInventory,
-};
+use rocketmq_dashboard_common::{ConnectionScope, MessageMetadataRow, MessageSearchQuery, TopicInventory};
 
 struct MessageTable {
     columns: TableColumns,
@@ -61,9 +61,8 @@ impl MessageTable {
         Some(match self.columns.column(column).key.as_ref() {
             "actions" => return None,
             "id" => item.identity.message_id.clone(),
-            "topic" => item.identity.topic.clone(),
             "stored" => format_time(item.store_timestamp),
-            "queue" => format!("{} / {}", item.queue_id, item.queue_offset),
+            "queue" => format!("{} / {}", item.queue_id, grouped(item.queue_offset)),
             "tags" => item
                 .tags
                 .as_ref()
@@ -120,9 +119,17 @@ impl TableDelegate for MessageTable {
         if let Some(value) = self.cell_value(row, column) {
             if self.columns.key(column) == "id" {
                 let owner = self.owner.clone();
-                return table_columns::identifier(("message-copy-row", row), value, move |value, window, cx| {
-                    let _ = owner.update(cx, |view, cx| view.copy(value, window, cx));
-                });
+                // Messages of one Broker differ only at the end of their IDs.
+                let (start, end) = if self.columns.is_compact() { (8, 10) } else { (14, 14) };
+                let shown = table_columns::short_id(&value, start, end);
+                return table_columns::shortened(
+                    ("message-copy-row", row),
+                    shown,
+                    value.into(),
+                    move |value, window, cx| {
+                        let _ = owner.update(cx, |view, cx| view.copy(value, window, cx));
+                    },
+                );
             }
             return self.columns.cell(column, value);
         }
@@ -138,8 +145,9 @@ impl TableDelegate for MessageTable {
             )
             .into_any_element()
     }
-    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        table_columns::empty(tr("No messages returned for the applied query."), cx)
+    fn render_empty(&mut self, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
+        // The page explains an empty result.
+        div()
     }
 }
 
@@ -170,7 +178,10 @@ pub struct MessagesView {
     // execution and audit completion if sign-out destroys this page and drops the receiver.
     mutation_task: Option<Task<()>>,
     mutation_epoch: u64,
+    /// Result of the last direct consumption.
     status: Option<Message>,
+    /// Why the draft cannot be searched.
+    draft_error: Option<UiError>,
 }
 
 impl DetailPage for MessagesView {
@@ -200,41 +211,41 @@ impl MessagesView {
 
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
         let now = chrono::Utc::now();
-        let topic = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(placeholder("Topic (required in every mode)", window, cx))
-        });
+        let input = |hint: Option<&'static str>, value: String, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let input = InputState::new(window, cx).validate(single_line).default_value(value);
+                match hint {
+                    Some(hint) => input.placeholder(placeholder(hint, window, cx)),
+                    None => input,
+                }
+            })
+        };
+        let empty = String::new;
         let topic_picker = topic_picker::state(window, cx);
-        let key = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder("Message Key", window, cx)));
-        let message_id = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(placeholder("Physical or producer Message ID", window, cx))
-        });
-        let begin = cx.new(|cx| {
-            InputState::new(window, cx).default_value(
-                (now - chrono::TimeDelta::hours(1))
-                    .format("%Y-%m-%d %H:%M:%S")
-                    .to_string(),
-            )
-        });
-        let end = cx.new(|cx| InputState::new(window, cx).default_value(now.format("%Y-%m-%d %H:%M:%S").to_string()));
-        let page_size = cx.new(|cx| InputState::new(window, cx).default_value("25"));
+        let topic = input(Some("Topic name"), empty(), window, cx);
+        let key = input(Some("Message Key"), empty(), window, cx);
+        let message_id = input(Some("Physical or producer Message ID"), empty(), window, cx);
+        let begin = input(None, input_time(now - chrono::TimeDelta::hours(1)), window, cx);
+        let end = input(None, input_time(now), window, cx);
+        let page_size = input(None, "25".to_owned(), window, cx);
         let owner = cx.entity().downgrade();
         let table = cx.new(|cx| {
             TableState::new(
                 MessageTable {
                     columns: TableColumns::new(
                         [
-                            text("actions", "Actions", 80.),
-                            text("id", "Message ID", 260.),
-                            text("topic", "Topic", 130.),
+                            text("id", "Message ID", 310.),
                             text("stored", "Stored (UTC)", 180.),
                             text("queue", "Queue / Offset", 135.),
-                            text("tags", "Tags", 90.),
-                            text("keys", "Keys", 110.),
+                            text("tags", "Tags", 80.),
+                            text("keys", "Keys", 104.),
+                            // The open action stays visible in the narrowest window.
+                            text("actions", "Actions", 80.),
                         ],
                         cx,
                     )
                     .with_compact([
-                        text("id", "Message ID", 200.),
+                        text("id", "Message ID", 220.),
                         text("stored", "Stored (UTC)", 180.),
                         OPEN,
                     ]),
@@ -245,14 +256,15 @@ impl MessagesView {
                 window,
                 cx,
             )
+            .col_selectable(false)
         });
         let mut subscriptions: Vec<Subscription> = [&topic, &key, &message_id, &begin, &end, &page_size]
             .into_iter()
             .map(|input| {
-                cx.subscribe_in(input, window, |view, _, event, window, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        view.draft_changed(window, cx);
-                    }
+                cx.subscribe_in(input, window, |view, _, event, window, cx| match event {
+                    InputEvent::Change => view.draft_changed(window, cx),
+                    InputEvent::PressEnter { .. } if view.is_direct() => view.search(window, cx),
+                    _ => {}
                 })
             })
             .collect();
@@ -290,6 +302,7 @@ impl MessagesView {
             mutation_task: None,
             mutation_epoch: 0,
             status: None,
+            draft_error: None,
         }
     }
     pub fn set_revision(&mut self, revision: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -302,6 +315,7 @@ impl MessagesView {
         self.store.clear_context();
         self.close_sensitive(window, cx);
         self.status = None;
+        self.draft_error = None;
         for input in [&self.topic, &self.key, &self.message_id] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
@@ -365,11 +379,32 @@ impl MessagesView {
         }));
         cx.notify();
     }
+    fn is_direct(&self) -> bool {
+        self.services.connection_state().config.scope == ConnectionScope::NameServer
+    }
+    fn set_mode(&mut self, mode: MessageSearchMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.draft_changed(window, cx);
+        }
+    }
+    /// Fills in a time range that ends now. Nothing is searched yet.
+    fn choose_range(&mut self, minutes: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let now = chrono::Utc::now();
+        for (input, time) in [
+            (&self.begin, now - chrono::TimeDelta::minutes(minutes)),
+            (&self.end, now),
+        ] {
+            input.update(cx, |input, cx| input.set_value(input_time(time), window, cx));
+        }
+        self.draft_changed(window, cx);
+    }
     fn draft_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query_task = None;
         self.store.edit_draft();
         self.close_sensitive(window, cx);
         self.status = None;
+        self.draft_error = None;
         self.sync_table(cx);
         cx.notify();
     }
@@ -419,7 +454,7 @@ impl MessagesView {
         let query = match self.draft_query(cx) {
             Ok(query) => query,
             Err(error) => {
-                self.status = Some(error.summary().into());
+                self.draft_error = Some(error);
                 cx.notify();
                 return;
             }
@@ -457,6 +492,7 @@ impl MessagesView {
     fn start_query(&mut self, request: MessageQueryRequest, window: &mut Window, cx: &mut Context<Self>) {
         let services = self.services.clone();
         self.status = None;
+        self.draft_error = None;
         self.sync_table(cx);
         self.query_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = services.query_messages(request.scope, request.query.clone()).await;
@@ -508,7 +544,7 @@ impl MessagesView {
         self.detail = Some(detail.clone());
         detail_host::open(
             self,
-            DetailView::new(|| tr("Message details").into(), px(680.), move |_, _| detail.clone()),
+            DetailView::new(|| tr("Message details").into(), px(680.), move |_, _| detail.clone()).filling(),
             window,
             cx,
         );
@@ -632,172 +668,21 @@ impl MessagesView {
     }
 }
 
-impl Render for MessagesView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        table_columns::fit(&self.table, self.detail_host.compact_list(window, cx), cx);
-        let direct = self.services.connection_state().config.scope == ConnectionScope::NameServer;
-        let page = self.store.applied.as_ref().map_or(1, MessageSearchQuery::page);
-        let is_range = matches!(self.store.applied, Some(MessageSearchQuery::TopicRange { .. }));
-        let next = self
-            .store
-            .rows
-            .value()
-            .is_some_and(|page| page.extent == MessagePageExtent::MoreMayExist);
-        let loading = matches!(self.store.rows, Loadable::InitialLoading | Loadable::Refreshing(_));
-        let modes = div().flex().flex_wrap().gap_2().children(
-            [
-                ("message-mode-range", tr("Topic / Time"), MessageSearchMode::TopicRange),
-                ("message-mode-key", tr("Key"), MessageSearchMode::Key),
-                ("message-mode-id", tr("Message ID"), MessageSearchMode::MessageId),
-            ]
-            .into_iter()
-            .map(|(id, label, mode)| {
-                Button::new(id)
-                    .label(label)
-                    .outline()
-                    .disabled(self.mode == mode)
-                    .debug_selector(move || id.into())
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.mode = mode;
-                        view.draft_changed(window, cx);
-                    }))
-            }),
-        );
-        let range = div()
-            .w_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(
-                div()
-                    .debug_selector(|| "message-begin-field".into())
-                    .flex_1()
-                    .min_w(px(240.))
-                    .child(tr("Begin UTC (YYYY-MM-DD HH:MM:SS)"))
-                    .child(Input::new(&self.begin)),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "message-end-field".into())
-                    .flex_1()
-                    .min_w(px(240.))
-                    .child(tr("End UTC (inclusive)"))
-                    .child(Input::new(&self.end)),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "message-page-size-field".into())
-                    .w(px(100.))
-                    .flex_shrink_0()
-                    .child(tr("Rows / page"))
-                    .child(Input::new(&self.page_size)),
-            );
-        let controls = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(
-                Button::new("message-search")
-                    .label(tr("Search"))
-                    .outline()
-                    .disabled(!direct)
-                    .debug_selector(|| "message-search".into())
-                    .on_click(cx.listener(|view, _, window, cx| view.search(window, cx))),
-            )
-            .child(
-                Button::new("message-refresh")
-                    .label(tr("Refresh applied query"))
-                    .outline()
-                    .disabled(self.store.applied.is_none() || !direct)
-                    .debug_selector(|| "message-refresh".into())
-                    .on_click(cx.listener(|view, _, window, cx| view.refresh(window, cx))),
-            );
-        let owner = cx.weak_entity();
-        let pager = Paging::Scan {
-            page,
-            rows: self.store.rows.value().map_or(0, |page| page.rows.len()),
-            next,
-        }
-        .render(
-            ["message-previous-page", "message-next-page"],
-            !is_range || loading,
-            move |next, window, cx| {
-                let _ = owner.update(cx, |view, cx| view.page(next, window, cx));
-            },
-            cx,
-        );
-        let error = match &self.store.rows {
-            Loadable::Failed { error, .. } => Some(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child(error.localized_summary()),
-            ),
-            Loadable::Idle => Some(div().child(tr("Choose a query mode, enter a Topic and Search."))),
-            _ => None,
-        };
-        let limit = self.store.rows.value().and_then(|page| match page.extent {
-            MessagePageExtent::KeyLimitReached => Some(tr(
-                "Key results reached the 64-match limit; additional matches may exist.",
-            )),
-            MessagePageExtent::End | MessagePageExtent::MoreMayExist => None,
-        });
-        div().id("messages-workspace").debug_selector(|| "messages-workspace".into())
-            .size_full().p_4().flex().flex_col().gap_3()
-            .child(modes)
-            .child(div().flex().flex_wrap().gap_2().items_center()
-                .child(div().id("message-topic-picker").debug_selector(||"message-topic-picker".into()).w(px(280.)).child(topic_picker::render(&self.topic_picker)))
-                .child(div().flex_1().min_w(px(180.)).child(Input::new(&self.topic)))
-                .child(Button::new("message-topics-refresh").label(tr("Refresh Topics")).outline().disabled(!direct)
-                    .debug_selector(||"message-topics-refresh".into()).on_click(cx.listener(|view,_,window,cx|view.load_topics(window,cx)))))
-            .child(div().text_xs().child(match &self.topic_candidates.state {
-                Loadable::InitialLoading|Loadable::Refreshing(_)=>tr("Loading Topic candidates… Manual Topic entry is available."),
-                Loadable::Failed{..}=>tr("Topic discovery failed. Enter a valid Topic manually or refresh the candidates."),
-                Loadable::Ready(inventory) if !inventory.completeness.is_complete()=>tr("Topic discovery is partial. Additional Topics can be entered manually."),
-                Loadable::Ready(_)|Loadable::Empty=>tr("Choose a discovered Topic or enter one manually."),
-                Loadable::Idle=>tr("Refresh Topics to discover candidates, or enter a Topic manually."),
-            }))
-            .when(self.mode == MessageSearchMode::Key, |this| this.child(
-                div().debug_selector(|| "message-key-field".into()).w_full().min_w_0().flex_shrink_0()
-                    .child(Input::new(&self.key).w_full())))
-            .when(self.mode == MessageSearchMode::MessageId, |this| this.child(
-                div().debug_selector(|| "message-id-field".into()).w_full().min_w_0().flex_shrink_0()
-                    .child(Input::new(&self.message_id).w_full())))
-            .when(self.mode == MessageSearchMode::TopicRange, |this| this.child(range))
-            .child(controls)
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if direct {
-                tr("NameServer Direct · Range pages scan Broker queues; only each returned page is sorted by time. No exact total is inferred. Key queries return at most 64 matches.")
-            } else {
-                tr("Messages require NameServer Direct scope; Proxy forwarding is unavailable.")
-            }))
-            .when(self.store.draft_changed, |this| this.child(tr("Draft changed. Search applies it; Refresh replays the previous applied query.")))
-            .children(self.status.as_ref().map(|status| div().text_sm().child(status.to_string())))
-            .children(error)
-            .children(limit.map(|text| div().text_sm().child(text)))
-            .child(detail_host::split(&self.detail_host, list_panel::panel(
-                None,
-                table_columns::frame(&self.table, {
-                    let owner = cx.weak_entity();
-                    move |row, window, cx| {
-                        let _ = owner.update(cx, |view, cx| view.open_row(row, window, cx));
-                    }
-                }),
-                Some(pager),
-                cx,
-            ).debug_selector(|| "messages-panel".to_owned()), window, cx))
-    }
-}
-
 fn validation(summary: &'static str) -> UiError {
     UiError::new(summary, UiErrorCode::Validation, false)
+}
+/// Writes a time the way the inputs read it.
+fn input_time(time: chrono::DateTime<chrono::Utc>) -> String {
+    time.format("%Y-%m-%d %H:%M:%S").to_string()
 }
 pub(super) fn parse_time(value: &str) -> Result<i64, UiError> {
     chrono::NaiveDateTime::parse_from_str(value.trim(), "%Y-%m-%d %H:%M:%S")
         .map(|time| time.and_utc().timestamp_millis())
         .map_err(|_| validation("Use YYYY-MM-DD HH:MM:SS for UTC timestamps."))
 }
+#[path = "messages_render.rs"]
+mod render;
+
 #[cfg(test)]
 #[path = "messages_tests.rs"]
 mod tests;

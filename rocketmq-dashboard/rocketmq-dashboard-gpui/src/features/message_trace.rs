@@ -20,10 +20,12 @@ use crate::components::{
 };
 use crate::i18n::{placeholder, tr, tr_format};
 use crate::{
-    components::{topic_picker, trace_timeline},
+    components::{
+        topic_picker,
+        trace_timeline::{self, format_time},
+    },
     features::{
         dashboard_store::ResourceSlot,
-        message_detail::format_time,
         message_trace_store::{MessageTraceStore, TraceRequest},
         messages_store::MessageQueryRequest,
     },

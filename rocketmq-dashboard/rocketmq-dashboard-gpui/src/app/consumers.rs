@@ -62,6 +62,7 @@ impl RocketmqDashboard {
         match event {
             ConsumersIntent::Navigate(route @ AppRoute::ConsumerDetail { .. }) => self.history.navigate(route),
             ConsumersIntent::Navigate(route) => self.navigate(route, window, cx),
+            ConsumersIntent::QueryMessages(topic) => self.open_message_search(&topic, window, cx),
             ConsumersIntent::ReplaceRoute(route) => self.history.replace(route),
             ConsumersIntent::SheetClosed => {
                 if matches!(self.history.current(), AppRoute::ConsumerDetail { .. }) {
