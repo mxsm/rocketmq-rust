@@ -15,8 +15,9 @@
 //! Reviewed Consumer creation with selected Broker targets and app-owned mutation results.
 use super::ConsumersView;
 use crate::{
+    components::form_dialog::form_dialog,
     components::states::NoticeTone,
-    features::consumer_dialogs::{ConsumerDialogForm, ConsumerDialogKind, PreparedConsumerCommand, consumer_dialog},
+    features::consumer_dialogs::{ConsumerDialogForm, ConsumerDialogKind, PreparedConsumerCommand},
     i18n::Message,
     services::consumers::{ConsumerMutationResult, ConsumerRequestScope},
 };
@@ -40,7 +41,8 @@ impl ConsumersView {
         window.open_dialog(cx, move |dialog: Dialog, window, cx| {
             let submit = owner.clone();
             let close = owner.clone();
-            consumer_dialog(
+            form_dialog(
+                "consumer-dialog",
                 dialog,
                 &form,
                 move |_, window, cx| {

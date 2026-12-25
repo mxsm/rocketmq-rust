@@ -14,15 +14,12 @@
 
 //! Bounded Topic mutation coordinator and authoritative store reconciliation.
 
-use crate::i18n::{Message, editable_dialog_title, tr};
-use gpui::{AppContext as _, Context, Entity, ParentElement as _, Window};
-use gpui_component::{
-    WindowExt as _,
-    dialog::{Dialog, DialogButtonProps},
-};
+use gpui::{AppContext as _, Context, Entity, Window};
+use gpui_component::{WindowExt as _, dialog::Dialog};
 use rocketmq_dashboard_common::{TopicCompleteness, TopicMutationKind};
 
 use crate::{
+    components::form_dialog::{CommandForm as _, form_dialog},
     features::{
         topic_dialogs::{
             PreparedTopicCommand, TopicCreateDraft, TopicDialogForm, TopicDialogKind, TopicSubmissionState,
@@ -83,40 +80,29 @@ impl TopicsView {
             return;
         }
         let form = cx.new(|cx| TopicDialogForm::new(kind, window, cx));
-        let title = form.read(cx).title();
-        let confirm_label = form.read(cx).confirm_label();
         self.dialog_form = Some(form.clone());
         let owner = cx.entity().downgrade();
-        let on_ok = owner.clone();
-        let on_close = owner.clone();
-        window.open_dialog(cx, move |dialog: Dialog, _, _| {
-            let on_ok = on_ok.clone();
-            let on_close = on_close.clone();
-            let form_for_cancel = form.clone();
-            let form_for_close = form.clone();
-            let form_for_focus = form.clone();
-            dialog
-                .title(editable_dialog_title(title))
-                .confirm()
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text(tr(confirm_label))
-                        .cancel_text(tr("Close")),
-                )
-                .child(form.clone())
-                .on_ok(move |_, window, cx| {
-                    let _ = on_ok.update(cx, |view, cx| view.submit_topic_dialog(window, cx));
-                    form_for_focus.read(cx).keep_focus(window);
-                    false
-                })
-                .on_cancel(move |_, _, cx| form_for_cancel.read(cx).can_cancel())
-                .on_close(move |_, window, cx| {
-                    form_for_close.update(cx, |form, cx| form.clear_sensitive(window, cx));
-                    let _ = on_close.update(cx, |view, cx| {
+        window.open_dialog(cx, move |dialog: Dialog, window, cx| {
+            let submit = owner.clone();
+            let close = owner.clone();
+            let closed_form = form.clone();
+            form_dialog(
+                "topic-dialog",
+                dialog,
+                &form,
+                move |_, window, cx| {
+                    let _ = submit.update(cx, |view, cx| view.submit_topic_dialog(window, cx));
+                },
+                move |_, window, cx| {
+                    closed_form.update(cx, |form, cx| form.clear_sensitive(window, cx));
+                    let _ = close.update(cx, |view, cx| {
                         view.dialog_form = None;
                         cx.notify();
                     });
-                })
+                },
+                window,
+                cx,
+            )
         });
         cx.notify();
     }
@@ -125,13 +111,18 @@ impl TopicsView {
         if self.mutation_task.is_some() {
             return;
         }
-        let Some(form) = self.dialog_form.clone() else {
+        // Enter still reaches a form whose command was sent. Its result must stay on screen.
+        let Some(form) = self
+            .dialog_form
+            .clone()
+            .filter(|form| matches!(form.read(cx).state.submission, TopicSubmissionState::Idle))
+        else {
             return;
         };
         let command = match form.read(cx).prepare(cx) {
             Ok(command) => command,
             Err(error) => {
-                form.update(cx, |form, cx| form.set_status(error.summary(), cx));
+                form.update(cx, |form, cx| form.set_invalid(error.summary(), cx));
                 return;
             }
         };
@@ -195,28 +186,22 @@ impl TopicsView {
             return;
         }
         match completion {
-            TopicCommandCompletion::Mutation(Err(error)) | TopicCommandCompletion::Send(Err(error)) => {
-                let summary = error.summary();
+            TopicCommandCompletion::Mutation(Err(error))
+            | TopicCommandCompletion::Send(Err(error))
+            | TopicCommandCompletion::Patch { result: Err(error), .. } => {
                 form.update(cx, |form, cx| {
                     let _ = form.state.fail(token, self.revision, error);
-                    form.set_status(summary, cx);
+                    cx.notify();
                 });
             }
             TopicCommandCompletion::Send(Ok(())) => {
                 form.update(cx, |form, cx| {
                     form.state.submission = TopicSubmissionState::Succeeded(None);
                     form.clear_sensitive(window, cx);
-                    form.set_status("Message acknowledged. The body was cleared; close this dialog.", cx);
+                    cx.notify();
                 });
             }
             TopicCommandCompletion::Mutation(Ok(result)) => self.finish_mutation_result(form, result, window, cx),
-            TopicCommandCompletion::Patch { result: Err(error), .. } => {
-                let summary = error.summary();
-                form.update(cx, |form, cx| {
-                    let _ = form.state.fail(token, self.revision, error);
-                    form.set_status(summary, cx);
-                });
-            }
             TopicCommandCompletion::Patch {
                 result: Ok(mut result),
                 submitted_patch,
@@ -234,19 +219,12 @@ impl TopicsView {
                 if let Some(error) = &result.reload_error {
                     self.apply_failed_invalidations(&result.invalidations, error, cx);
                 }
-                let summary = Message::formatted(
-                    "%{applied} Broker/stage(s) applied, %{failed} failed. Conflicts preserve all changed draft fields. Applied or unknown targets cannot be automatically retried.",
-                    [
-                        ("applied", result.edit.outcome.applied_count().to_string()),
-                        ("failed", result.edit.outcome.failed_count().to_string()),
-                    ],
-                );
                 form.update(cx, |form, cx| {
                     form.state.submission = TopicSubmissionState::FieldsCompleted {
                         result,
                         submitted_patch,
                     };
-                    form.set_status(summary, cx);
+                    cx.notify();
                 });
             }
         }
@@ -262,21 +240,10 @@ impl TopicsView {
     ) {
         match result {
             TopicMutationResult::Rejected(result) => {
-                let applied = result.applied_count();
-                let failed = result.failed_count();
                 let wrapped = TopicMutationResult::Rejected(result);
                 form.update(cx, |form, cx| {
                     form.state.submission = TopicSubmissionState::Rejected(wrapped);
-                    form.set_status(
-                        Message::formatted(
-                            "No target applied (applied %{applied}, failed %{failed}). Review outcomes; this command cannot be blindly retried.",
-                            [
-                                ("applied", applied.to_string()),
-                                ("failed", failed.to_string()),
-                            ],
-                        ),
-                        cx,
-                    );
+                    cx.notify();
                 });
             }
             TopicMutationResult::Applied {
@@ -285,8 +252,6 @@ impl TopicsView {
                 consumers,
                 invalidations,
             } => {
-                let applied = outcome.applied_count();
-                let failed = outcome.failed_count();
                 let delete_topic = outcome.kind == TopicMutationKind::DeleteTopic;
                 if let Some(inventory) = inventory.as_ref() {
                     self.store.replace_inventory(inventory.clone());
@@ -300,6 +265,8 @@ impl TopicsView {
                 }
                 if delete_topic {
                     self.close_detail(window, cx);
+                    // The list takes the focus of a closed detail. Esc must still close this dialog.
+                    window.focus(form.read(cx).focus_handle());
                 }
                 let complete = outcome.is_complete_success();
                 let report = outcome.clone();
@@ -315,25 +282,7 @@ impl TopicsView {
                     } else {
                         TopicSubmissionState::PartiallySucceeded(wrapped)
                     };
-                    form.set_status(
-                        if complete {
-                            Message::formatted(
-                                "Applied to %{applied} target(s); authoritative affected resource loaded.",
-                                [
-                                    ("applied", applied.to_string()),
-                                ],
-                            )
-                        } else {
-                            Message::formatted(
-                                "Partial result: applied %{applied}, failed %{failed}; authoritative affected resource loaded. No automatic retry.",
-                                [
-                                    ("applied", applied.to_string()),
-                                    ("failed", failed.to_string()),
-                                ],
-                            )
-                        },
-                        cx,
-                    );
+                    cx.notify();
                 });
             }
             TopicMutationResult::AppliedReloadFailed {
@@ -341,13 +290,12 @@ impl TopicsView {
                 invalidations,
                 error,
             } => {
-                let applied = outcome.applied_count();
-                let failed = outcome.failed_count();
                 let delete_topic = outcome.kind == TopicMutationKind::DeleteTopic;
-                let summary = error.summary();
                 self.apply_failed_invalidations(&invalidations, &error, cx);
                 if delete_topic {
                     self.close_detail(window, cx);
+                    // The list takes the focus of a closed detail. Esc must still close this dialog.
+                    window.focus(form.read(cx).focus_handle());
                 }
                 let wrapped = TopicMutationResult::AppliedReloadFailed {
                     outcome,
@@ -356,17 +304,7 @@ impl TopicsView {
                 };
                 form.update(cx, |form, cx| {
                     form.state.submission = TopicSubmissionState::AppliedReloadFailed(wrapped);
-                    form.set_status(
-                        Message::with_messages(
-                            "Applied %{applied}, failed %{failed}, but authoritative reload failed: %{summary}. This command cannot be resubmitted.",
-                            [
-                                ("applied", Message::raw(applied.to_string())),
-                                ("failed", Message::raw(failed.to_string())),
-                                ("summary", Message::text(summary)),
-                            ],
-                        ),
-                        cx,
-                    );
+                    cx.notify();
                 });
             }
         }

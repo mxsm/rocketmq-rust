@@ -22,6 +22,7 @@ pub(crate) mod detail_host;
 #[path = "components/dialog.rs"]
 pub mod dialog;
 pub(crate) mod figures;
+pub(crate) mod form_dialog;
 pub(crate) mod grid;
 #[path = "components/key_value.rs"]
 pub mod key_value;
@@ -39,6 +40,7 @@ pub mod states;
 #[path = "components/status_badge.rs"]
 pub mod status_badge;
 pub(crate) mod table_columns;
+pub(crate) mod target_picker;
 pub(crate) mod theme_toggle;
 #[path = "components/toast.rs"]
 pub mod toast;

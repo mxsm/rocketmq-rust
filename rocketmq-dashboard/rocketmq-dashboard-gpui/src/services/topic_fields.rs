@@ -109,6 +109,9 @@ impl AppServices {
                     .any(|target| target.failure == Some(rocketmq_dashboard_common::TopicFailureCode::Unconfirmed));
             let invalidations = if should_reload {
                 mutation_invalidations(rocketmq_dashboard_common::TopicMutationKind::Edit, topic.clone())
+            } else if !edit.conflicts.is_empty() {
+                // Nothing was written, but the configuration on the page is out of date.
+                vec![super::TopicCacheInvalidation::Configuration(topic.clone())]
             } else {
                 Vec::new()
             };
@@ -218,5 +221,58 @@ mod tests {
         assert_eq!(calls.fields.len(), 1);
         assert_eq!(calls.config.len(), 1);
         assert_eq!(calls.inventory.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_conflict_without_a_write_only_outdates_the_configuration() {
+        let topic = TopicIdentity::parse("orders").unwrap();
+        let target = TopicConfigTargetView {
+            target: TopicTargetIdentity::parse("cluster-a", "broker-a", "broker-a:10911").unwrap(),
+            version: Some(7),
+            read_queue_count: 8,
+            write_queue_count: 8,
+            permission: TopicPermission::parse(6).ok(),
+            ordered: false,
+            message_type: TopicMessageType::Normal,
+        };
+        let fake = Arc::new(FakeTopicBackend::default());
+        fake.queue_fields(Ok(TopicConfigEditReport {
+            outcome: TopicMutationReport {
+                topic: topic.clone(),
+                kind: TopicMutationKind::Edit,
+                guarantee: TopicMutationGuarantee::VersionCas,
+                targets: vec![TopicTargetMutationReport {
+                    target: "broker-a".into(),
+                    stage: TopicFailureStage::Mutation,
+                    applied: false,
+                    failure: Some(TopicFailureCode::Conflict),
+                    retryable: false,
+                }],
+                reload_failed: false,
+            },
+            conflicts: vec![TopicConfigTargetView {
+                version: Some(8),
+                ..target.clone()
+            }],
+        }));
+        let services = AppServices::default().with_topic_backend(fake.clone());
+        let result = services
+            .patch_topic_fields(
+                TopicRequestScope { revision: 1, epoch: 1 },
+                TopicFieldsPatchCommand {
+                    topic: topic.clone(),
+                    targets: vec![target],
+                    patch: TopicConfigFieldsPatch {
+                        permission: TopicPermission::parse(4).ok(),
+                        ..Default::default()
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.invalidations, [TopicCacheInvalidation::Configuration(topic)]);
+        assert!(result.reload_error.is_none());
+        let calls = fake.calls();
+        assert!(calls.config.is_empty() && calls.inventory.is_empty());
     }
 }

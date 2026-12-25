@@ -132,6 +132,9 @@ fn full_field_controls_freeze_cluster_targets_and_rebase_only_conflicted_brokers
         click_debug(cx, selector);
         draw(&root, cx);
     }
+    // The review lists the changes before they are sent.
+    assert!(cx.debug_bounds("topic-edit-review").is_some());
+    assert!(cx.debug_bounds("topic-edit-conflicts").is_none());
     fake.queue_fields(Ok(TopicConfigEditReport {
         outcome: TopicMutationReport {
             topic: topic(),
@@ -188,8 +191,13 @@ fn full_field_controls_freeze_cluster_targets_and_rebase_only_conflicted_brokers
     cx.run_until_parked();
     assert_eq!(fake.calls().fields.len(), 1);
     draw(&root, cx);
+    assert!(cx.debug_bounds("topic-edit-conflicts").is_some());
     click_debug(cx, "topic-edit-keep-submitted");
     draw(&root, cx);
+    assert!(
+        cx.debug_bounds("topic-edit-target-0").is_some(),
+        "the refused Broker stays selectable"
+    );
     fake.queue_fields(Ok(TopicConfigEditReport {
         outcome: outcome(TopicMutationKind::Edit, false),
         conflicts: Vec::new(),
@@ -272,4 +280,56 @@ fn environment_clear_keeps_accepted_field_edit_owned_and_rejects_its_late_refres
     });
     assert_eq!(fake.calls().fields.len(), 1);
     assert!(fake.calls().config.iter().all(|(scope, _)| scope.revision == 7));
+}
+
+#[gpui::test]
+fn a_closed_send_form_leaves_no_body_and_an_invalid_form_sends_nothing(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    let fake = Arc::new(FakeTopicBackend::default());
+    fake.queue_inventory(Ok(inventory(8, 8)));
+    let services = AppServices::default().with_topic_backend(fake.clone());
+    let capture = Rc::new(RefCell::new(None));
+    let capture_topics = capture.clone();
+    let (root, cx) = cx.add_window_view(move |window, cx| {
+        let topics = cx.new(|cx| TopicsView::new(window, services, 7, cx));
+        topics.update(cx, |topics, cx| topics.ensure_loaded(window, cx));
+        capture_topics.replace(Some(topics.clone()));
+        let harness = cx.new(|_| TopicsHarness { topics });
+        Root::new(harness, window, cx)
+    });
+    let topics = capture.borrow_mut().take().unwrap();
+    cx.run_until_parked();
+    let open_send = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, app| {
+            topics.update(app, |topics, cx| {
+                topics.open_topic_dialog(TopicDialogKind::Send(TopicSendDraft::new(topic())), window, cx);
+            })
+        });
+        draw(&root, cx);
+        cx.read(|app| topics.read(app).dialog_form_for_test().unwrap())
+    };
+    let first = open_send(cx);
+    cx.update(|window, app| first.update(app, |form, cx| form.set_send_text("", "", "ephemeral body", window, cx)));
+    click_debug(cx, "topic-send-trace");
+    click_debug(cx, "topic-dialog-close");
+    cx.read(|app| assert!(first.read(app).send_body_is_empty(app)));
+
+    let second = open_send(cx);
+    assert_ne!(first, second);
+    cx.read(|app| {
+        let form = second.read(app);
+        assert!(form.send_body_is_empty(app));
+        assert!(matches!(&form.state.kind, TopicDialogKind::Send(draft) if !draft.trace_enabled));
+    });
+    // An empty body is refused with a reason, and the form stays open for another attempt.
+    click_debug(cx, "topic-dialog-confirm");
+    draw(&root, cx);
+    assert!(cx.debug_bounds("topic-dialog-summary").is_some());
+    cx.read(|app| {
+        assert!(matches!(
+            second.read(app).state.submission,
+            crate::features::topic_dialogs::TopicSubmissionState::Idle
+        ));
+    });
+    assert!(fake.calls().send.is_empty());
 }
