@@ -55,7 +55,7 @@ mod topology;
 pub(crate) use dashboard_broker::{
     SafeBrokerInfo, SafeBrokerList, SafeBrokerTarget, SafeConfigPatchOutcome, SafeConfigPatchRequest,
 };
-pub(crate) use dashboard_metrics::SafeTopicRate;
+pub(crate) use dashboard_metrics::{BacklogRanking, RankedGroup, SafeTopicRate};
 pub(crate) use topics::{
     SafeTopicCreateRequest, SafeTopicDeleteBrokerRequest, SafeTopicDeleteRequest, SafeTopicFieldsPatchRequest,
     SafeTopicOffsetRequest, SafeTopicSendRequest,

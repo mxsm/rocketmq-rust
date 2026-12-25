@@ -195,6 +195,7 @@ mod tests {
                 ..Default::default()
             },
             failed_resources: 0,
+            backlog_ranking: None,
         }
     }
 

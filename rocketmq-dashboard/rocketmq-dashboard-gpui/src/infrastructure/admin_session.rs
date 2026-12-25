@@ -44,7 +44,7 @@ use rocketmq_admin_core::{
             DashboardAdmin, DashboardBrokerConfig, DashboardBrokerList, DashboardBrokerRuntime, DashboardBrokerTarget,
             DashboardProducerInfo, DashboardTopicList,
         },
-        dashboard_metrics::{DashboardConsumerSummary, DashboardMetricsAdmin, DashboardTopicRates},
+        dashboard_metrics::{DashboardConsumerBacklog, DashboardMetricsAdmin, DashboardTopicRates},
         message::{
             DirectConsumeRequest, DirectConsumeResult, MessageLookupReadAdmin, MessageLookupRequest, MessageRecord,
             MessageScopedMutationAdmin,
@@ -101,8 +101,8 @@ pub(crate) trait DashboardQuerySession: Send + Sync {
     fn topic_rates<'a>(&'a self, _topics: &'a [String]) -> SessionFuture<'a, AdminResult<Vec<DashboardTopicRates>>> {
         Box::pin(async { Err(unsupported_topic_session("topic_rates")) })
     }
-    fn consumer_summary(&self) -> SessionFuture<'_, AdminResult<DashboardConsumerSummary>> {
-        Box::pin(async { Err(unsupported_consumer_session("consumer_summary")) })
+    fn consumer_backlog(&self) -> SessionFuture<'_, AdminResult<DashboardConsumerBacklog>> {
+        Box::pin(async { Err(unsupported_consumer_session("consumer_backlog")) })
     }
     #[cfg(test)]
     fn list_consumers(&self) -> SessionFuture<'_, AdminResult<DashboardConsumerList>>;
@@ -463,8 +463,8 @@ impl DashboardQuerySession for RealQuerySession {
         DashboardMetricsAdmin::dashboard_topic_rates(&self.inner, topics)
     }
 
-    fn consumer_summary(&self) -> SessionFuture<'_, AdminResult<DashboardConsumerSummary>> {
-        DashboardMetricsAdmin::dashboard_consumer_summary(&self.inner)
+    fn consumer_backlog(&self) -> SessionFuture<'_, AdminResult<DashboardConsumerBacklog>> {
+        DashboardMetricsAdmin::dashboard_consumer_backlog(&self.inner)
     }
 
     #[cfg(test)]

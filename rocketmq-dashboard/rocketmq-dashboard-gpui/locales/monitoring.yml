@@ -142,6 +142,7 @@ _version: 2
 "Focus selected": {zh-CN: "聚焦所选节点"}
 "Format JSON": {zh-CN: "格式化 JSON"}
 "Group discovery is partial. Enter any additional Group manually.": {zh-CN: "仅发现了部分消费者组。其他组可以手动输入。"}
+"Groups with an unknown backlog, not ranked: %{count}": {zh-CN: "积压未知、未参与排行的消费者组：%{count}"}
 "HA lag %{lag} bytes · HA in-sync %{sync} · transfer %{rate} bytes/s": {zh-CN: "HA 滞后 %{lag} 字节 · HA 同步状态 %{sync} · 传输 %{rate} 字节/秒"}
 "Hidden": {zh-CN: "已隐藏"}
 "Hide exact values": {zh-CN: "收起精确值"}
@@ -152,6 +153,7 @@ _version: 2
 "Keyboard list": {zh-CN: "键盘导航列表"}
 "Keys": {zh-CN: "消息键"}
 "Keys: %{keys}": {zh-CN: "消息键：%{keys}"}
+"Largest backlogs": {zh-CN: "消费积压排行"}
 "Last updated: %{hours}h ago": {zh-CN: "上次更新：%{hours} 小时前"}
 "Last updated: %{minutes}m ago": {zh-CN: "上次更新：%{minutes} 分钟前"}
 "Last updated: just now": {zh-CN: "上次更新：刚刚"}
@@ -193,6 +195,8 @@ _version: 2
 "No configuration key matches.": {zh-CN: "没有匹配的配置项。"}
 "No dead-letter messages returned for the applied page.": {zh-CN: "当前查询页未返回死信消息。"}
 "No entries returned.": {zh-CN: "未返回任何条目。"}
+"No group has a backlog.": {zh-CN: "没有消费者组存在积压。"}
+"No known group has a backlog.": {zh-CN: "已知的消费者组均无积压。"}
 "No messages returned for the applied query.": {zh-CN: "当前查询未返回消息。"}
 "No observations for this UTC day and selection.": {zh-CN: "所选 UTC 日期和筛选条件下没有观测数据。"}
 "No observations in this part of the day.": {zh-CN: "所选时段没有观测数据。"}
@@ -204,6 +208,7 @@ _version: 2
 "Node changes": {zh-CN: "节点变化"}
 "None this session": {zh-CN: "本次会话暂无记录"}
 "Not attempted": {zh-CN: "尚未尝试"}
+"Not every Broker listed its groups, so groups or parts of their backlog can be missing.": {zh-CN: "部分 Broker 未返回消费者组列表，排行可能缺少消费者组或部分积压。"}
 "Nothing was changed. The Broker is at version %{actual_generation}, and this edit started from version %{expected_generation}. Load the current version and keep your changes?": {zh-CN: "没有任何更改。Broker 当前为版本 %{actual_generation}，而本次编辑基于版本 %{expected_generation}。是否加载当前版本并保留你的修改？"}
 "Observed %{time} · availability %{availability}": {zh-CN: "观测时间 %{time} · 可用性 %{availability}"}
 "Observed times: %{count}": {zh-CN: "观测时间点：%{count}"}
@@ -313,6 +318,7 @@ _version: 2
 "The Broker configuration response no longer matches the selected revision.": {zh-CN: "Broker 配置响应与所选配置版本不再匹配。"}
 "The Broker refused the update and changed nothing. Some keys take effect only after a restart, and a value may be empty or invalid.": {zh-CN: "Broker 拒绝了更新，没有任何更改。部分配置项需要重启才能生效，或者某个值为空或无效。"}
 "The Consumer returned a remark; its private content is not displayed.": {zh-CN: "消费者返回了备注，私有内容已隐藏。"}
+"The backlog of the groups could not be read.": {zh-CN: "无法读取各消费者组的积压。"}
 "The canvas is too small for Sphere. The same observations are shown in the 2D map; widen the window to restore Sphere.": {zh-CN: "当前画布太小，已在二维地图显示相同的观测数据。加宽窗口即可恢复球形视图。"}
 "The new values apply to this Broker at once. The Broker refuses them if its configuration is no longer at version %{generation}.": {zh-CN: "新值会立即应用到此 Broker。如果其配置已不是版本 %{generation}，Broker 会拒绝更新。"}
 "The reloaded Broker configuration did not match the selected target.": {zh-CN: "重新加载的 Broker 配置与所选目标不匹配。"}

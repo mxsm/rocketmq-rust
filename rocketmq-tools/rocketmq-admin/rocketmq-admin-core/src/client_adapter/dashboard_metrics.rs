@@ -24,7 +24,8 @@ use rocketmq_protocol::protocol::subscription::broker_stats_data::BrokerStatsDat
 use super::lifecycle::AdminSession;
 use crate::core::{
     dashboard_metrics::{
-        DashboardConsumerSummary, DashboardMetricsAdmin, DashboardTopicRates, DASHBOARD_RATE_CANDIDATES,
+        DashboardConsumerBacklog, DashboardConsumerSummary, DashboardMetricsAdmin, DashboardTopicRates,
+        DASHBOARD_RATE_CANDIDATES,
     },
     AdminError, AdminFuture,
 };
@@ -58,7 +59,11 @@ impl DashboardMetricsAdmin for AdminSession {
     }
 
     fn dashboard_consumer_summary(&self) -> AdminFuture<'_, DashboardConsumerSummary> {
-        Box::pin(super::consumer::dashboard_consumer_summary(self))
+        Box::pin(async move { Ok(super::consumer::dashboard_consumer_backlog(self).await?.summary) })
+    }
+
+    fn dashboard_consumer_backlog(&self) -> AdminFuture<'_, DashboardConsumerBacklog> {
+        Box::pin(super::consumer::dashboard_consumer_backlog(self))
     }
 }
 

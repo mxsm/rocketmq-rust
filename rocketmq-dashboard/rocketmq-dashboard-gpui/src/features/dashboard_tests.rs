@@ -46,6 +46,7 @@ fn environment_clear_discards_all_dashboard_values_and_rejects_old_requests(cx: 
             view.store.overview.replace(DashboardOverviewLoad {
                 overview: DashboardOverview::default(),
                 failed_resources: 0,
+                backlog_ranking: None,
             });
             view.store.topic_current.replace(TopicCurrentLoad::default());
             view.store.broker_current.replace(Vec::new());
@@ -118,6 +119,7 @@ fn retained_dashboard_resources_render_refresh_and_inline_error_retry_states(cx:
                 Ok(Some(DashboardOverviewLoad {
                     overview: DashboardOverview::default(),
                     failed_resources: 0,
+                    backlog_ranking: None,
                 }))
             ));
             let topic = view.store.topic_current.begin(11).expect("topic ready request");
@@ -754,4 +756,84 @@ fn exact_values_are_paged_and_fit_at_compact_and_fullscreen_sizes(cx: &mut gpui:
             "narrow chart at {width}px"
         );
     }
+}
+
+#[gpui::test]
+fn the_ranking_opens_the_progress_of_a_group_and_shows_what_it_cannot_know(cx: &mut gpui::TestAppContext) {
+    use crate::infrastructure::admin_provider::{BacklogRanking, RankedGroup};
+    let (page, cx) = HistoryPage::open(cx);
+    let set = |ranking: Option<BacklogRanking>, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, app| {
+            page.view.update(app, |view, cx| {
+                view.store.overview.replace(DashboardOverviewLoad {
+                    overview: DashboardOverview::default(),
+                    failed_resources: 0,
+                    backlog_ranking: ranking,
+                });
+                cx.notify();
+            })
+        });
+    };
+    let group = |name: &str, backlog| RankedGroup {
+        group: name.into(),
+        backlog,
+        system: false,
+    };
+    let complete = BacklogRanking {
+        groups: vec![group("payments", 30), group(&"long-group-name-".repeat(12), 12)],
+        unknown_groups: 0,
+        discovery_complete: true,
+    };
+    set(Some(complete.clone()), cx);
+    let requests = page.fake.calls().overview_revisions.len();
+    let routes = Rc::new(RefCell::new(Vec::new()));
+    let opened = routes.clone();
+    let _subscription = cx.update(|_, app| {
+        app.subscribe(&page.view, move |_, event: &DashboardIntent, _| {
+            let DashboardIntent::Navigate(route) = event;
+            opened.borrow_mut().push(route.format_path());
+        })
+    });
+    for (width, ratio) in [
+        (1_440., Some(1.96)),
+        (1_240., Some(1.85)),
+        (900., Some(1.8)),
+        (700., None),
+    ] {
+        page.draw(width, cx);
+        let main = cx.debug_bounds("dashboard-main-panel").unwrap();
+        let ranking = cx.debug_bounds("dashboard-ranking").unwrap();
+        match ratio {
+            Some(ratio) => {
+                assert!(
+                    (main.size.width / ranking.size.width - ratio).abs() < 0.02,
+                    "at {width}px"
+                );
+                assert_eq!((main.top(), main.bottom()), (ranking.top(), ranking.bottom()));
+            }
+            None => assert!(ranking.top() > main.bottom() && ranking.size.width == main.size.width),
+        }
+    }
+    page.draw(1_440., cx);
+    assert!(cx.debug_bounds("dashboard-ranking-unknown").is_none());
+    assert!(cx.debug_bounds("dashboard-ranking-incomplete").is_none());
+    page.click("dashboard-ranked-group-0", cx);
+    page.click("dashboard-ranking-all", cx);
+    assert_eq!(*routes.borrow(), ["/consumers/payments/progress", "/consumers"]);
+
+    set(
+        Some(BacklogRanking {
+            unknown_groups: 2,
+            discovery_complete: false,
+            ..complete
+        }),
+        cx,
+    );
+    page.draw(1_440., cx);
+    assert!(cx.debug_bounds("dashboard-ranking-unknown").is_some());
+    assert!(cx.debug_bounds("dashboard-ranking-incomplete").is_some());
+    set(None, cx);
+    page.draw(1_440., cx);
+    assert!(cx.debug_bounds("dashboard-ranking-failed").is_some());
+    assert_eq!(page.fake.calls().overview_revisions.len(), requests);
 }

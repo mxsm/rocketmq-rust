@@ -55,7 +55,7 @@ mod dashboard_metrics;
 mod mutation;
 mod query;
 mod workspace;
-pub(super) use dashboard_metrics::dashboard_consumer_summary;
+pub(super) use dashboard_metrics::dashboard_consumer_backlog;
 
 use self::mutation::consumer_internal_topics;
 use self::mutation::resolve_consumer_target_broker_names;

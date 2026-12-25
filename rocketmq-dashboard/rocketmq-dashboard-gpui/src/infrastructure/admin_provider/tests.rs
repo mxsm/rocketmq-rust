@@ -81,8 +81,10 @@ struct FakeControls {
     message_record: std::sync::Mutex<Option<MessageRecord>>,
     message_records: std::sync::Mutex<std::collections::VecDeque<MessageRecord>>,
     message_consume_result: std::sync::Mutex<Option<DirectConsumeResult>>,
-    dashboard_consumer_summary:
-        std::sync::Mutex<Option<rocketmq_admin_core::core::dashboard_metrics::DashboardConsumerSummary>>,
+    dashboard_consumer_backlog:
+        std::sync::Mutex<Option<rocketmq_admin_core::core::dashboard_metrics::DashboardConsumerBacklog>>,
+    dashboard_backlog_calls: AtomicUsize,
+    consumer_inventory_calls: AtomicUsize,
     dashboard_topics: std::sync::Mutex<Option<Vec<String>>>,
     dashboard_rate_calls: std::sync::Mutex<Vec<Vec<String>>>,
     dashboard_stats_calls: std::sync::Mutex<Vec<String>>,
@@ -317,21 +319,29 @@ impl DashboardQuerySession for FakeQuerySession {
         })))
     }
 
-    fn consumer_summary(
+    fn consumer_backlog(
         &self,
-    ) -> SessionFuture<'_, AdminResult<rocketmq_admin_core::core::dashboard_metrics::DashboardConsumerSummary>> {
-        Box::pin(std::future::ready(Ok(self
-            .controls
-            .dashboard_consumer_summary
-            .lock()
-            .unwrap()
-            .unwrap_or(
-                rocketmq_admin_core::core::dashboard_metrics::DashboardConsumerSummary {
-                    group_count: Some(1),
-                    complete_backlog: None,
-                    failed_targets: 1,
-                },
-            ))))
+    ) -> SessionFuture<'_, AdminResult<rocketmq_admin_core::core::dashboard_metrics::DashboardConsumerBacklog>> {
+        use rocketmq_admin_core::core::dashboard_metrics::{DashboardConsumerBacklog, DashboardConsumerSummary};
+        self.controls.dashboard_backlog_calls.fetch_add(1, Ordering::SeqCst);
+        let backlog = self.controls.dashboard_consumer_backlog.lock().unwrap().clone();
+        Box::pin(std::future::ready(Ok(backlog.unwrap_or(DashboardConsumerBacklog {
+            summary: DashboardConsumerSummary {
+                group_count: Some(1),
+                complete_backlog: None,
+                failed_targets: 1,
+            },
+            groups: Vec::new(),
+            discovery_complete: true,
+        }))))
+    }
+
+    fn consumer_inventory<'a>(
+        &'a self,
+        _request: &'a rocketmq_admin_core::core::consumer_workspace::ConsumerInventoryRequest,
+    ) -> SessionFuture<'a, AdminResult<rocketmq_admin_core::core::consumer_workspace::ConsumerInventoryResult>> {
+        self.controls.consumer_inventory_calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { panic!("this fake has no consumer inventory") })
     }
 
     fn topic_rates<'a>(
@@ -1140,7 +1150,9 @@ fn dashboard_sampling_bounds_calls_filters_application_topics_and_keeps_partial_
 #[test]
 fn dashboard_overview_keeps_incomplete_backlog_unknown_and_preserves_real_zero() {
     use crate::{infrastructure::history_store::HistoryStore, services::dashboard::DashboardService};
-    use rocketmq_admin_core::core::dashboard_metrics::DashboardConsumerSummary;
+    use rocketmq_admin_core::core::dashboard_metrics::{
+        DashboardConsumerBacklog, DashboardConsumerGroupBacklog, DashboardConsumerSummary,
+    };
     use rocketmq_dashboard_common::Observed;
     let runtime = runtime();
     let controls = Arc::new(FakeControls::default());
@@ -1152,27 +1164,69 @@ fn dashboard_overview_keeps_incomplete_backlog_unknown_and_preserves_real_zero()
         HistoryStore::new(directory.path().join("history.json"), context.clone()),
         context,
     );
+    let group = |name: &str, backlog| DashboardConsumerGroupBacklog {
+        group: name.into(),
+        backlog,
+        failed_targets: usize::from(backlog.is_none()),
+        system: name.starts_with("CID_RMQ_SYS_"),
+    };
+    let calls = || {
+        (
+            controls.dashboard_backlog_calls.load(Ordering::SeqCst),
+            controls.consumer_inventory_calls.load(Ordering::SeqCst),
+        )
+    };
     runtime.block_on(async {
         provider.switch(snapshot(1, ConnectionScope::NameServer)).await.unwrap();
         for value in [0, -2, 9] {
-            *controls.dashboard_consumer_summary.lock().unwrap() = Some(DashboardConsumerSummary {
-                group_count: Some(2),
-                complete_backlog: Some(value),
-                failed_targets: 0,
+            *controls.dashboard_consumer_backlog.lock().unwrap() = Some(DashboardConsumerBacklog {
+                summary: DashboardConsumerSummary {
+                    group_count: Some(2),
+                    complete_backlog: Some(value),
+                    failed_targets: 0,
+                },
+                groups: vec![group("orders", Some(value)), group("payments", Some(0))],
+                discovery_complete: true,
             });
+            let before = calls();
             let load = service.overview(1).await.unwrap();
             assert_eq!(load.overview.consumer_backlog, Observed::Observed(value));
             assert_eq!(load.overview.consumer_group_count, Observed::Observed(2));
+            // The total and the ranking come from one read, and no inventory is added.
+            assert_eq!(calls(), (before.0 + 1, 0));
+            let ranking = load.backlog_ranking.unwrap();
+            let ranked = ranking.groups.iter().map(|group| group.backlog).collect::<Vec<_>>();
+            assert_eq!(ranked, if value > 0 { vec![value] } else { Vec::new() });
+            assert!(ranking.discovery_complete && ranking.unknown_groups == 0);
         }
-        *controls.dashboard_consumer_summary.lock().unwrap() = Some(DashboardConsumerSummary {
-            group_count: None,
-            complete_backlog: None,
-            failed_targets: 2,
+        *controls.dashboard_consumer_backlog.lock().unwrap() = Some(DashboardConsumerBacklog {
+            summary: DashboardConsumerSummary {
+                group_count: None,
+                complete_backlog: None,
+                failed_targets: 2,
+            },
+            groups: vec![
+                group("CID_RMQ_SYS_TRANS", Some(12)),
+                group("orders", None),
+                group("payments", Some(30)),
+            ],
+            discovery_complete: false,
         });
         let load = service.overview(1).await.unwrap();
         assert_eq!(load.overview.consumer_backlog, Observed::Unknown);
         assert_eq!(load.overview.consumer_group_count, Observed::Unknown);
         assert!(load.has_warning());
+        let ranking = load.backlog_ranking.unwrap();
+        assert!(!ranking.discovery_complete);
+        assert_eq!(ranking.unknown_groups, 1);
+        assert_eq!(
+            ranking
+                .groups
+                .iter()
+                .map(|group| (group.group.as_str(), group.system))
+                .collect::<Vec<_>>(),
+            [("payments", false), ("CID_RMQ_SYS_TRANS", true)]
+        );
         assert_eq!(load.overview.topic_count, Observed::Observed(1));
         provider.shutdown().await;
     });

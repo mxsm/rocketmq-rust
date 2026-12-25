@@ -32,7 +32,7 @@ use super::RuntimeBridge;
 
 use crate::{
     infrastructure::{
-        admin_provider::{GpuiAdminProvider, SafeBrokerInfo, SafeBrokerList, SafeTopicRate},
+        admin_provider::{BacklogRanking, GpuiAdminProvider, SafeBrokerInfo, SafeBrokerList, SafeTopicRate},
         history_collector::{
             EnvironmentHistorySample, EnvironmentHistorySampleFuture, HistorySampleFuture, HistorySampler,
         },
@@ -53,6 +53,8 @@ pub struct DashboardService {
 pub struct DashboardOverviewLoad {
     pub overview: DashboardOverview,
     pub failed_resources: usize,
+    /// Read together with the total backlog. `None` when that read failed.
+    pub backlog_ranking: Option<BacklogRanking>,
 }
 
 impl DashboardOverviewLoad {
@@ -93,7 +95,7 @@ impl DashboardService {
             provider.check_health(),
             provider.list_brokers(revision),
             provider.list_topics(revision),
-            provider.consumer_summary(revision),
+            provider.consumer_backlog(revision),
             provider.list_producers(revision),
         );
 
@@ -133,7 +135,10 @@ impl DashboardService {
                 .collect(),
         };
         let mut load = project_overview_load(evidence, successful_resources)?;
-        load.failed_resources += consumers.as_ref().ok().map_or(0, |items| items.failed_targets);
+        if let Ok(consumers) = consumers {
+            load.failed_resources += consumers.failed_targets;
+            load.backlog_ranking = Some(consumers.ranking);
+        }
         Ok(load)
     }
 
@@ -635,6 +640,7 @@ fn project_overview_load(
     Ok(DashboardOverviewLoad {
         overview: project_dashboard_overview(evidence),
         failed_resources: 5usize.saturating_sub(successful_resources),
+        backlog_ranking: None,
     })
 }
 
