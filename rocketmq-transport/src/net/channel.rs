@@ -623,29 +623,20 @@ fn complete_send_error(
 }
 
 impl ChannelInner {
-    /// Creates a new `ChannelInner` and spawns the background send task.
+    /// Creates a channel with a bounded send queue and a new pending request owner.
     ///
     /// # Arguments
     ///
-    /// * `connection` - The underlying TCP connection
-    /// * `response_table` - Shared response tracking map
+    /// * `connection` - The underlying connection.
+    /// * `response_table` - Shared table for tracking pending requests.
+    /// * `parent_task_group` - The group that runs this channel's send task.
     ///
-    /// # Returns
+    /// The send queue holds up to 1,024 messages. [`Self::close_with_report`]
+    /// waits for this task and can abort it on timeout without shutting down the parent group.
     ///
-    /// A new `ChannelInner` with an active background send task.
+    /// # Errors
     ///
-    /// # Implementation Note
-    ///
-    /// - Queue capacity: 1024 messages (adjust based on load)
-    /// - Spawns `handle_send` task immediately
-    /// - Task runs until channel is dropped or connection fails
-    ///
-    /// # Performance
-    ///
-    /// Uses `flume::bounded` channel for better performance:
-    /// - Lock-free operations for most cases
-    /// - ~40-60% higher throughput than tokio::mpsc
-    /// - Better performance under contention
+    /// Returns an error if the task group cannot start the send task.
     pub fn try_new_with_pending_requests(
         connection: Connection,
         response_table: PendingRequestTable,
