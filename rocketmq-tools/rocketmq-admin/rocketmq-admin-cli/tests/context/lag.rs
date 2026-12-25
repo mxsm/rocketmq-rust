@@ -228,6 +228,29 @@ fn queue_count(case: Case) -> i32 {
     }
 }
 
+/// Another test's child can hold a copy of a dropped reader until it execs, so
+/// the pipe only reads as closed once the write end reports that no reader is left.
+fn wait_for_no_reader(write: Option<&std::io::PipeWriter>) {
+    #[cfg(unix)]
+    if let Some(write) = write {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut fds = [PollFd::new(write, PollFlags::empty())];
+            if poll(&mut fds, Some(&Timespec::default())).is_ok()
+                && fds[0].revents().intersects(PollFlags::HUP | PollFlags::ERR)
+            {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "the dropped reader is still open");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = write;
+}
+
 async fn run(case: Case, width: Option<u16>) -> Output {
     invoke(case, width, true).await
 }
@@ -299,9 +322,11 @@ pub(super) async fn with_save(case: Case, width: Option<u16>, why: bool, save: O
         command.arg("--output=json");
     }
     let mut reader = None;
+    let mut probe = None;
     if matches!(case, Case::Closed | Case::ClosedOnIdentity) {
         let (read, write) = std::io::pipe().unwrap();
         reader = Some(read);
+        probe = Some(write.try_clone().unwrap());
         command.stdout(write);
     } else {
         command.stdout(Stdio::piped());
@@ -322,7 +347,9 @@ pub(super) async fn with_save(case: Case, width: Option<u16>, why: bool, save: O
             _=serve(&ns,&mut discovery,|request,n| {
                 // Drop the reader before the normal 106 reply. No timer or
                 // delay grants the child a chance to notice between calls.
-                drop(early_reader.take());
+                if early_reader.take().is_some() {
+                    wait_for_no_reader(probe.as_ref());
+                }
                 namespace(request,n)
             })=>unreachable!(),
             _=serve(&a,&mut calls_a,|request,n|{
@@ -352,7 +379,9 @@ pub(super) async fn with_save(case: Case, width: Option<u16>, why: bool, save: O
                     rustix::process::kill_process(pid,rustix::process::Signal::INT).unwrap();
                     return None;
                 }
-                drop(reader.take());
+                if reader.take().is_some() {
+                    wait_for_no_reader(probe.as_ref());
+                }
                 Some((0,data))
             })=>unreachable!(),
         }
