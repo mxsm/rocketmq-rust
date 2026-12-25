@@ -53,7 +53,8 @@ impl PollingInfoProcessor {
     /// Create a new PollingInfoProcessor instance
     ///
     /// # Arguments
-    /// * `broker_config` - Immutable broker request policy.
+    /// * `broker_config` - Supplies the broker IP copied when the processor is created.
+    /// * `broker_permission` - Shared permission state read when checking each polling request.
     /// * `topic_config_manager` - Live topic configuration capability.
     /// * `subscription_group_lookup` - Live subscription-group lookup capability.
     /// * `polling_count_provider` - Weak POP polling-count capability.
