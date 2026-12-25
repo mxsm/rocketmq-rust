@@ -1858,23 +1858,22 @@ impl MappedFileQueue {
         self.cleanup_handle().retry_delete_first_file(interval_forcibly)
     }
 
-    /// Records legacy mapped-buffer swap eligibility.
-    ///
-    /// The current compatibility implementation updates swap bookkeeping only. It does not unmap
-    /// buffers or reduce resident memory; physical generation replacement is handled separately.
+    /// Attempts to replace the read-only mappings of eligible sealed files.
+    /// Existing read leases keep their previous mapping alive. A swap does not
+    /// promise a reduction in resident memory.
     ///
     /// # Arguments
-    /// * `reserve_num` - Number of recent files to keep in memory (minimum 3)
-    /// * `force_swap_interval_ms` - Force swap after this interval (milliseconds)
-    /// * `normal_swap_interval_ms` - Normal swap interval if file was accessed
     ///
-    /// # Note
-    /// - Only files older than `reserve_num` are candidates for swapping
-    /// - Files are swapped if they exceed the swap interval
+    /// * `reserve_num` - Excludes this many of the newest files, with a minimum of three.
+    /// * `force_swap_interval_ms` - Attempt a swap when elapsed time exceeds this interval.
+    /// * `normal_swap_interval_ms` - Also attempt a swap when elapsed time exceeds this
+    ///   interval and the mapping has been accessed since the last swap.
+    ///
+    /// A negative interval skips the entire operation.
     ///
     /// # Example
     /// ```ignore
-    /// // Swap buffers for files older than 10 minutes
+    /// // Attempt a forced swap after 10 minutes, or a normal swap after 5 minutes with access
     /// queue.swap_map(3, 1000 * 60 * 10, 1000 * 60 * 5);
     /// ```
     pub fn swap_map(&self, reserve_num: i32, force_swap_interval_ms: i64, normal_swap_interval_ms: i64) {
