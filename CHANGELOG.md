@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(client):** Describe `PullMessageService::execute_task` as scheduling a tracked background task: it returns without waiting for the callback, a stopped service or missing runtime context prevents submission, and shutdown can cancel a pending task ([#15978](https://github.com/mxsm/rocketmq-rust/issues/15978)).
 - **docs(broker):** Distinguish the broker IP copied at construction from the shared permission state read for each polling request in `PollingInfoProcessor::new` ([#15853](https://github.com/mxsm/rocketmq-rust/issues/15853)).
 - **docs(controller):** Clarify that `RequestType` maps request codes to metrics labels: `get_controller_request_name` returns `None` for codes without a mapping, such as the DLedger and Raft `GetSyncStateDataRequest`, and `is_controller_request` is exactly the presence check for that label ([#15761](https://github.com/mxsm/rocketmq-rust/issues/15761)).
 - **docs(controller):** Point the `Testable` design goal at `MockController` and state that the trait's native async methods prevent using `dyn Controller`, instead of recommending trait objects ([#15742](https://github.com/mxsm/rocketmq-rust/issues/15742)).

@@ -1103,7 +1103,10 @@ impl PullMessageService {
         self.submit_delayed(DelayedSchedulePayload::Task(Box::new(task)), time_delay);
     }
 
-    /// Executes a generic task immediately (equivalent to Java's executeTask)
+    /// Schedules a tracked task on the bound client runtime without an intentional
+    /// delay. Returns without waiting for the callback to finish. A stopped
+    /// service or missing runtime context prevents submission, and shutdown can
+    /// cancel a pending task before the callback runs.
     pub fn execute_task<F>(&self, task: F)
     where
         F: FnOnce() + Send + 'static,
