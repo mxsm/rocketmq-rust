@@ -26,8 +26,8 @@ use gpui_component::{
     table::{TableEvent, TableState},
 };
 use rocketmq_dashboard_common::{
-    ConnectionScope, ConsumerClientObservation, ConsumerObservationState, ProducerTopicCandidates,
-    ProducerValidationError, TopicCompleteness,
+    ConnectionScope, ConsumerClientObservation, ConsumerObservationState, ProducerGroupObservation,
+    ProducerTopicCandidates, ProducerValidationError, TopicCompleteness,
 };
 
 use self::clients::ClientTableDelegate;
@@ -288,6 +288,21 @@ impl ProducersView {
 
     fn use_group(&mut self, group: String, window: &mut Window, cx: &mut Context<Self>) {
         self.group.update(cx, |input, cx| input.set_value(group, window, cx));
+    }
+
+    /// The groups in memory. This starts no request.
+    pub(crate) fn loaded(&self) -> Option<&[ProducerGroupObservation]> {
+        self.store
+            .inventory
+            .state
+            .value()
+            .map(|inventory| inventory.groups.as_slice())
+    }
+
+    /// Fills in the search field of the groups.
+    pub(crate) fn search_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.keyword
+            .update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
     }
 
     /// Enters the group only. The person still selects a Topic and starts the query.

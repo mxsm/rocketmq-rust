@@ -150,6 +150,26 @@ impl DashboardView {
         &self.store.topic_history.state
     }
 
+    /// Names that the overview read. Their own pages have the complete lists.
+    pub(crate) fn sampled_brokers(&self) -> impl Iterator<Item = &BrokerIdentity> {
+        let metrics = self.store.broker_current.state.value();
+        metrics.into_iter().flatten().map(|metric| &metric.identity)
+    }
+
+    pub(crate) fn sampled_topics(&self) -> &[String] {
+        let topics = self.store.topic_current.state.value();
+        topics.map_or(&[], |topics| &topics.available_topics)
+    }
+
+    pub(crate) fn sampled_groups(&self) -> impl Iterator<Item = &str> {
+        let overview = self.store.overview.state.value();
+        overview
+            .and_then(|overview| overview.backlog_ranking.as_ref())
+            .into_iter()
+            .flat_map(|ranking| &ranking.groups)
+            .map(|ranked| ranked.group.as_str())
+    }
+
     pub fn set_revision(&mut self, revision: u64, cx: &mut Context<Self>) {
         self.revision = revision;
         self.refresh(cx);

@@ -17,6 +17,10 @@ _version: 2
 "Disable sign-in…": {zh-CN: "禁用登录…"}
 "Enter the user name and the password.": {zh-CN: "请输入用户名和密码。"}
 "Everyone who opens this Dashboard can then use it without signing in. You can enable it again in Operations Settings.": {zh-CN: "禁用后，打开此控制台的任何人都无需登录即可使用。可以在“运维设置”中重新启用登录。"}
+"Look in %{page}": {zh-CN: "在“%{page}”中查找"}
+"No loaded name matches.": {zh-CN: "已加载的名称中没有匹配项。"}
+"Not completely loaded: %{kinds}. Open the page to load its list.": {zh-CN: "尚未完整加载：%{kinds}。打开对应页面即可加载列表。"}
+"Page": {zh-CN: "页面"}
 "Quit": {zh-CN: "退出"}
 "Retrying cannot resolve this problem. Correct the configuration or the storage, then start Dashboard again.": {zh-CN: "重试无法解决此问题。请修正配置或存储，然后重新启动控制台。"}
 "Discard & close": {zh-CN: "放弃并关闭"}
@@ -58,6 +62,8 @@ _version: 2
 "Review environment-backed authentication without entering the protected shell.": {zh-CN: "可以在登录前检查由环境变量配置的身份验证设置。"}
 "RocketMQ Dashboard": {zh-CN: "RocketMQ 控制台"}
 "Search native operation records retained by the selected desktop storage.": {zh-CN: "搜索当前桌面存储中保存的操作记录。"}
+"Search pages and loaded resources": {zh-CN: "搜索页面和已加载的资源"}
+"Search pages or resources": {zh-CN: "搜索页面或资源"}
 "Search real messages, inspect bounded details, and confirm a direct-consume attempt.": {zh-CN: "查询消息，查看返回范围内的详情，并确认是否发起直接消费。"}
 "Search...": {zh-CN: "搜索..."}
 "Security recovery": {zh-CN: "安全设置恢复"}
@@ -72,6 +78,8 @@ _version: 2
 "TLS/VIP changes have not been saved. Discard them and close the dashboard?": {zh-CN: "TLS/VIP 更改尚未保存。要放弃更改并关闭控制台吗？"}
 "TLS/VIP changes have not been saved. Discard them before leaving Operations Settings?": {zh-CN: "TLS/VIP 更改尚未保存。要放弃更改并离开运维设置吗？"}
 "The appearance choice could not be saved. It stays active until the dashboard closes.": {zh-CN: "外观选择未能保存，关闭控制台前仍然有效。"}
+"The first %{shown} of %{count} matches. Type more to find the others.": {zh-CN: "共 %{count} 项匹配，显示前 %{shown} 项。继续输入可缩小范围。"}
 "This clears the current session and all local sensitive dashboard state.": {zh-CN: "这将清除当前会话和控制台在本地保存的所有敏感状态。"}
 "Topology": {zh-CN: "集群拓扑"}
+"Up and Down select · Enter opens · Esc closes": {zh-CN: "上下键选择 · 回车打开 · Esc 关闭"}
 "Use the configured local authentication service.": {zh-CN: "使用已配置的本地身份验证服务登录。"}

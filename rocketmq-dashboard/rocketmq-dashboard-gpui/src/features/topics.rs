@@ -473,6 +473,23 @@ impl TopicsView {
         }));
     }
 
+    /// The Topics in memory. This starts no request.
+    pub(crate) fn loaded(&self) -> Option<&[TopicInventoryItem]> {
+        self.store
+            .inventory
+            .state
+            .value()
+            .map(|inventory| inventory.items.as_slice())
+    }
+
+    /// Fills in the search field of the list and applies it.
+    pub(crate) fn search_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.keyword
+            .update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+        self.store.draft_filter.keyword = text.to_owned();
+        self.search(cx);
+    }
+
     pub fn open_route(&mut self, topic: &str, tab: TopicTab, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(identity) = rocketmq_dashboard_common::TopicIdentity::parse(topic.to_owned()) else {
             return;

@@ -322,6 +322,8 @@ fn topology_map_moves_with_the_pointer_and_keeps_same_name_brokers_apart(cx: &mu
 fn topology_sphere_turns_with_the_pointer_and_leaves_the_keys_of_a_search_alone(cx: &mut gpui::TestAppContext) {
     let backend = Arc::new(FakeTopologyBackend::default());
     let (root, view, cx) = open(cx, AppServices::default().with_topology_backend(backend.clone()));
+    // The keys of the quick search leave those of the sphere alone.
+    cx.update(|_, app| crate::components::quick_search::init(app));
     draw(&root, cx);
     click(cx, "topology-sphere");
     draw_sphere_size(&root, cx, 1440., 900.);
