@@ -30,11 +30,12 @@ use rocketmq_dashboard_common::BrokerConfigChange;
 
 use crate::{
     components::{
+        focus_button::FocusBorder as _,
         list_panel,
         states::{self, NoticeTone},
     },
     i18n::{Message, placeholder, tr, tr_format},
-    theme::{ActivePalette as _, metrics},
+    theme::{ActivePalette as _, NumericText as _, metrics},
 };
 
 /// Every row has this height, so that only the visible ones are drawn. A Broker has hundreds of keys.
@@ -183,7 +184,7 @@ impl ConfigEditor {
                         field.child(
                             div()
                                 .mt_1()
-                                .truncate()
+                                .one_line()
                                 .text_xs()
                                 .text_color(palette.auxiliary_text)
                                 .child(tr_format!(
@@ -221,6 +222,7 @@ impl Render for ConfigEditor {
                     .child(list_panel::search_field(&self.filter, cx))
                     .child(
                         Checkbox::new("broker-config-changed-only")
+                            .focus_border()
                             .label(tr("Only changed keys"))
                             .checked(self.changed_only)
                             .on_click(cx.listener(|editor, checked: &bool, _, cx| {

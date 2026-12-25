@@ -18,11 +18,12 @@ use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _,
 };
-use gpui_component::{Sizable as _, button::Button};
+use gpui_component::Sizable as _;
 
 use super::{ReadyScreen, RocketmqDashboard, StartupState};
 use crate::{
     components::{
+        focus_button::focus_button,
         states::{self, NoticeTone},
         toast::ToastHost,
     },
@@ -87,7 +88,7 @@ impl RocketmqDashboard {
                     )
                     .child(
                         div().debug_selector(|| "retry-audit-write".to_owned()).child(
-                            Button::new("retry-audit-write")
+                            focus_button("retry-audit-write")
                                 .label(tr("Save the record again"))
                                 .outline()
                                 .small()
@@ -107,7 +108,7 @@ impl RocketmqDashboard {
                     .when(signed_in, |banner| {
                         banner.child(
                             div().debug_selector(|| "audit-show-unconfirmed".to_owned()).child(
-                                Button::new("audit-show-unconfirmed")
+                                focus_button("audit-show-unconfirmed")
                                     .label(tr("Show operations"))
                                     .outline()
                                     .small()

@@ -28,6 +28,7 @@ use rocketmq_dashboard_common::*;
 use super::acl_form::{self, AclAttempt, AclFormMode, fixed, options, radio, status_label, user_type_label};
 use crate::{
     components::{
+        focus_button::FocusBorder as _,
         form_dialog::{self, CommandForm, labeled, single_line},
         states::{self, NoticeTone},
     },
@@ -137,6 +138,7 @@ impl AclUserDialog {
         }
         let change = (self.attempt.mode == AclFormMode::Edit).then(|| {
             Checkbox::new("acl-change-password")
+                .focus_border()
                 .debug_selector(|| "acl-change-password".into())
                 .label(tr("Change password"))
                 .checked(self.replace_password)

@@ -18,7 +18,7 @@ use gpui::{
     Context, InteractiveElement as _, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::{Disableable as _, IconName, Sizable as _, StyledExt as _, button::Button};
+use gpui_component::{Disableable as _, IconName, Sizable as _, StyledExt as _};
 use rocketmq_dashboard_common::{
     EndpointAvailability, TopologyNodeId,
     topology::sphere::{SphereLabel, SphereTurn},
@@ -26,11 +26,12 @@ use rocketmq_dashboard_common::{
 
 use crate::{
     components::{
+        focus_button::focus_button,
         states::{NoticeTone, notice},
         topology_sphere,
     },
     i18n::{LiveTooltip as _, tr},
-    theme::ActivePalette as _,
+    theme::{ActivePalette as _, NumericText as _},
 };
 
 use super::{Presentation, TopologyView, node_tooltip};
@@ -147,7 +148,7 @@ impl TopologyView {
                 .text_xs()
                 .line_height(px(label.bounds.height))
                 .overflow_hidden()
-                .truncate()
+                .one_line()
                 .text_color(if selected { palette.accent } else { palette.text })
                 .when(selected, |label| label.font_semibold())
                 .child(label.text.clone())
@@ -172,7 +173,7 @@ impl TopologyView {
             (SphereTurn::Down, IconName::ArrowDown, "Rotate down"),
         ];
         let turns = TURNS.into_iter().enumerate().map(|(index, (direction, icon, label))| {
-            Button::new(("topology-sphere-turn", index))
+            focus_button(("topology-sphere-turn", index))
                 .icon(icon)
                 .tooltip(tr(label))
                 .small()
@@ -199,7 +200,7 @@ impl TopologyView {
                     .gap_2()
                     .children(turns)
                     .child(
-                        Button::new("topology-sphere-focus")
+                        focus_button("topology-sphere-focus")
                             .label(tr("Focus selected"))
                             .small()
                             .outline()
@@ -208,7 +209,7 @@ impl TopologyView {
                             .on_click(cx.listener(|view, _, _, cx| view.move_camera(CameraKey::Focus, cx))),
                     )
                     .child(
-                        Button::new("topology-sphere-reset")
+                        focus_button("topology-sphere-reset")
                             .label(tr("Reset camera"))
                             .small()
                             .outline()

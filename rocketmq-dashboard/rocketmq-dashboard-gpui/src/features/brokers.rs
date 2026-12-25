@@ -22,7 +22,6 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _,
-    button::Button,
     input::{InputEvent, InputState},
     select::{Select, SelectEvent},
     table::{Column, TableDelegate, TableEvent, TableState},
@@ -37,6 +36,7 @@ use crate::{
         choice::{Choice, Picker, choice, picker},
         detail_host::{self, DetailClose, DetailHost, DetailPage, DetailView},
         figures::rate,
+        focus_button::focus_button,
         list_panel::{self, Paging},
         states,
         status_badge::{self, BadgeTone},
@@ -74,13 +74,13 @@ impl BrokerTableDelegate {
                     text("cluster", "Cluster", 116.).sortable(),
                     text("broker", "Broker", 122.).sortable(),
                     number("id", "ID", 42.),
-                    text("address", "Address", 178.),
+                    text("address", "Address", 166.),
                     text("role", "Role", 80.).sortable(),
-                    text("version", "Version", 148.),
+                    text("version", "Version", 148.).optional(1),
                     text("availability", "Availability", 120.).sortable(),
-                    number("produce-tps", "Produce TPS", 134.).sortable(),
-                    number("consume-tps", "Consume TPS", 146.).sortable(),
-                    text("actions", "Actions", 74.),
+                    number("produce-tps", "Produce TPS", 134.).sortable().optional(3),
+                    number("consume-tps", "Consume TPS", 146.).sortable().optional(2),
+                    text("actions", "Actions", 78.),
                 ],
                 cx,
             )
@@ -646,7 +646,7 @@ impl Render for BrokersView {
                 .child(div().w(px(160.)).child(Select::new(&self.cluster)))
                 .child(div().w(px(130.)).child(Select::new(&self.role))),
             div().child(
-                Button::new("refresh-brokers")
+                focus_button("refresh-brokers")
                     .label(if refreshing { tr("Refreshing…") } else { tr("Refresh") })
                     .outline()
                     .disabled(refreshing)
@@ -687,7 +687,7 @@ impl Render for BrokersView {
                 this.child(
                     states::notice(states::NoticeTone::Warning, summary, cx).when(retryable, |this| {
                         this.child(
-                            Button::new("retry-broker-refresh")
+                            focus_button("retry-broker-refresh")
                                 .label(tr("Retry"))
                                 .outline()
                                 .on_click(cx.listener(|view, _, window, cx| view.refresh_in(window, cx))),

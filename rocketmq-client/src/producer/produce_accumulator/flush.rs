@@ -114,14 +114,13 @@ struct BatchDelivery {
 
 impl BatchDelivery {
     async fn send(&self, mode: BatchMode) -> crate::ClientResult<()> {
-        let (producer, mq, messages, key, keys, preceding) = {
+        let (producer, mq, messages, key, preceding) = {
             let mut batch = self.batch.lock();
             (
                 batch.default_mq_producer.clone(),
                 batch.aggregate_key.mq.clone(),
                 std::mem::take(&mut batch.messages),
                 batch.aggregate_key.clone(),
-                std::mem::take(&mut batch.keys),
                 batch.after_preceding.take(),
             )
         };
@@ -129,7 +128,7 @@ impl BatchDelivery {
         if let Some(preceding) = preceding {
             let _ = preceding.await;
         }
-        let outgoing = build_message_batch(messages, &key, &keys)?;
+        let outgoing = build_message_batch(messages, &key)?;
         match mode {
             BatchMode::Sync => {
                 let receipt = producer

@@ -24,6 +24,7 @@ use rocketmq_dashboard_common::*;
 use crate::{
     components::{
         figures::{fact, section},
+        focus_button::FocusBorder as _,
         form_dialog::FormResult,
         outcome::{self, StepResult},
         states::{self, NoticeTone},
@@ -216,6 +217,7 @@ pub fn radio<F: Render>(
     cx: &mut Context<F>,
 ) -> Radio {
     Radio::new(ElementId::from((name, index)))
+        .focus_border()
         .debug_selector(move || format!("{name}-{index}"))
         .label(label.into())
         .checked(checked)

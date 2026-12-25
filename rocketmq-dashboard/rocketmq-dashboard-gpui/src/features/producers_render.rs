@@ -20,12 +20,7 @@ use gpui::{
     Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::{
-    Disableable as _, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    input::Input,
-    tooltip::Tooltip,
-};
+use gpui_component::{Disableable as _, Sizable as _, StyledExt as _, input::Input, tooltip::Tooltip};
 use rocketmq_dashboard_common::{ConsumerObservation, ConsumerObservationState, ConsumerUnknownReason, ProducerPage};
 
 use super::ProducersView;
@@ -33,6 +28,7 @@ use crate::{
     components::{
         app_shell::page_gutter,
         detail_host, figures,
+        focus_button::{MainAction as _, focus_button},
         list_panel::{self, Paging},
         states::{self, NoAction, NoticeTone},
         table_columns, topic_picker,
@@ -92,10 +88,10 @@ impl ProducersView {
                     .child(list_panel::field("Topic", Input::new(&self.topic), cx))
                     .child(list_panel::field("Producer group", Input::new(&self.group), cx))
                     .child(
-                        Button::new("producer-apply-query")
+                        focus_button("producer-apply-query")
                             .debug_selector(|| "producer-apply-query".to_owned())
                             .label(tr("Query clients"))
-                            .primary()
+                            .main_action()
                             .loading(is_loading(&self.store.connections.state))
                             .disabled(!complete || !supported)
                             .on_click(cx.listener(|view, _, window, cx| view.apply_query(window, cx))),
@@ -130,7 +126,7 @@ impl ProducersView {
                             .child(tr("Producer groups")),
                     )
                     .child(
-                        Button::new("producer-refresh")
+                        focus_button("producer-refresh")
                             .debug_selector(|| "producer-refresh".to_owned())
                             .label(tr("Refresh"))
                             .small()

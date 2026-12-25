@@ -29,7 +29,7 @@ use crate::{
     assets::DashboardIcon,
     i18n::{placeholder, tr, tr_format},
     route::AppRoute,
-    theme::ActivePalette as _,
+    theme::{ActivePalette as _, NumericText as _},
 };
 
 gpui::actions!(quick_search, [OpenQuickSearch, PreviousResult, NextResult]);
@@ -329,7 +329,7 @@ impl QuickSearch {
             .child(
                 div()
                     .min_w(px(120.))
-                    .truncate()
+                    .one_line()
                     .font_medium()
                     .text_color(palette.heading)
                     // A name without a detail can use the room of the detail.
@@ -344,7 +344,7 @@ impl QuickSearch {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .one_line()
                         .text_xs()
                         .text_color(palette.secondary_text)
                         .child(detail),

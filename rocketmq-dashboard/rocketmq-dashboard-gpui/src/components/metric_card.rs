@@ -72,7 +72,7 @@ pub(crate) fn render(
                 .gap(px(6.))
                 .child(
                     div()
-                        .truncate()
+                        .one_line()
                         .text_sm()
                         .font_medium()
                         .text_color(palette.secondary_text)

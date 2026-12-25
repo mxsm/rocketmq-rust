@@ -15,16 +15,13 @@
 //! Layout of the DLQ page: the query, the messages of one page and the results of a recovery.
 
 use gpui::ClickEvent;
-use gpui_component::{
-    IconName, Sizable as _, StyledExt as _,
-    button::ButtonVariants as _,
-    tab::{Tab, TabBar},
-};
+use gpui_component::{IconName, Sizable as _, StyledExt as _, button::ButtonVariants as _, tab::TabBar};
 
 use super::*;
 use crate::{
     components::{
         app_shell::{ShellLayout, page_gutter},
+        focus_button::{MainAction as _, focus_button, focus_tab},
         list_panel::{self, Paging, field},
         states::{self, NoAction},
         topic_picker,
@@ -52,7 +49,7 @@ impl DlqView {
     }
 
     fn render_query(&self, direct: bool, cx: &mut Context<Self>) -> Div {
-        let refresh = Button::new("dlq-groups-refresh")
+        let refresh = focus_button("dlq-groups-refresh")
             .debug_selector(|| "dlq-groups-refresh".into())
             .tooltip(tr("Refresh consumer groups"))
             .disabled(!direct)
@@ -105,11 +102,11 @@ impl DlqView {
                     .max_w(px(96.)),
             )
             .child(
-                Button::new("dlq-search")
+                focus_button("dlq-search")
                     .debug_selector(|| "dlq-search".into())
                     .label(tr("Search"))
                     .icon(IconName::Search)
-                    .primary()
+                    .main_action()
                     .disabled(!direct)
                     .loading(matches!(self.store.rows, Loadable::InitialLoading))
                     .on_click(cx.listener(|view, _, window, cx| view.search(window, cx))),
@@ -198,12 +195,12 @@ impl DlqView {
             .small()
             .selected_index(usize::from(self.outcomes_shown))
             .child(
-                Tab::new()
+                focus_tab()
                     .label(tr_format!("Messages (%{count})", count = rows))
                     .debug_selector(|| "dlq-view-messages".into()),
             )
             .children(attempted.map(|result| {
-                Tab::new()
+                focus_tab()
                     .label(tr_format!("Recovery results (%{count})", count = result.entries.len()))
                     .debug_selector(|| "dlq-view-results".into())
             }))
@@ -227,11 +224,11 @@ impl DlqView {
         });
         let recover = match (self.outcomes_shown, attempted) {
             (true, Some(result)) => div().flex().child(
-                Button::new("dlq-retry-failed")
+                focus_button("dlq-retry-failed")
                     .debug_selector(|| "dlq-retry-failed".into())
                     .label(tr("Retry failed…"))
                     .small()
-                    .primary()
+                    .main_action()
                     .disabled(!idle || result.retryable_targets().is_empty())
                     .on_click(cx.listener(|view, _, window, cx| view.review_recovery(true, window, cx))),
             ),
@@ -240,7 +237,7 @@ impl DlqView {
                 .items_center()
                 .gap_2()
                 .child(if selected == 0 {
-                    Button::new("dlq-select-all")
+                    focus_button("dlq-select-all")
                         .debug_selector(|| "dlq-select-all".into())
                         .label(tr("Select all"))
                         .small()
@@ -248,7 +245,7 @@ impl DlqView {
                         .disabled(!idle || self.store.selectable_rows().is_empty())
                         .on_click(cx.listener(|view, _, _, cx| view.select_all(cx)))
                 } else {
-                    Button::new("dlq-select-none")
+                    focus_button("dlq-select-none")
                         .debug_selector(|| "dlq-select-none".into())
                         .label(tr("Clear selection"))
                         .small()
@@ -256,7 +253,7 @@ impl DlqView {
                         .on_click(cx.listener(|view, _, _, cx| view.clear_selection(cx)))
                 })
                 .child(
-                    Button::new("dlq-recover")
+                    focus_button("dlq-recover")
                         .debug_selector(|| "dlq-recover".into())
                         .label(if selected == 0 {
                             tr("Recover…").to_owned()
@@ -264,7 +261,7 @@ impl DlqView {
                             tr_format!("Recover %{count}…", count = selected)
                         })
                         .small()
-                        .primary()
+                        .main_action()
                         .loading(self.batch_task.is_some())
                         .disabled(!idle || selected == 0)
                         .on_click(cx.listener(|view, _, window, cx| view.review_recovery(false, window, cx))),
@@ -273,7 +270,7 @@ impl DlqView {
         let actions = div()
             .child(recover)
             .child(
-                Button::new("dlq-export")
+                focus_button("dlq-export")
                     .debug_selector(|| "dlq-export".into())
                     .label(tr("Export page…"))
                     .tooltip(tr("Saves this page as CSV with all values"))
@@ -284,7 +281,7 @@ impl DlqView {
                     .on_click(cx.listener(|view, _, window, cx| view.export_page(window, cx))),
             )
             .child(
-                Button::new("dlq-refresh")
+                focus_button("dlq-refresh")
                     .debug_selector(|| "dlq-refresh".into())
                     .label(tr("Refresh"))
                     .small()
@@ -469,7 +466,7 @@ impl DlqView {
                 .debug_selector(|| "dlq-status".into())
                 .when(!running, |notice| {
                     notice.child(
-                        Button::new("dlq-status-dismiss")
+                        focus_button("dlq-status-dismiss")
                             .debug_selector(|| "dlq-status-dismiss".into())
                             .icon(IconName::Close)
                             .tooltip(tr("Close"))

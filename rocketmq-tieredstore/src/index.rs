@@ -115,9 +115,15 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
         objects.len() + local + usize::from(active.builder.is_some())
     }
 
-    /// The cursor belongs to the in-flight group. The provider is never used
-    /// here. Full files are handed to the background publisher, and only too
-    /// many waiting files reject the entries that are left.
+    /// Stages index entries locally, starting at `*cursor`. Each successful batch
+    /// advances the cursor, even if a later batch fails. A background publisher
+    /// uploads sealed files.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the sealed-file limit prevents further staging,
+    /// rotation, encoding or local file operations fail, or the builder makes
+    /// no progress.
     pub async fn append(&self, entries: &[TieredIndexEntry], cursor: &mut usize) -> Result<(), StoreError> {
         self.stage(entries, cursor, MAX_SEALED_FILES).await
     }

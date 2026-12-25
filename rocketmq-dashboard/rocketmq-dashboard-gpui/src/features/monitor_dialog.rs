@@ -19,7 +19,6 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, Sizable as _,
-    button::Button,
     checkbox::Checkbox,
     input::{Input, InputEvent, InputState},
 };
@@ -30,6 +29,7 @@ use rocketmq_dashboard_common::{
 use crate::{
     components::{
         figures::{fact, grouped},
+        focus_button::{FocusBorder as _, focus_button},
         form_dialog::{self, CommandForm, FormResult, single_line},
         states::{self, NoticeTone},
     },
@@ -337,7 +337,7 @@ impl MonitorDialog {
                 ))
         });
         let keep = (latest.is_some() || !self.deleting).then(|| {
-            Button::new("monitor-reconfirm")
+            focus_button("monitor-reconfirm")
                 .debug_selector(|| "monitor-reconfirm".into())
                 .label(tr(if self.deleting {
                     "Delete the newer version"
@@ -412,7 +412,7 @@ impl MonitorDialog {
                         .flex_col()
                         .gap_1()
                         .child(
-                            Checkbox::new("monitor-enabled")
+                            Checkbox::new("monitor-enabled").focus_border()
                                 .debug_selector(|| "monitor-enabled".into())
                                 .text_sm()
                                 .label(tr("Enabled"))

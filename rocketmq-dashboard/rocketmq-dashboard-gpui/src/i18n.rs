@@ -14,15 +14,15 @@
 
 //! Presentation strings share the active locale with the native component library.
 
+use crate::components::focus_button::focus_button;
 use std::fmt;
 
 use gpui::{
     App, AppContext as _, Context, ElementId, Entity, Global, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, SharedString, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Pixels, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::{
     IndexPath, Selectable as _, Sizable as _,
-    button::Button,
     input::InputState,
     select::{Select, SelectEvent, SelectItem, SelectState},
     tooltip::Tooltip,
@@ -145,11 +145,11 @@ impl LanguagePicker {
         }
     }
 
-    pub(crate) fn render(&self) -> impl IntoElement {
+    pub(crate) fn render(&self, width: Pixels) -> impl IntoElement {
         div()
             .id("dashboard-language")
             .debug_selector(|| "dashboard-language".into())
-            .w(px(116.))
+            .w(width)
             .h(px(30.))
             .flex_shrink_0()
             .live_tooltip(|_| tr("Language"))
@@ -185,7 +185,7 @@ pub(crate) fn editable_dialog_title(english: &'static str) -> impl IntoElement {
                 .child(title),
         )
         .child(div().flex().gap_1().children(Language::ALL.map(|language| {
-            Button::new(language.tag())
+            focus_button(language.tag())
                 .small()
                 .label(language.name())
                 .selected(language == Language::current())

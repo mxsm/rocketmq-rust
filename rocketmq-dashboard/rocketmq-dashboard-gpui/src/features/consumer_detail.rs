@@ -49,6 +49,7 @@ use rocketmq_dashboard_common::{
 use crate::{
     components::{
         figures::{self, figure},
+        focus_button::{focus_button, focus_tab},
         key_value, states,
     },
     features::{consumers_store::ConsumerDetailStore, topic_dialogs::TopicDialogForm},
@@ -369,7 +370,7 @@ impl ConsumerDetail {
             };
             return states::notice(states::NoticeTone::Danger, summary, cx).when(retryable, |this| {
                 this.child(
-                    Button::new("retry-consumer-tab")
+                    focus_button("retry-consumer-tab")
                         .debug_selector(|| "retry-consumer-tab".into())
                         .label(tr("Retry"))
                         .small()
@@ -405,7 +406,7 @@ impl ConsumerDetail {
                         .debug_selector(|| "consumer-tab-refresh-warning".into())
                         .when(retryable, |this| {
                             this.child(
-                                Button::new("retry-consumer-tab-refresh")
+                                focus_button("retry-consumer-tab-refresh")
                                     .debug_selector(|| "retry-consumer-tab-refresh".into())
                                     .label(tr("Retry"))
                                     .on_click(cx.listener(|detail, _, _, cx| detail.retry_active(cx))),
@@ -445,7 +446,7 @@ impl ConsumerDetail {
             .child(figures::section(
                 tr("Basic information"),
                 Some(
-                    Button::new("consumer-query-dlq")
+                    focus_button("consumer-query-dlq")
                         .debug_selector(|| "consumer-query-dlq".to_owned())
                         .label(tr("Find dead-letter messages"))
                         .icon(IconName::ExternalLink)
@@ -479,7 +480,7 @@ impl ConsumerDetail {
                 |this| {
                     this.child(
                         div().flex().child(
-                            Button::new("consumer-delete")
+                            focus_button("consumer-delete")
                                 .label(tr("Delete Consumer group"))
                                 .danger()
                                 .outline()
@@ -501,7 +502,7 @@ impl ConsumerDetail {
     ) -> Button {
         let session = self.session_owner.clone();
         let revision = self.revision;
-        Button::new(id)
+        focus_button(id)
             .icon(IconName::Copy)
             .tooltip(tr(label))
             .xsmall()
@@ -617,7 +618,7 @@ impl Render for ConsumerDetail {
                         query_scope_switch(self.query_scope, connection.scope)
                             .filter(|_| !configuration)
                             .map(|(label, scope)| {
-                                Button::new("consumer-detail-query-scope")
+                                focus_button("consumer-detail-query-scope")
                                     .debug_selector(|| "consumer-detail-query-scope".to_owned())
                                     .label(tr(label))
                                     .xsmall()
@@ -634,7 +635,7 @@ impl Render for ConsumerDetail {
                 TabBar::new("consumer-detail-tabs")
                     .underline()
                     .selected_index(selected.unwrap_or_default())
-                    .children(TABS.map(|(_, label)| tr(label)))
+                    .children(TABS.map(|(_, label)| focus_tab().label(tr(label))))
                     .on_click(cx.listener(|detail, index: &usize, _, cx| {
                         if let Some((tab, _)) = TABS.get(*index) {
                             detail.set_tab(*tab, cx);
