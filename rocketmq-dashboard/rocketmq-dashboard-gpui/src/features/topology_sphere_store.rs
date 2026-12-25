@@ -64,6 +64,10 @@ impl TopologySphereStore {
         self.camera.turn(direction);
         self.project();
     }
+    pub fn rotate(&mut self, yaw: f32, pitch: f32) {
+        self.camera.rotate(yaw, pitch);
+        self.project();
+    }
     pub fn zoom(&mut self, direction: SphereZoom) {
         self.camera.zoom(direction);
         self.project();

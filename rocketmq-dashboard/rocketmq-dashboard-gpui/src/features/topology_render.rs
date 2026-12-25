@@ -21,7 +21,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _,
+    Disableable as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     scroll::ScrollableElement as _,
     select::Select,
@@ -215,7 +215,11 @@ impl TopologyView {
                     self.presentation == Presentation::List || (self.shows_map() && !self.store.can_zoom(increase)),
                 )
                 .debug_selector(move || id.to_owned())
-                .on_click(cx.listener(move |view, _, _, cx| view.zoom(increase, cx)))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    // The camera keys keep working after a click on this button.
+                    view.focus_handle.focus(window);
+                    view.zoom(increase, cx);
+                }))
         };
         let controls = div()
             .flex()
@@ -309,8 +313,7 @@ impl TopologyView {
         let weak = cx.entity().downgrade();
         let observer = topology_sphere::surface(
             projection,
-            cx.theme().border,
-            cx.theme().muted_foreground,
+            self.store.selection.as_ref().map(|selection| selection.node.clone()),
             move |viewport, cx| {
                 cx.defer(move |cx| {
                     let _ = weak.update(cx, |view, cx| {
@@ -331,7 +334,7 @@ impl TopologyView {
             .bg(cx.palette().canvas)
             .debug_selector(|| "topology-viewport".into())
             .on_scroll_wheel(cx.listener(Self::wheel))
-            .when(map, |canvas| {
+            .when(self.presentation != Presentation::List, |canvas| {
                 canvas
                     .cursor_grab()
                     .on_mouse_move(cx.listener(Self::pan))
@@ -339,11 +342,11 @@ impl TopologyView {
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |view, event: &gpui::MouseDownEvent, window, _| {
+                cx.listener(|view, event: &gpui::MouseDownEvent, window, _| {
                     if view.presentation != Presentation::List {
                         view.focus_handle.focus(window);
                     }
-                    if map {
+                    if view.presentation != Presentation::List {
                         view.drag = Some((event.position, view.map_scroll.offset()));
                     }
                 }),

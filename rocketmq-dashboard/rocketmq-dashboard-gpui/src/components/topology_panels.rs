@@ -175,11 +175,15 @@ fn fact_group(group: &FactGroup, cx: &App) -> Div {
         .children(group.observed.map(|observed| {
             div()
                 .text_xs()
-                .text_color(cx.palette().auxiliary_text)
+                .text_color(if group.stale {
+                    cx.palette().warning.base
+                } else {
+                    cx.palette().auxiliary_text
+                })
                 .child(tr_format!(
                     "Observed %{time}%{stale}",
                     time = time(Some(observed)),
-                    stale = ""
+                    stale = if group.stale { tr(" · cached") } else { "" }
                 ))
         }))
         .children(

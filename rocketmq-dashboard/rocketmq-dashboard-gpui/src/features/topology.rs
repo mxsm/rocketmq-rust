@@ -13,9 +13,10 @@
 // limitations under the License.
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
-    MouseMoveEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, ScrollWheelEvent, SharedString,
-    Styled as _, Subscription, Task, UniformListScrollHandle, Window, div, point, prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, MouseMoveEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, ScrollWheelEvent,
+    SharedString, Styled as _, Subscription, Task, UniformListScrollHandle, Window, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     scroll::ScrollableElement as _,
@@ -28,13 +29,14 @@ use crate::{
     components::{
         app_shell::{ShellLayout, page_gutter},
         states::{NoticeTone, notice},
-        topology_map, topology_panels,
+        topology_map, topology_panels, topology_sphere,
     },
     features::topology_store::{TopologyStore, id_name, node_name},
     i18n::tr,
     route::AppRoute,
     services::{AppServices, topology::now_ms},
     state::UiError,
+    theme::ActivePalette as _,
 };
 
 #[path = "topology_list.rs"]
@@ -194,7 +196,7 @@ impl TopologyView {
             presentation: Presentation::Map,
             error: None,
             show_all_traffic: false,
-            focus_handle: cx.focus_handle().tab_stop(false),
+            focus_handle: cx.focus_handle().tab_stop(true),
             list_focus: cx.focus_handle().tab_stop(true),
             list_scroll: UniformListScrollHandle::new(),
             map_scroll: ScrollHandle::new(),
@@ -407,6 +409,16 @@ impl TopologyView {
             self.drag = None;
             return;
         }
+        if !self.shows_map() {
+            // One degree for three pixels turns the visible side in one drag over the canvas.
+            let moved = event.position - start;
+            self.store
+                .sphere
+                .rotate(f32::from(moved.x) / 3., f32::from(moved.y) / 3.);
+            self.drag = Some((event.position, offset));
+            cx.notify();
+            return;
+        }
         let limit = self.map_scroll.max_offset();
         let next = offset + event.position - start;
         self.map_scroll.set_offset(point(
@@ -430,6 +442,34 @@ impl TopologyView {
         if moves(delta.y, offset.y, limit.height) || moves(delta.x, offset.x, limit.width) {
             cx.stop_propagation();
         }
+    }
+    /// Keys of the focused canvas. The arrows move the map, and with Alt they turn the sphere.
+    fn canvas_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        if self.presentation == Presentation::Sphere && keystroke.modifiers.alt {
+            let Some(key) = sphere_view::camera_key(&keystroke.key) else {
+                return;
+            };
+            self.move_camera(key, cx);
+        } else if self.shows_map() && !keystroke.modifiers.modified() {
+            const STEP: Pixels = px(60.);
+            let (offset, limit) = (self.map_scroll.offset(), self.map_scroll.max_offset());
+            let step = match keystroke.key.as_str() {
+                "left" => point(STEP, px(0.)),
+                "right" => point(-STEP, px(0.)),
+                "up" => point(px(0.), STEP),
+                "down" => point(px(0.), -STEP),
+                _ => return,
+            };
+            self.map_scroll.set_offset(point(
+                (offset.x + step.x).min(px(0.)).max(-limit.width),
+                (offset.y + step.y).min(px(0.)).max(-limit.height),
+            ));
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
     fn shows_map(&self) -> bool {
         match self.presentation {
@@ -463,15 +503,34 @@ impl Render for TopologyView {
         let height = (window.viewport_size().height - px(480.)).max(px(400.)).min(px(760.));
         let main = topology_panels::panel(cx)
             .child(self.render_view_header(cx))
-            .when(self.presentation == Presentation::Sphere, |main| {
-                main.child(self.render_sphere_controls(cx))
-            })
-            .child(self.render_canvas(height, cx))
-            .when(self.shows_map(), |main| main.child(topology_map::legend(cx)));
+            .child(
+                div()
+                    .id("topology-canvas")
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .when(self.presentation != Presentation::List, |canvas| {
+                        canvas
+                            .track_focus(&self.focus_handle)
+                            .on_key_down(cx.listener(Self::canvas_key))
+                            .focus(|canvas| canvas.border_color(cx.palette().focus_ring))
+                    })
+                    .when(self.presentation == Presentation::Sphere, |canvas| {
+                        canvas.child(self.render_sphere_controls(cx))
+                    })
+                    .child(self.render_canvas(height, cx)),
+            )
+            .when(self.presentation != Presentation::List, |main| {
+                main.child(if self.shows_map() {
+                    topology_map::legend(&[], cx)
+                } else {
+                    topology_map::legend(&topology_sphere::node_kinds(cx), cx)
+                })
+            });
         div()
             .id("topology-workspace")
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(Self::sphere_key))
             .debug_selector(|| "topology-workspace".into())
             .size_full()
             .min_w_0()

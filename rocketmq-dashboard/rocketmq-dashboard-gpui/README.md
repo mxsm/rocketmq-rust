@@ -572,9 +572,10 @@ selection. Native canvas painting consumes an orthographic projection prepared
 outside Render: deterministic Cluster sectors share the Broker globe, with small
 NameServer and Controller globes only when those actual nodes exist. It keeps
 unknown and cached observation semantics and introduces no additional query.
-Rotation, zoom, focus-selected and reset are explicit, keyboard-accessible buttons;
-Alt+arrows rotate, Alt+PageUp/PageDown zoom, Alt+F focuses selection and Alt+R resets
-while the topology workspace has keyboard focus. There is no animation clock.
+Dragging rotates the sphere. Rotation, zoom, focus-selected and reset are explicit,
+keyboard-accessible buttons; Alt+arrows rotate, Alt+PageUp/PageDown zoom, Alt+F focuses
+selection and Alt+R resets while the canvas has keyboard focus. Search fields and the
+other panels keep their keys. There is no animation clock.
 At most 32 non-overlapping labels are drawn, with the
 selected observation first. The searchable picker and keyboard list expose every
 displayed node, including nodes on the far side. Actual canvas bounds trigger a

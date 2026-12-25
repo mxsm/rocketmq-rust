@@ -318,6 +318,101 @@ fn topology_map_moves_with_the_pointer_and_keeps_same_name_brokers_apart(cx: &mu
     assert_eq!(offset(cx).y, px(0.));
 }
 
+#[gpui::test]
+fn topology_sphere_turns_with_the_pointer_and_leaves_the_keys_of_a_search_alone(cx: &mut gpui::TestAppContext) {
+    let backend = Arc::new(FakeTopologyBackend::default());
+    let (root, view, cx) = open(cx, AppServices::default().with_topology_backend(backend.clone()));
+    draw(&root, cx);
+    click(cx, "topology-sphere");
+    draw_sphere_size(&root, cx, 1440., 900.);
+    let camera = |cx: &mut gpui::VisualTestContext| cx.read(|app| view.read(app).store.sphere.camera);
+    let start = cx.debug_bounds("topology-viewport").unwrap().origin + point(px(6.), px(6.));
+    let still = camera(cx);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        start + point(px(60.), px(0.)),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    let turned = camera(cx);
+    assert_ne!(turned, still);
+    cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(start + point(px(160.), px(0.)), None, Modifiers::default());
+    assert_eq!(camera(cx), turned, "the sphere moves only while the button is pressed");
+    draw(&root, cx);
+    click(cx, "topology-node-picker");
+    cx.simulate_keystrokes("alt-left alt-r alt-pageup");
+    assert_eq!(camera(cx), turned, "the search field owns its keys");
+    assert_eq!(backend.calls().len(), 6);
+}
+
+#[gpui::test]
+fn topology_replication_evidence_expires_by_kind_and_a_missing_connection_is_unknown(cx: &mut gpui::TestAppContext) {
+    use crate::{features::topology_store::BrokerRole, services::topology::test_support::broker};
+    let backend = Arc::new(FakeTopologyBackend::default());
+    let (root, view, cx) = open(cx, AppServices::default().with_topology_backend(backend));
+    draw(&root, cx);
+    let master = broker("a");
+    let id = TopologyNodeId::Broker(master.clone());
+    let (snapshot, now) = cx.read(|app| {
+        let snapshot = view.read(app).store.cache.snapshot().unwrap().clone();
+        let now = snapshot.generated_at_ms;
+        (snapshot, now)
+    });
+    // The Controller names this Broker as the master. It did not report an HA connection.
+    let evidence = |sync_time: u64| {
+        let mut snapshot = snapshot.clone();
+        let layer = snapshot.layers.get_mut(&TopologySource::Replication).unwrap();
+        layer.attempted_at_ms = now + 10;
+        layer.replication = vec![TopologyReplicationGroup {
+            cluster: master.cluster.clone(),
+            broker_name: master.broker_name.clone(),
+            observed_at_ms: now + 10,
+            election: TopologyElection::Controller,
+            controllers: Vec::new(),
+            replicas: Vec::new(),
+            sync_state: Some(TopologySyncState {
+                master_broker_id: master.broker_id,
+                master_epoch: 7,
+                sync_state_set_epoch: 9,
+                in_sync_broker_ids: vec![0, 2],
+                out_of_sync_broker_ids: vec![3],
+            }),
+            master_commit_log_max_offset: None,
+            in_sync_slave_count: None,
+            config_observed_at_ms: Some(now + 10),
+            ha_observed_at_ms: None,
+            sync_observed_at_ms: Some(sync_time),
+        }];
+        snapshot.generated_at_ms = now + 10;
+        snapshot
+    };
+    for (sync_time, stale) in [(now + 10, false), (now, true)] {
+        cx.update(|_, app| {
+            view.update(app, |view, cx| {
+                view.store.clear();
+                view.store.apply(evidence(sync_time));
+                view.store.select(id.clone());
+                assert_eq!(view.store.roles[&id], BrokerRole::Master);
+                let detail = view.store.detail.as_ref().unwrap();
+                let [configuration, ha, sync] = detail.groups.as_slice() else {
+                    panic!("three kinds of evidence: {:?}", detail.groups)
+                };
+                assert!(!configuration.stale && configuration.observed == Some(now + 10));
+                // No connection is an unknown value, not a fault.
+                assert!(ha.facts.is_empty() && ha.observed.is_none() && ha.note.is_some());
+                assert_eq!((sync.observed, sync.stale), (Some(sync_time), stale));
+                assert!(sync.facts.contains(&("Sync set epoch", "9".to_owned())));
+                assert!(sync.facts.contains(&("In-sync IDs", "0, 2".to_owned())));
+                assert!(sync.facts.contains(&("Out-of-sync IDs", "3".to_owned())));
+                cx.notify();
+            });
+        });
+        draw(&root, cx);
+        assert!(cx.debug_bounds("topology-detail").is_some());
+    }
+}
+
 fn loop_finished(completed: &mpsc::Receiver<&'static str>) {
     loop {
         if completed.recv_timeout(Duration::from_secs(5)).unwrap() == "gpui-topology-loop" {
@@ -519,6 +614,30 @@ fn topology_sphere_uses_actual_canvas_resize_and_recovers_from_map_fallback_with
         assert_eq!(map_ids, sphere_ids);
     });
     assert!(cx.debug_bounds("topology-sphere-surface").is_some());
+    let observed = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|app| {
+            let store = &view.read(app).store;
+            let time = store.detail.as_ref().unwrap().observed_at_ms;
+            (
+                time,
+                store.selection.clone(),
+                store.cluster.clone(),
+                store.sphere.projection.is_ok(),
+            )
+        })
+    };
+    let before = observed(cx);
+    assert!(before.3);
+    draw_sphere_size(&root, cx, 440., 640.);
+    let small = observed(cx);
+    assert_eq!((small.0, &small.1, &small.2), (before.0, &before.1, &before.2));
+    assert!(!small.3);
+    draw_sphere_size(&root, cx, 960., 640.);
+    assert_eq!(
+        observed(cx),
+        before,
+        "the second return keeps the node, the filter and its time"
+    );
     assert_eq!(
         backend.calls().len(),
         calls,

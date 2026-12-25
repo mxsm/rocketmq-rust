@@ -43,12 +43,12 @@ impl BrokerRole {
 fn replication<'a>(
     snapshot: &'a TopologySnapshot,
     broker: &'a BrokerIdentity,
-) -> impl Iterator<Item = &'a TopologyReplicationGroup> {
+) -> impl Iterator<Item = (&'a TopologyLayer, &'a TopologyReplicationGroup)> {
     snapshot
         .layers
         .values()
-        .flat_map(|layer| &layer.replication)
-        .filter(|group| group.cluster == broker.cluster && group.broker_name == broker.broker_name)
+        .flat_map(|layer| layer.replication.iter().map(move |group| (layer, group)))
+        .filter(|(_, group)| group.cluster == broker.cluster && group.broker_name == broker.broker_name)
 }
 
 pub(crate) fn broker_role(snapshot: &TopologySnapshot, broker: &BrokerIdentity) -> BrokerRole {
@@ -68,7 +68,7 @@ pub(crate) fn broker_role(snapshot: &TopologySnapshot, broker: &BrokerIdentity) 
             _ => None,
         });
     let master = sender.or_else(|| {
-        replication(snapshot, broker).find_map(|group| {
+        replication(snapshot, broker).find_map(|(_, group)| {
             group
                 .sync_state
                 .as_ref()
@@ -89,6 +89,8 @@ pub(crate) struct FactGroup {
     pub title: &'static str,
     /// The time of this evidence. Groups expire independently.
     pub observed: Option<u64>,
+    /// The last read of the layer did not confirm this evidence.
+    pub stale: bool,
     pub facts: Vec<(&'static str, String)>,
     pub note: Option<&'static str>,
 }
@@ -168,15 +170,17 @@ pub(super) fn node_detail(
         }
         TopologyNodeId::Broker(identity) => {
             detail.name = format!("{} / ID {}", identity.broker_name, identity.broker_id);
-            detail.subtitle = format!("{} · {}", identity.cluster, identity.address);
+            detail.subtitle = format!(
+                "{} · {} · {} {}",
+                identity.cluster,
+                identity.address,
+                tr("Version"),
+                node.broker_version.as_deref().unwrap_or_else(|| tr("Unknown"))
+            );
             detail.figures = vec![
                 ("Role", broker_role(snapshot, identity).label().to_owned()),
                 ("Produce TPS", optional_rate(traffic.produce_tps)),
                 ("Consume TPS", optional_rate(traffic.consume_tps)),
-                (
-                    "Version",
-                    node.broker_version.clone().unwrap_or_else(|| tr("Unknown").to_owned()),
-                ),
             ];
             detail.groups = replication_groups(snapshot, identity);
             detail.route = RouteKey::parse(&identity.address)
@@ -219,12 +223,19 @@ pub(super) fn node_detail(
     detail
 }
 
+/// Every kind of evidence has its own time, so a new answer of one does not renew the others.
+fn outdated(layer: &TopologyLayer, observed: Option<u64>) -> bool {
+    observed.is_some_and(|time| layer.state == TopologySourceState::Failed || time < layer.attempted_at_ms)
+}
+
 fn replication_groups(snapshot: &TopologySnapshot, broker: &BrokerIdentity) -> Vec<FactGroup> {
     let mut groups = Vec::new();
-    for group in replication(snapshot, broker) {
+    for (layer, group) in replication(snapshot, broker) {
+        let old = |observed| outdated(layer, observed);
         groups.push(FactGroup {
             title: "Configuration",
             observed: group.config_observed_at_ms,
+            stale: old(group.config_observed_at_ms),
             facts: vec![("Election", tr(group.election.label()).to_owned())],
             note: None,
         });
@@ -242,6 +253,7 @@ fn replication_groups(snapshot: &TopologySnapshot, broker: &BrokerIdentity) -> V
         groups.push(FactGroup {
             title: "HA connection",
             observed: group.ha_observed_at_ms,
+            stale: old(group.ha_observed_at_ms),
             note: facts
                 .is_empty()
                 .then_some("No HA connection was observed. This alone does not mean a fault."),
@@ -258,6 +270,7 @@ fn replication_groups(snapshot: &TopologySnapshot, broker: &BrokerIdentity) -> V
             Some(sync) => FactGroup {
                 title: "Controller sync set",
                 observed: group.sync_observed_at_ms,
+                stale: old(group.sync_observed_at_ms),
                 facts: vec![
                     ("Master ID", sync.master_broker_id.to_string()),
                     ("Master epoch", sync.master_epoch.to_string()),
@@ -270,6 +283,7 @@ fn replication_groups(snapshot: &TopologySnapshot, broker: &BrokerIdentity) -> V
             None => FactGroup {
                 title: "Controller sync set",
                 observed: None,
+                stale: false,
                 facts: Vec::new(),
                 note: Some("No Controller sync set was observed for this Broker group."),
             },
@@ -279,6 +293,7 @@ fn replication_groups(snapshot: &TopologySnapshot, broker: &BrokerIdentity) -> V
         groups.push(FactGroup {
             title: "Replication",
             observed: None,
+            stale: false,
             facts: Vec::new(),
             note: Some("There is no current replication observation for this Broker group."),
         });
@@ -291,11 +306,12 @@ fn controller_groups(snapshot: &TopologySnapshot, address: &str) -> Vec<FactGrou
     snapshot
         .layers
         .values()
-        .flat_map(|layer| &layer.controllers)
-        .filter(|controller| controller.address == address)
-        .map(|controller| FactGroup {
+        .flat_map(|layer| layer.controllers.iter().map(move |controller| (layer, controller)))
+        .filter(|(_, controller)| controller.address == address)
+        .map(|(layer, controller)| FactGroup {
             title: "Controller metadata",
             observed: controller.observed_at_ms,
+            stale: outdated(layer, controller.observed_at_ms),
             facts: vec![
                 ("Controller group", text(&controller.group)),
                 ("Leader", flag(controller.is_leader)),
