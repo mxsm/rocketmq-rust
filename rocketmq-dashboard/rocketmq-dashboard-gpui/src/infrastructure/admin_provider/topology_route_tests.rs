@@ -56,7 +56,7 @@ fn topology_route_failure_retains_previous_cluster_membership_and_edges_with_ori
         assert_eq!(source.nodes[0].id, TopologyNodeId::Topic("orders".into()));
         assert_eq!(source.nodes[0].observed_at_ms, 100);
         assert_eq!(source.edges[0].observed_at_ms, 100);
-        let layout = layout_topology(snapshot, Some("a"), 1.);
+        let layout = layout_topology(snapshot, Some("a"), 1_100., 1.);
         assert_eq!(layout.nodes.len(), 1);
         assert!(layout.nodes[0].stale);
         provider.shutdown().await;

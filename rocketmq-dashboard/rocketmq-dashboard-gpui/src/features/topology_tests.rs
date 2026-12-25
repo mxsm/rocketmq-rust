@@ -66,6 +66,8 @@ fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
 }
 fn choose(cx: &mut gpui::VisualTestContext, selector: &'static str, search: &str) {
     click(cx, selector);
+    // The picker keeps the text of the last search.
+    cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input(search);
     cx.run_until_parked();
     cx.simulate_keystrokes("down enter");
@@ -149,6 +151,173 @@ fn topology_real_map_list_search_cluster_zoom_refresh_and_narrow_viewport_share_
         assert!(cx.debug_bounds("topology-refresh").unwrap().bottom() <= px(height));
     }
 }
+
+#[gpui::test]
+fn topology_cluster_switch_tells_why_a_hidden_node_is_no_longer_selected(cx: &mut gpui::TestAppContext) {
+    use crate::features::topology_store::LostReason;
+    let backend = Arc::new(FakeTopologyBackend::default());
+    let (root, view, cx) = open(cx, AppServices::default().with_topology_backend(backend.clone()));
+    draw(&root, cx);
+    choose(cx, "topology-node-picker", "orders");
+    draw(&root, cx);
+    assert!(cx.debug_bounds("topology-detail").is_some());
+    let traffic = cx.read(|app| view.read(app).store.traffic.clone());
+    choose(cx, "topology-cluster", "b");
+    draw(&root, cx);
+    cx.read(|app| {
+        let store = &view.read(app).store;
+        assert!(store.selection.is_none() && store.detail.is_none());
+        let lost = store.lost.as_ref().unwrap();
+        assert_eq!(lost.id, TopologyNodeId::Topic("orders".into()));
+        assert_eq!(lost.reason, LostReason::Filtered("b".into()));
+        assert_eq!(store.traffic, traffic, "the filter must not change environment totals");
+    });
+    assert!(cx.debug_bounds("topology-selection-lost").is_some());
+    choose(cx, "topology-node-picker", "audit");
+    cx.read(|app| {
+        let store = &view.read(app).store;
+        assert!(store.lost.is_none() && store.detail.is_some());
+    });
+}
+
+#[gpui::test]
+fn topology_expired_selection_is_not_reported_as_deleted(cx: &mut gpui::TestAppContext) {
+    use crate::features::topology_store::LostReason;
+    let backend = Arc::new(FakeTopologyBackend::default());
+    let (root, view, cx) = open(cx, AppServices::default().with_topology_backend(backend));
+    draw(&root, cx);
+    cx.update(|_, app| {
+        view.update(app, |view, _| {
+            let orders = TopologyNodeId::Topic("orders".into());
+            view.store.select(orders.clone());
+            let now = view.store.cache.snapshot().unwrap().generated_at_ms;
+            view.store.expire(now + TOPOLOGY_CACHE_TTL_MS + 1);
+            assert_eq!(view.store.lost.as_ref().unwrap().reason, LostReason::Expired);
+            assert!(view.store.diff.removed.is_empty());
+        });
+    });
+}
+
+#[gpui::test]
+fn topology_list_moves_the_selection_with_the_keyboard_and_opens_the_entity(cx: &mut gpui::TestAppContext) {
+    let backend = Arc::new(FakeTopologyBackend::default());
+    let (root, view, cx) = open(cx, AppServices::default().with_topology_backend(backend));
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let seen = opened.clone();
+    let _subscription = cx.update(|_, app| {
+        app.subscribe(&view, move |_, event: &TopologyIntent, _| {
+            if let TopologyIntent::Navigate(route) = event {
+                seen.borrow_mut().push(route.clone());
+            }
+        })
+    });
+    draw(&root, cx);
+    click(cx, "topology-list");
+    draw(&root, cx);
+    click(cx, "topology-list-node-0");
+    let ids = cx.read(|app| {
+        view.read(app)
+            .store
+            .layout
+            .nodes
+            .iter()
+            .map(|placed| placed.node.id.clone())
+            .collect::<Vec<_>>()
+    });
+    let selected = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|app| {
+            view.read(app)
+                .store
+                .selection
+                .as_ref()
+                .map(|selection| selection.node.clone())
+        })
+    };
+    assert_eq!(selected(cx), Some(ids[0].clone()));
+    cx.simulate_keystrokes("down down");
+    assert_eq!(selected(cx), Some(ids[2].clone()));
+    cx.simulate_keystrokes("end down up");
+    assert_eq!(selected(cx), Some(ids[ids.len() - 2].clone()));
+    let topic = ids
+        .iter()
+        .position(|id| *id == TopologyNodeId::Topic("orders".into()))
+        .unwrap();
+    cx.simulate_keystrokes("home");
+    for _ in 0..topic {
+        cx.simulate_keystrokes("down");
+    }
+    cx.simulate_keystrokes("enter");
+    assert!(matches!(opened.borrow().as_slice(), [AppRoute::TopicDetail { topic, .. }] if topic.as_str() == "orders"));
+}
+
+#[gpui::test]
+fn topology_map_moves_with_the_pointer_and_keeps_same_name_brokers_apart(cx: &mut gpui::TestAppContext) {
+    let backend = Arc::new(FakeTopologyBackend::default());
+    let (root, view, cx) = open(cx, AppServices::default().with_topology_backend(backend));
+    draw(&root, cx);
+    cx.update(|_, app| {
+        view.update(app, |view, cx| {
+            let mut snapshot = view.store.cache.snapshot().unwrap().clone();
+            let now = snapshot.generated_at_ms;
+            let layer = snapshot.layers.get_mut(&TopologySource::Brokers).unwrap();
+            for address in ["10.0.0.1:10911", "10.0.0.2:10911"] {
+                for id in 0..5 {
+                    let broker = BrokerIdentity {
+                        cluster: "a".into(),
+                        broker_name: "same".into(),
+                        broker_id: id,
+                        address: address.into(),
+                    };
+                    let mut node = TopologyNode::new(
+                        TopologyNodeId::Broker(broker),
+                        "same".into(),
+                        TopologySource::Brokers,
+                        now,
+                    );
+                    node.clusters.insert("a".into());
+                    layer.nodes.push(node);
+                }
+            }
+            view.store.apply(snapshot);
+            cx.notify();
+        });
+    });
+    draw(&root, cx);
+    cx.read(|app| {
+        let store = &view.read(app).store;
+        let same = store.layout.nodes.iter().filter(|placed| placed.node.label == "same");
+        assert_eq!(same.count(), 10, "a name does not identify a Broker");
+        // Nothing proves which of them is the master.
+        assert!(
+            store
+                .roles
+                .values()
+                .all(|role| *role == crate::features::topology_store::BrokerRole::Unknown)
+        );
+    });
+    let offset = |cx: &mut gpui::VisualTestContext| cx.read(|app| view.read(app).map_scroll.offset());
+    assert_eq!(offset(cx).y, px(0.));
+    let viewport = cx.debug_bounds("topology-viewport").unwrap();
+    let start = viewport.origin + point(px(6.), px(300.));
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        start - point(px(0.), px(120.)),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    assert_eq!(offset(cx).y, px(-120.));
+    // The map cannot leave its area, and it stops with the button.
+    cx.simulate_mouse_move(
+        start + point(px(0.), px(90.)),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    assert_eq!(offset(cx).y, px(0.));
+    cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(start - point(px(0.), px(200.)), None, Modifiers::default());
+    assert_eq!(offset(cx).y, px(0.));
+}
+
 fn loop_finished(completed: &mpsc::Receiver<&'static str>) {
     loop {
         if completed.recv_timeout(Duration::from_secs(5)).unwrap() == "gpui-topology-loop" {

@@ -124,8 +124,8 @@ fn topology_header_retains_readable_width_and_separates_controls_after_window_re
                     .read(app)
                     .store
                     .detail
-                    .iter()
-                    .any(|line| line.contains(full_identity))
+                    .as_ref()
+                    .is_some_and(|detail| detail.name == *full_identity)
             }));
         }
     }

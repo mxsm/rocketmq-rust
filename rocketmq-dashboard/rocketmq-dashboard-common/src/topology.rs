@@ -14,6 +14,8 @@
 
 //! Layered observations and stable selection shared by native topology presentations.
 
+#[path = "topology/arrangement.rs"]
+mod arrangement;
 #[path = "topology/cache.rs"]
 mod cache;
 #[path = "topology/layout.rs"]
@@ -362,6 +364,12 @@ impl TopologySnapshot {
                     .get(&source)
                     .is_none_or(|layer| layer.state == TopologySourceState::Failed || layer.expired)
             })
+    }
+    /// Whether the last read of its layer did not confirm this node.
+    pub fn is_stale(&self, node: &TopologyNode) -> bool {
+        self.layers.get(&node.source).is_some_and(|layer| {
+            layer.state == TopologySourceState::Failed || layer.expired || node.observed_at_ms < layer.attempted_at_ms
+        })
     }
     pub fn nodes(&self) -> Vec<TopologyNode> {
         let mut nodes = BTreeMap::new();
