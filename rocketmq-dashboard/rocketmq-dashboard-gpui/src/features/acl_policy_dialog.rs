@@ -12,20 +12,30 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The form that creates, changes or deletes one resource entry of an ACL policy.
+
 use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, div, px,
+    App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Selectable as _,
-    button::Button,
+    Disableable as _,
     checkbox::Checkbox,
-    input::{Input, InputState},
-    scroll::ScrollableElement as _,
+    input::{Input, InputEvent, InputState},
 };
 use rocketmq_dashboard_common::*;
 
-use crate::i18n::{placeholder, tr, tr_context, tr_format};
+use super::{
+    acl_form::{self, AclAttempt, AclFormMode, action_label, fixed, labeled, options, radio, sources_label},
+    acl_store::AclEntryRow,
+};
+use crate::{
+    components::{
+        form_dialog::{self, CommandForm, single_line},
+        states::{self, NoticeTone},
+    },
+    i18n::{placeholder, tr},
+};
 
 pub struct AclPolicyDialog {
     pub subject: Entity<InputState>,
@@ -34,214 +44,302 @@ pub struct AclPolicyDialog {
     pub policy_type: String,
     pub actions: Vec<String>,
     pub decision: String,
-    pub editing: bool,
-    pub deleting: bool,
-    pub busy: bool,
-    pub attempted: bool,
-    pub error: Option<String>,
-    pub scope: AclScope,
-    pub targets: Vec<BrokerIdentity>,
+    pub attempt: AclAttempt,
+    _inputs: [Subscription; 3],
 }
+
+/// Says which part of a new or changed entry the Broker would not accept.
+fn entry_error(entry: &AclPolicyEntry) -> Option<&'static str> {
+    let resource_only = AclPolicyEntry {
+        resource: entry.resource.clone(),
+        actions: vec!["All".into()],
+        source_ips: Vec::new(),
+        decision: "Allow".into(),
+    };
+    if resource_only.validate().is_err() {
+        Some("Enter the resource as Topic:name, Group:name, Cluster:name or *.")
+    } else if entry.actions.is_empty() {
+        Some("Choose at least one action.")
+    } else if entry.validate().is_err() {
+        Some("Enter up to 64 source addresses, CIDR blocks, wildcards or ranges, separated by commas.")
+    } else {
+        None
+    }
+}
+
 impl AclPolicyDialog {
     pub fn new(
         scope: AclScope,
-        selected: Option<(AclPolicy, usize)>,
-        deleting: bool,
+        selected: Option<AclEntryRow>,
+        mode: AclFormMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let entry = selected.as_ref().and_then(|(policy, index)| policy.entries.get(*index));
-        let subject = cx.new(|cx| {
-            InputState::new(window, cx).default_value(
-                selected
-                    .as_ref()
-                    .map_or_else(String::new, |(policy, _)| policy.subject.clone()),
-            )
+        let entry = selected.as_ref().and_then(|row| row.entry.as_ref());
+        let input = |value: String, hint: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .validate(single_line)
+                    .default_value(value)
+                    .placeholder(placeholder(hint, window, cx))
+            })
+        };
+        let text = |value: Option<&String>| value.cloned().unwrap_or_default();
+        let subject = input(text(selected.as_ref().map(|row| &row.subject)), "User:name", window, cx);
+        let resource = input(text(entry.map(|entry| &entry.resource)), "Topic:name", window, cx);
+        let source_ips = input(
+            entry.map_or_else(String::new, |entry| entry.source_ips.join(", ")),
+            "Any source",
+            window,
+            cx,
+        );
+        let created = mode == AclFormMode::Create;
+        let inputs = [&subject, &resource, &source_ips].map(|input| {
+            cx.subscribe(input, |form: &mut Self, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    form.attempt.input_changed();
+                    cx.notify();
+                }
+            })
         });
-        let resource = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(entry.map_or_else(String::new, |entry| entry.resource.clone()))
-                .placeholder(placeholder("Topic:name, Group:name, Cluster:name, or *", window, cx))
-        });
-        let source_ips = cx.new(|cx| {
-            InputState::new(window, cx).default_value(entry.map_or(String::new(), |entry| entry.source_ips.join(",")))
-        });
-        let targets = selected
-            .as_ref()
-            .map_or_else(|| scope.targets().to_vec(), |(policy, _)| vec![policy.target.clone()]);
         Self {
+            _inputs: inputs,
             subject,
             resource,
             source_ips,
             policy_type: selected
                 .as_ref()
-                .map_or_else(|| "Custom".into(), |(policy, _)| policy.policy_type.clone()),
-            actions: entry.map_or_else(|| vec!["Pub".into()], |entry| entry.actions.clone()),
-            decision: entry.map_or_else(|| "Allow".into(), |entry| entry.decision.clone()),
-            editing: selected.is_some(),
-            deleting,
-            busy: false,
-            attempted: false,
-            error: None,
-            scope,
-            targets,
+                .map_or_else(|| "Custom".into(), |row| row.policy_type.clone()),
+            actions: entry.map_or_else(
+                || if created { vec!["Pub".into()] } else { Vec::new() },
+                |entry| entry.actions.clone(),
+            ),
+            decision: entry.map_or_else(
+                || if created { "Allow".into() } else { String::new() },
+                |entry| entry.decision.clone(),
+            ),
+            attempt: AclAttempt::new(scope, selected.map(|row| row.target), mode, cx),
         }
     }
-    pub fn prepare(&self, cx: &App) -> Result<AclCommand, AclValidationError> {
-        if self.busy || self.attempted {
-            return Err(AclValidationError::Scope);
+
+    fn entry(&self, cx: &App) -> AclPolicyEntry {
+        AclPolicyEntry {
+            resource: self.resource.read(cx).value().trim().to_owned(),
+            actions: self.actions.clone(),
+            source_ips: self
+                .source_ips
+                .read(cx)
+                .value()
+                .split(',')
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            decision: self.decision.clone(),
         }
+    }
+
+    pub fn prepare(&self, cx: &App) -> Result<AclCommand, &'static str> {
+        const SUBJECT: &str = "Enter the subject as User:name, with at most 255 bytes.";
         let subject = self.subject.read(cx).value().trim().to_owned();
-        let resource = self.resource.read(cx).value().trim().to_owned();
-        let change = if self.deleting {
-            AclChange::DeletePolicyEntry {
+        let policy_type = self.policy_type.clone();
+        let entry = self.entry(cx);
+        if self.attempt.mode == AclFormMode::Delete {
+            let change = AclChange::DeletePolicyEntry {
                 subject,
-                policy_type: self.policy_type.clone(),
-                resource,
-            }
-        } else {
-            AclChange::SavePolicy {
-                create: !self.editing,
-                subject,
-                policy_type: self.policy_type.clone(),
-                entry: AclPolicyEntry {
-                    resource,
-                    actions: self.actions.clone(),
-                    source_ips: self
-                        .source_ips
-                        .read(cx)
-                        .value()
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .map(str::to_owned)
-                        .collect(),
-                    decision: self.decision.clone(),
-                },
-            }
-        };
-        let command = AclCommand {
-            scope: self.scope.clone(),
-            targets: self.targets.clone(),
-            change,
-        };
-        command.validate()?;
-        Ok(command)
-    }
-}
-impl Render for AclPolicyDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let locked = self.busy || self.attempted;
-        let mut form = div().flex().flex_col().gap_3().min_w_0().child(tr_format!(
-            "Cluster %{cluster} · %{count} exact target(s)",
-            cluster = self.scope.cluster(),
-            count = self.targets.len()
-        ));
-        for target in &self.targets {
-            form = form.child(format!(
-                "{} / {} / {}",
-                target.broker_name, target.broker_id, target.address
-            ));
+                policy_type,
+                resource: entry.resource,
+            };
+            return self.attempt.command(change, SUBJECT);
         }
-        form = form
-            .child(tr("Subject (for example User:alice)"))
-            .child(
+        if subject.starts_with("User:")
+            && !self.attempt.is_locked()
+            && let Some(error) = entry_error(&entry)
+        {
+            return Err(error);
+        }
+        let change = AclChange::SavePolicy {
+            create: self.attempt.mode == AclFormMode::Create,
+            subject,
+            policy_type,
+            entry,
+        };
+        self.attempt.command(change, SUBJECT)
+    }
+
+    fn render_identity(&self, cx: &mut Context<Self>) -> Div {
+        let block = div().w_full().flex().flex_col();
+        if self.attempt.mode != AclFormMode::Create {
+            return block
+                .child(fixed("Subject", self.subject.read(cx).value(), cx))
+                .child(fixed("Policy type", tr(&self.policy_type).to_owned(), cx))
+                .child(fixed("Resource", self.resource.read(cx).value(), cx));
+        }
+        let locked = self.attempt.is_locked();
+        let types = ACL_POLICY_TYPES.iter().enumerate().map(|(index, value)| {
+            radio(
+                "acl-policy-type",
+                index,
+                tr(value),
+                self.policy_type == *value,
+                locked,
+                |form: &mut Self, _, _| form.policy_type = (*value).into(),
+                cx,
+            )
+        });
+        let types = options().children(types.collect::<Vec<_>>());
+        block
+            .gap_4()
+            .child(labeled(
+                "Subject",
                 div()
                     .debug_selector(|| "acl-policy-subject".into())
-                    .child(Input::new(&self.subject).disabled(self.editing || locked)),
-            )
-            .child(tr("Policy type"));
-        let mut types = div().flex().flex_wrap().gap_2();
-        for (index, value) in ACL_POLICY_TYPES.iter().enumerate() {
-            types = types.child(
-                Button::new(("acl-policy-type", index))
-                    .debug_selector(move || format!("acl-policy-type-{index}"))
-                    .label(tr(value))
-                    .selected(self.policy_type == *value)
-                    .disabled(self.editing || locked)
-                    .on_click(cx.listener(move |form, _, _, cx| {
-                        form.policy_type = (*value).into();
-                        cx.notify();
-                    })),
-            );
-        }
-        form = form
-            .child(types)
-            .child(tr("Resource (identity is fixed when editing)"))
-            .child(
+                    .child(Input::new(&self.subject).disabled(locked)),
+                Some("User:name, for example User:alice"),
+                cx,
+            ))
+            .child(labeled("Policy type", types, None, cx))
+            .child(labeled(
+                "Resource",
                 div()
                     .debug_selector(|| "acl-policy-resource".into())
-                    .child(Input::new(&self.resource).disabled(self.editing || locked)),
-            );
-        if self.deleting {
-            form = form.child(tr(
-                "Delete only this resource entry in this policy type. Other resources and policy types are unaffected.",
-            ));
-        } else {
-            let mut actions = div().flex().flex_wrap().gap_2();
-            for (index, value) in ACL_ACTIONS.iter().enumerate() {
-                actions = actions.child(
-                    Checkbox::new(("acl-action", index))
-                        .debug_selector(move || format!("acl-action-{index}"))
-                        .label(match *value {
-                            "Pub" => tr_context("acl.action.Pub", value),
-                            "Publish" => tr_context("acl.action.Publish", value),
-                            "Sub" => tr_context("acl.action.Sub", value),
-                            "Subscribe" => tr_context("acl.action.Subscribe", value),
-                            _ => tr(value),
-                        })
-                        .checked(self.actions.iter().any(|action| action == value))
-                        .disabled(locked)
-                        .on_click(cx.listener(move |form, checked, _, cx| {
-                            form.actions.retain(|action| action != value);
-                            if *checked {
-                                form.actions.push((*value).into());
-                            }
-                            cx.notify();
-                        })),
-                );
-            }
-            form = form
-                .child(tr("Actions"))
-                .child(actions)
-                .child(tr(
-                    "Source IPs / CIDRs / wildcards / ranges (comma separated; empty means no restriction)",
-                ))
-                .child(
-                    div()
-                        .debug_selector(|| "acl-policy-source-ips".into())
-                        .child(Input::new(&self.source_ips).disabled(locked)),
-                );
-            let mut decisions = div().flex().flex_wrap().gap_2();
-            for (index, value) in ACL_DECISIONS.iter().enumerate() {
-                decisions = decisions.child(
-                    Button::new(("acl-decision", index))
-                        .debug_selector(move || format!("acl-decision-{index}"))
-                        .label(tr(value))
-                        .selected(self.decision == *value)
-                        .disabled(locked)
-                        .on_click(cx.listener(move |form, _, _, cx| {
-                            form.decision = (*value).into();
-                            cx.notify();
-                        })),
-                );
-            }
-            form = form.child(tr("Decision")).child(decisions).child(tr(
-                "Only this structured resource entry is merged by the Broker; no full policy document is replaced.",
-            ));
-        }
-        if let Some(error) = &self.error {
-            form = form.child(div().text_color(cx.theme().danger).child(tr(error).to_owned()));
-        }
-        if self.attempted {
-            form = form.child(tr(
-                "This attempt cannot be replayed. Verify refreshed state and open a new form.",
-            ));
-        }
+                    .child(Input::new(&self.resource).disabled(locked)),
+                Some("Topic:name, Group:name, Cluster:name or * for every resource"),
+                cx,
+            ))
+    }
+
+    fn render_permission(&self, cx: &mut Context<Self>) -> Div {
+        let locked = self.attempt.is_locked();
+        let decisions = ACL_DECISIONS.iter().enumerate().map(|(index, value)| {
+            radio(
+                "acl-decision",
+                index,
+                tr(value),
+                self.decision == *value,
+                locked,
+                |form: &mut Self, _, _| form.decision = (*value).into(),
+                cx,
+            )
+        });
+        let decisions = options().children(decisions.collect::<Vec<_>>());
+        let actions = ACL_ACTIONS.iter().enumerate().map(|(index, value)| {
+            div().w(px(172.)).child(
+                Checkbox::new(("acl-action", index))
+                    .debug_selector(move || format!("acl-action-{index}"))
+                    .label(action_label(value).to_owned())
+                    .checked(self.actions.iter().any(|action| action == value))
+                    .disabled(locked)
+                    .on_click(cx.listener(move |form, checked, _, cx| {
+                        form.attempt.input_changed();
+                        form.actions.retain(|action| action != value);
+                        if *checked {
+                            form.actions.push((*value).into());
+                        }
+                        cx.notify();
+                    })),
+            )
+        });
+        let actions = options().children(actions.collect::<Vec<_>>());
         div()
-            .id("acl-policy-form")
-            .max_h((window.viewport_size().height - px(220.)).max(px(120.)))
-            .overflow_y_scrollbar()
-            .child(form)
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(labeled("Decision", decisions, None, cx))
+            .child(labeled("Actions", actions, None, cx))
+            .child(labeled(
+                "Source addresses",
+                div()
+                    .debug_selector(|| "acl-policy-source-ips".into())
+                    .child(Input::new(&self.source_ips).disabled(locked)),
+                Some("Addresses, CIDR blocks, wildcards or ranges, separated by commas. Empty means any source."),
+                cx,
+            ))
+    }
+
+    fn render_fields(&self, cx: &mut Context<Self>) -> Div {
+        let fields = div().child(self.attempt.render_targets(cx));
+        let notice = |tone, text: &'static str| states::notice(tone, tr(text), cx);
+        let notice = match self.attempt.mode {
+            AclFormMode::Create => None,
+            AclFormMode::Edit => Some(notice(
+                NoticeTone::Info,
+                "Only this resource changes. The other resources of the subject stay as they are.",
+            )),
+            AclFormMode::Delete => Some(notice(
+                NoticeTone::Warning,
+                "Only this resource is removed from the policy. The other resources of the subject stay as they are.",
+            )),
+            AclFormMode::View => Some(notice(
+                NoticeTone::Info,
+                "Read-only: unknown fields or enum values. The Broker document is preserved.",
+            )),
+        };
+        let fields = fields.children(notice).child(self.render_identity(cx));
+        if matches!(self.attempt.mode, AclFormMode::Create | AclFormMode::Edit) {
+            return fields.child(self.render_permission(cx));
+        }
+        let actions = self
+            .actions
+            .iter()
+            .map(|action| action_label(action))
+            .collect::<Vec<_>>()
+            .join(", ");
+        fields.child(
+            div()
+                .w_full()
+                .child(fixed("Decision", tr(&self.decision).to_owned(), cx))
+                .child(fixed("Actions", actions, cx))
+                .child(fixed("Source addresses", sources_label(&self.entry(cx).source_ips), cx)),
+        )
+    }
+}
+
+impl CommandForm for AclPolicyDialog {
+    fn title(&self) -> &'static str {
+        match self.attempt.mode {
+            AclFormMode::Create => "Create a policy entry",
+            AclFormMode::Edit => "Edit the policy entry",
+            AclFormMode::Delete => "Delete the policy entry",
+            AclFormMode::View => "Policy entry",
+        }
+    }
+
+    fn confirm_label(&self) -> &'static str {
+        match self.attempt.mode {
+            AclFormMode::Create => "Create entry",
+            AclFormMode::Edit | AclFormMode::View => "Save entry",
+            AclFormMode::Delete => "Delete entry",
+        }
+    }
+
+    fn is_destructive(&self) -> bool {
+        self.attempt.mode == AclFormMode::Delete
+    }
+
+    fn can_submit(&self) -> bool {
+        self.attempt.mode != AclFormMode::View
+    }
+
+    fn is_submitted(&self) -> bool {
+        self.attempt.attempted
+    }
+
+    /// The application owns an accepted write, so the form can close at any time.
+    fn can_close(&self) -> bool {
+        true
+    }
+
+    fn focus_handle(&self) -> &FocusHandle {
+        &self.attempt.focus
+    }
+}
+
+impl Render for AclPolicyDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let fields = self.render_fields(cx);
+        let result = self.attempt.render_result(cx);
+        form_dialog::body(acl_form::DIALOG, &self.attempt.focus, Some(fields), result, window)
     }
 }

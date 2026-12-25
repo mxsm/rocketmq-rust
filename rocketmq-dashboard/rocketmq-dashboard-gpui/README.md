@@ -444,10 +444,12 @@ private content. No new Message ID is promised.
 ## ACL workspace
 
 ACL starts with real Broker inventory. Select a Cluster and optionally one Broker,
-then choose **Confirm scope** before any ACL user or policy reads. Scope changes
-discard previous records, requests, forms, and password display. Users and Policies
-have independent search, pagination, and request epochs. Proxy scope does not expose
-ACL administration; access denial and unavailable Broker capabilities remain explicit.
+then choose **Confirm scope** before any ACL user or policy reads. The page names the
+Brokers of the selection first. The only Cluster is selected in advance, but it still
+needs the confirmation. Scope changes discard previous records, requests, forms, and
+password display. Users and Policies have independent search, pagination, and request
+epochs. Proxy scope does not expose ACL administration. Brokers that deny access or have
+no ACL support are listed with their reason, and their records count as missing.
 
 User creation submits username, password, type, and status together. Editing leaves
 the password unchanged unless **Change password** is selected and a value is entered.
@@ -463,12 +465,14 @@ before preflight. The response-only `Any` action is not writable. Editing fixes 
 subject/type/resource identity and merges only the selected
 entry; deleting removes only that resource in that policy type. Other entries are not
 round-tripped through a generic JSON editor. Unknown fields, enum values, and unsupported
-response shapes are read-only so their Broker data is preserved.
+response shapes are read-only so their Broker data is preserved. Such a record opens for
+reading only.
 
-Confirmation lists the exact target identities. The provider revalidates the frozen
+The forms list the exact target identities. The provider revalidates the frozen
 selection against inventory and performs each target once. ACL RPCs do not provide CAS
 or a multi-Broker transaction: per-target applied, rejected, and unknown outcomes remain
-distinct, and an attempted form cannot replay the command. Bulk target notices scroll
+distinct, and an attempted form cannot replay the command. A result that is not applied
+everywhere stays on the page after its form closes, until it is dismissed. Bulk target notices scroll
 within a bounded area so records and pagination remain reachable. Admitted writes stay owned
 by the application after the form closes. P11 records the trusted actor, environment,
 subject, action, and bounded outcome counts without passwords or policy payloads.
