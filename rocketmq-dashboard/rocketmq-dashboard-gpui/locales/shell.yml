@@ -55,7 +55,6 @@ _version: 2
 "Read real client-reported Trace records for a selected message.": {zh-CN: "查看客户端为所选消息上报的消息轨迹。"}
 "Ready": {zh-CN: "就绪"}
 "Resources": {zh-CN: "资源管理"}
-"Retry audit write": {zh-CN: "重试写入审计记录"}
 "Review environment-backed authentication without entering the protected shell.": {zh-CN: "可以在登录前检查由环境变量配置的身份验证设置。"}
 "RocketMQ Dashboard": {zh-CN: "RocketMQ 控制台"}
 "Search native operation records retained by the selected desktop storage.": {zh-CN: "搜索当前桌面存储中保存的操作记录。"}
@@ -67,14 +66,12 @@ _version: 2
 "Sign in to continue.": {zh-CN: "请登录以继续。"}
 "Signed in": {zh-CN: "已登录"}
 "Signed out": {zh-CN: "已退出登录"}
-"Some earlier desktop operations have no confirmed outcome. Verify their server state before submitting another change.": {zh-CN: "部分先前的桌面操作结果尚未确认。请先核对服务端状态，再提交更改。"}
 "Starting RocketMQ Dashboard": {zh-CN: "正在启动 RocketMQ 控制台"}
 "Switch to dark theme": {zh-CN: "切换到深色"}
 "Switch to light theme": {zh-CN: "切换到浅色"}
 "TLS/VIP changes have not been saved. Discard them and close the dashboard?": {zh-CN: "TLS/VIP 更改尚未保存。要放弃更改并关闭控制台吗？"}
 "TLS/VIP changes have not been saved. Discard them before leaving Operations Settings?": {zh-CN: "TLS/VIP 更改尚未保存。要放弃更改并离开运维设置吗？"}
 "The appearance choice could not be saved. It stays active until the dashboard closes.": {zh-CN: "外观选择未能保存，关闭控制台前仍然有效。"}
-"The operation result is preserved, but its local audit write failed. Retrying the audit will only save that result.": {zh-CN: "操作结果已保留，但本地审计记录写入失败。重试只会保存这次结果。"}
 "This clears the current session and all local sensitive dashboard state.": {zh-CN: "这将清除当前会话和控制台在本地保存的所有敏感状态。"}
 "Topology": {zh-CN: "集群拓扑"}
 "Use the configured local authentication service.": {zh-CN: "使用已配置的本地身份验证服务登录。"}

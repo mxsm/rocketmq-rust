@@ -161,7 +161,7 @@ pub(crate) fn field(label: &'static str, control: impl IntoElement, cx: &App) ->
 }
 
 /// The query of a page: its modes, the scope that it reads and its fields with a line below them.
-pub(crate) fn query_card(modes: impl IntoElement, fields: Div, footer: Div, cx: &App) -> Div {
+pub(crate) fn query_card(modes: impl IntoElement, scope: &'static str, fields: Div, footer: Div, cx: &App) -> Div {
     let palette = cx.palette();
     let header = div()
         .w_full()
@@ -175,12 +175,7 @@ pub(crate) fn query_card(modes: impl IntoElement, fields: Div, footer: Div, cx: 
         .border_b_1()
         .border_color(palette.rule)
         .child(modes)
-        .child(
-            div()
-                .text_sm()
-                .text_color(palette.auxiliary_text)
-                .child(tr("NameServer Direct")),
-        );
+        .child(div().text_sm().text_color(palette.auxiliary_text).child(tr(scope)));
     let content = div()
         .w_full()
         .p_4()

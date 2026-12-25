@@ -157,7 +157,7 @@ impl MessagesView {
                         .on_click(cx.listener(move |view, _, window, cx| view.choose_range(minutes, window, cx)))
                 }))
             });
-        list_panel::query_card(tabs, fields, footer, cx)
+        list_panel::query_card(tabs, "NameServer Direct", fields, footer, cx)
     }
 
     /// Explains a result without rows.
