@@ -1,6 +1,6 @@
 ---
 name: github-pr-review-merge
-description: Review, approve, merge, or verify RocketMQ Rust pull requests, including competing submissions and Dependabot updates.
+description: Review RocketMQ Rust PRs against linked issues, assess dependencies and architecture, and approve, merge, or verify eligible PRs, including competing fixes and Dependabot updates.
 ---
 
 # RocketMQ Rust PR Review and Merge
@@ -17,10 +17,14 @@ Current user instructions take precedence over this skill. Use the requested rep
 
 ## Routing
 
-- Check PR metadata for competing fixes before reading diffs. For competing PRs and Dependabot
-  updates, use [special cases](references/special-cases.md).
-- For acceptance, running PR code, or feedback, use [review](references/review.md).
-  Apply the relevant [checklist](references/review-checklist.md) to the diff.
+- Start every open PR review, approval, or merge with the [linked issue review](references/review.md).
+  Verify who opened each issue. Follow normal review for issues opened by `mxsm` in
+  `mxsm/rocketmq-rust`. Otherwise establish the need before evaluating the implementation.
+- Identify competing fixes from metadata before reading diffs. Apply the
+  [special cases](references/special-cases.md) for competing PRs and Dependabot updates.
+- Apply the [checklist](references/review-checklist.md) to the actual diff, including any large
+  refactor or new crate. For architecture changes, review the design and verify explicit
+  acceptance by the user or a maintainer before approval or merge, even when CI is waived.
 - For CI decisions, approval, merge, or verification, use [delivery](references/delivery.md).
   Read only the sections needed for the request.
 
@@ -31,5 +35,5 @@ If CI still blocks delivery, report the review result and outstanding checks, th
 next independent PR or finish the report. Wait for CI only when explicitly requested.
 
 Recheck the reviewed head before writes. If it changes, review the new diff and reassess CI.
-Read back uncertain results before retrying. Report findings, validation, and applicable
-approval, merge, and issue outcomes.
+Read back uncertain results before retrying. Report the linked issue and creator, any scope or
+design decision, findings, validation, and applicable approval, merge, and issue outcomes.
