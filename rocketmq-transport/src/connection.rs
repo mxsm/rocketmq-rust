@@ -636,31 +636,12 @@ impl ConnectionStateHandle {
 ///
 /// ## Lifecycle & State Management
 ///
-/// **Tokio Best Practice**: Connection health is determined by I/O operation results,
-/// not by polling a boolean flag. State changes are broadcast via `watch` channel:
+/// A direct connection starts in `Healthy`. `receive_command` reports EOF
+/// and read errors without changing the watched state.
 ///
-/// ```text
-/// ┌──────────┐  I/O Success   ┌──────────┐
-/// │ Healthy  │ ──────────────► │ Healthy  │
-/// └──────────┘                 └──────────┘
-///      │                            │
-///      │ I/O Error                  │ I/O Error
-///      ↓                            ↓
-/// ┌──────────┐                 ┌──────────┐
-/// │ Degraded │                 │ Degraded │
-/// └──────────┘                 └──────────┘
-///      │                            │
-///      │ close()                    │
-///      ↓                            ↓
-/// ┌──────────┐                 ┌──────────┐
-/// │  Closed  │                 │  Closed  │
-/// └──────────┘                 └──────────┘
-/// ```
-///
-/// 1. **Created**: New connection from `TcpStream` (Healthy)
-/// 2. **Active**: Processing requests/responses (Healthy)
-/// 3. **Degraded**: I/O error occurred, broadcast state change
-/// 4. **Closed**: Stream ended or explicit shutdown
+/// If a failed write may be partial or the writer is poisoned, the direct
+/// writer publishes `Degraded`, attempts shutdown and then publishes `Closed`.
+/// Calling `close()` publishes `Closed` directly.
 ///
 /// ## Threading
 ///
@@ -672,7 +653,7 @@ impl ConnectionStateHandle {
 ///
 /// - **No explicit `ok` flag**: Connection validity determined by I/O results
 /// - **Broadcast state changes**: Using `watch` channel for reactive updates
-/// - **Fail-fast**: I/O errors immediately update state and return error
+/// - **I/O results**: Check the operation result even if the watched state is unchanged.
 /// - **Zero polling**: Subscribers notified automatically on state change
 pub struct Connection {
     /// Inbound command stream. Session response capabilities have no read half.
