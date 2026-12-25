@@ -341,12 +341,14 @@ impl KVConfigManager {
 
     /// Deletes a key-value configuration.
     ///
-    /// The mutation returns only after its generation is durable.
+    /// A successful return means the durable generation covers this request.
+    /// Deleting a missing key does not by itself trigger a write. If the wait
+    /// times out after submission, a pending write may still become durable.
     ///
     /// # Arguments
-    ///
     /// * `namespace` - The namespace for the configuration
     /// * `key` - The configuration key to delete
+    /// * `deadline` - Shared deadline for submitting the deletion and waiting for its receipt
     ///
     /// # Returns
     ///

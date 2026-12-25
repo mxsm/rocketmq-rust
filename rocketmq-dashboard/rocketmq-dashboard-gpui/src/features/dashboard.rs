@@ -22,7 +22,6 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, StyledExt as _,
-    button::Button,
     calendar::Date,
     date_picker::{DatePicker, DatePickerEvent, DatePickerState},
     scroll::ScrollableElement as _,

@@ -18,14 +18,13 @@ use gpui::{
     App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
     prelude::FluentBuilder as _,
 };
-use gpui_component::{
-    Disableable as _, Sizable as _, StyledExt as _, button::Button, checkbox::Checkbox, input::Input, radio::Radio,
-};
+use gpui_component::{Disableable as _, Sizable as _, StyledExt as _, checkbox::Checkbox, input::Input, radio::Radio};
 use rocketmq_dashboard_common::{TopicConfigValues, TopicFailureCode, TopicTargetMutationReport};
 
 use crate::{
     components::{
         figures::{self, fact},
+        focus_button::{FocusBorder as _, focus_button},
         form_dialog::{self, FormResult},
         outcome::{StepResult, step},
         states,
@@ -116,6 +115,7 @@ impl TopicDialogForm {
         cx: &mut Context<Self>,
     ) -> Radio {
         Radio::new(id)
+            .focus_border()
             .debug_selector(move || selector.clone())
             .label(label)
             .checked(checked)
@@ -404,7 +404,7 @@ impl TopicDialogForm {
                             .flex_col()
                             .gap_1()
                             .child(
-                                Checkbox::new("topic-send-trace")
+                                Checkbox::new("topic-send-trace").focus_border()
                                     .debug_selector(|| "topic-send-trace".into())
                                     .label(tr("Enable producer Trace"))
                                     .checked(draft.trace_enabled)
@@ -557,7 +557,7 @@ impl TopicDialogForm {
             return None;
         }
         let choice = |id: &'static str, label: &'static str, adopt: bool, cx: &mut Context<Self>| {
-            Button::new(id)
+            focus_button(id)
                 .label(tr(label))
                 .debug_selector(move || id.to_owned())
                 .small()

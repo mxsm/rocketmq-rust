@@ -25,14 +25,13 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, WindowExt as _,
-    button::Button,
     dialog::{Dialog, DialogButtonProps},
     input::{InputEvent, InputState},
 };
 use rocketmq_dashboard_common::BrokerIdentity;
 
 use crate::{
-    components::{dialog, toast},
+    components::{dialog, focus_button::focus_button, toast},
     features::inspector_store::{ConfigSubmissionState, InspectorStore},
     i18n::{Message, editable_dialog_title, placeholder, tr},
     route::{AppRoute, BrokerTab, RouteKey},
@@ -381,7 +380,7 @@ impl BrokerInspector {
                 )
                 .footer(move |ok, cancel, window, cx| {
                     let review = if footer_editor.read(cx).change_count(cx) == 0 {
-                        Button::new("broker-config-nothing-to-review")
+                        focus_button("broker-config-nothing-to-review")
                             .label(tr("Review changes"))
                             .disabled(true)
                             .into_any_element()

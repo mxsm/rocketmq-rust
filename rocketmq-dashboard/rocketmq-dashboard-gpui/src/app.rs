@@ -43,17 +43,16 @@ use gpui::{
     Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _,
     px,
 };
-use gpui_component::{
-    Root, WindowExt as _,
-    button::{Button, ButtonVariants as _},
-    input::InputEvent,
-};
+use gpui_component::{Root, WindowExt as _, button::ButtonVariants as _, input::InputEvent};
 use rocketmq_dashboard_common::{ConnectionScope, EnvironmentId};
 
 use crate::{
     components::{
         detail_host::{self, DetailClose, DetailPage},
-        dialog, toast,
+        dialog,
+        focus_button::focus_button,
+        key_press::{self, KeyPressGuard as _},
+        toast,
     },
     features::{
         brokers::BrokersView,
@@ -1252,6 +1251,7 @@ impl Render for RocketmqDashboard {
             .relative()
             .size_full()
             .cjk_fallbacks()
+            .guard_key_presses()
             .child(
                 div()
                     .id("dirty-confirmation-trigger")
@@ -1263,7 +1263,7 @@ impl Render for RocketmqDashboard {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_pending_discard_confirmation(window, cx);
                     }))
-                    .child(Button::new("dirty-confirmation-reopen").tab_stop(false).ghost()),
+                    .child(focus_button("dirty-confirmation-reopen").tab_stop(false).ghost()),
             )
             .child(
                 div()
@@ -1289,18 +1289,18 @@ impl Render for RocketmqDashboard {
                                             .items_center()
                                             .gap_2()
                                             .when(!matches!(self.startup_state, StartupState::Booting), |bar| {
-                                                bar.child(self.language_picker.render())
+                                                bar.child(self.language_picker.render(px(116.)))
                                             })
                                             .child(crate::components::theme_toggle::render(cx))
                                             .child(self.render_fullscreen_button(window, cx)),
                                     )
                                 },
                             )
-                            .children(sheet_layer)
+                            .children(sheet_layer.map(|layer| key_press::sheet_scope(cx).child(layer)))
                             .children(notification_layer),
                     ),
             )
-            .children(dialog_layer)
+            .children(dialog_layer.map(|layer| key_press::dialog_scope(cx).child(layer)))
     }
 }
 

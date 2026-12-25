@@ -17,12 +17,7 @@
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui::{FocusHandle, SharedString, StatefulInteractiveElement as _};
-use gpui_component::{
-    IconName, Sizable as _,
-    button::ButtonVariants as _,
-    select::SelectItem,
-    tab::{Tab, TabBar},
-};
+use gpui_component::{IconName, Sizable as _, button::ButtonVariants as _, select::SelectItem, tab::TabBar};
 use rocketmq_dashboard_common::{HistoryMetricKind, HistoryPoint};
 
 use super::{
@@ -32,6 +27,7 @@ use super::{
 use crate::{
     components::{
         figures::{grouped, rate},
+        focus_button::{focus_button, focus_tab},
         grid::{self, GridRow},
         trend::{self, Chart, PlotArea, Sample, Series},
     },
@@ -429,7 +425,7 @@ impl DashboardView {
         let tabs = TabBar::new("dashboard-main-views")
             .underline()
             .selected_index(VIEWS.iter().position(|(view, ..)| *view == shown).unwrap_or_default())
-            .children(VIEWS.map(|(_, label, id)| Tab::new().label(tr(label)).debug_selector(move || id.to_owned())))
+            .children(VIEWS.map(|(_, label, id)| focus_tab().label(tr(label)).debug_selector(move || id.to_owned())))
             .on_click(cx.listener(|view, index: &usize, _, cx| {
                 if let Some((next, ..)) = VIEWS.get(*index) {
                     view.select_view(*next, cx);
@@ -449,7 +445,7 @@ impl DashboardView {
                                     .child(tr("History collection is off")),
                             )
                             .child(
-                                Button::new("dashboard-collection-settings")
+                                focus_button("dashboard-collection-settings")
                                     .debug_selector(|| "dashboard-collection-settings".to_owned())
                                     .label(tr("Collection settings"))
                                     .small()
@@ -574,7 +570,7 @@ impl DashboardView {
             .iter()
             .any(|slot| is_loading(&self.store.history(*slot).state));
         let step = |id: &'static str, icon: IconName, label: &'static str, days: i64| {
-            Button::new(id)
+            focus_button(id)
                 .debug_selector(move || id.to_owned())
                 .icon(icon)
                 .tooltip(tr(label))
@@ -639,7 +635,7 @@ impl DashboardView {
                             .unwrap_or_default(),
                     )
                     .children(
-                        SPANS.map(|(_, label, id)| Tab::new().label(tr(label)).debug_selector(move || id.to_owned())),
+                        SPANS.map(|(_, label, id)| focus_tab().label(tr(label)).debug_selector(move || id.to_owned())),
                     )
                     .on_click(cx.listener(|view, index: &usize, _, cx| {
                         if let Some((span, ..)) = SPANS.get(*index) {
@@ -650,7 +646,7 @@ impl DashboardView {
                     })),
             )
             .child(
-                Button::new("refresh-dashboard-history")
+                focus_button("refresh-dashboard-history")
                     .debug_selector(|| "refresh-dashboard-history".to_owned())
                     .label(tr("Refresh history"))
                     .loading(refreshing)
@@ -783,7 +779,7 @@ impl DashboardView {
     fn render_points(&self, lines: &[Line], times: &[u64], cx: &mut Context<Self>) -> gpui::Div {
         let count = times.len();
         let page = self.chart.page.min(count.saturating_sub(1) / PAGE_POINTS);
-        let toggle = Button::new("dashboard-history-points")
+        let toggle = focus_button("dashboard-history-points")
             .debug_selector(|| "dashboard-history-points".to_owned())
             .label(if self.chart.show_points {
                 tr("Hide exact values")
@@ -797,7 +793,7 @@ impl DashboardView {
                 cx.notify();
             }));
         let turn = |id: &'static str, label: &'static str, enabled: bool, next: usize| {
-            Button::new(id)
+            focus_button(id)
                 .debug_selector(move || id.to_owned())
                 .label(tr(label))
                 .small()

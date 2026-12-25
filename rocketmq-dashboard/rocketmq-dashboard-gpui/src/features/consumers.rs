@@ -26,7 +26,6 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
     input::{InputEvent, InputState},
     select::{Select, SelectEvent},
     table::{Column, TableDelegate, TableEvent, TableState},
@@ -42,6 +41,7 @@ use crate::{
         choice::{Choice, Picker, choice, picker},
         detail_host::{self, DetailClose, DetailHost, DetailPage, DetailView},
         figures::grouped,
+        focus_button::{MainAction as _, focus_button},
         list_panel::{self, Paging},
         outcome::{self, StepResult},
         states,
@@ -82,12 +82,12 @@ impl ConsumerTableDelegate {
             columns: TableColumns::new(
                 [
                     text("group", "Consumer group", 300.).sortable(),
-                    text("category", "Category", 112.),
+                    text("category", "Category", 112.).optional(1),
                     text("connection", "Connection", 128.),
                     number("clients", "Clients", 110.).sortable(),
                     number("lag", "Lag", 120.).sortable(),
-                    text("consume-type", "Consume type", 150.).sortable(),
-                    text("message-model", "Message model", 150.),
+                    text("consume-type", "Consume type", 150.).sortable().optional(3),
+                    text("message-model", "Message model", 150.).optional(2),
                     text("actions", "Actions", 90.),
                 ],
                 cx,
@@ -799,7 +799,7 @@ impl Render for ConsumersView {
                 .child(div().w(px(140.)).child(Select::new(&self.category))),
             div()
                 .child(
-                    Button::new("consumer-refresh")
+                    focus_button("consumer-refresh")
                         .debug_selector(|| "consumer-refresh".to_owned())
                         .label(tr("Refresh"))
                         .outline()
@@ -807,9 +807,9 @@ impl Render for ConsumersView {
                 )
                 .when(can_create, |this| {
                     this.child(
-                        Button::new("consumer-create")
+                        focus_button("consumer-create")
                             .label(tr("Create Consumer…"))
-                            .primary()
+                            .main_action()
                             .disabled(!self.create_ready())
                             .debug_selector(|| "consumer-create".to_owned())
                             .on_click(cx.listener(|view, _, window, cx| view.open_create_dialog(window, cx))),
@@ -891,7 +891,7 @@ impl Render for ConsumersView {
                                 scope = query_scope_description(self.query_scope, &connection),
                             )))
                             .children(query_scope_switch(self.query_scope, connection.scope).map(|(label, scope)| {
-                                Button::new("consumer-query-scope")
+                                focus_button("consumer-query-scope")
                                     .debug_selector(|| "consumer-query-scope".to_owned())
                                     .label(tr(label))
                                     .small()
@@ -916,7 +916,7 @@ impl Render for ConsumersView {
             .when_some(initial_error, |this, error| {
                 this.child(
                     div().p_3().child(error).child(
-                        Button::new("consumer-retry-inventory")
+                        focus_button("consumer-retry-inventory")
                             .label(tr("Retry"))
                             .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
                     ),

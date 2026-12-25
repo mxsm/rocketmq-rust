@@ -19,9 +19,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    Disableable as _, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    radio::Radio,
+    Disableable as _, Sizable as _, StyledExt as _, button::ButtonVariants as _, radio::Radio,
     scroll::ScrollableElement as _,
 };
 
@@ -29,6 +27,7 @@ use super::*;
 use crate::{
     components::{
         figures::fact,
+        focus_button::{FocusBorder as _, MainAction as _, focus_button},
         list_panel::card,
         states::{self, NoticeTone},
         status_badge::{self, BadgeTone},
@@ -127,6 +126,7 @@ impl StorageSetupView {
         let options = ENGINES.into_iter().enumerate().map(|(index, engine)| {
             let disabled = locked || !engine.is_compiled();
             Radio::new(("storage-engine-choice", index))
+                .focus_border()
                 .debug_selector(move || format!("storage-engine-{index}"))
                 .text_sm()
                 .label(format!(
@@ -161,7 +161,7 @@ impl StorageSetupView {
             ))
             .child(
                 div().flex().child(
-                    Button::new("storage-save-engine")
+                    focus_button("storage-save-engine")
                         .debug_selector(|| "storage-save-engine".into())
                         .label(tr("Save for the next launch…"))
                         .outline()
@@ -180,7 +180,7 @@ impl StorageSetupView {
 
     /// What the last read of the engine found.
     fn render_authority(&self, cx: &mut Context<Self>) -> Div {
-        let refresh = Button::new("storage-refresh")
+        let refresh = focus_button("storage-refresh")
             .debug_selector(|| "storage-refresh".into())
             .label(tr("Refresh engine status"))
             .small()
@@ -315,7 +315,7 @@ impl StorageSetupView {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        Button::new("storage-initialize")
+                        focus_button("storage-initialize")
                             .debug_selector(|| "storage-initialize".into())
                             .label(tr("Initialize workspace…"))
                             .outline()
@@ -325,7 +325,7 @@ impl StorageSetupView {
                             })),
                     )
                     .child(
-                        Button::new("storage-import")
+                        focus_button("storage-import")
                             .debug_selector(|| "storage-import".into())
                             .label(tr("Import workspace…"))
                             .outline()
@@ -341,7 +341,7 @@ impl StorageSetupView {
                             })),
                     )
                     .child(
-                        Button::new("storage-choose-source")
+                        focus_button("storage-choose-source")
                             .debug_selector(|| "storage-choose-source".into())
                             .label(tr("Choose another file…"))
                             .ghost()
@@ -396,7 +396,7 @@ impl StorageSetupView {
             .border_t_1()
             .border_color(palette.line)
             .child(
-                Button::new("storage-back")
+                focus_button("storage-back")
                     .debug_selector(|| "storage-back".into())
                     .label(tr("Back"))
                     .outline()
@@ -404,7 +404,7 @@ impl StorageSetupView {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StorageSetupIntent::Back))),
             )
             .child(
-                Button::new("storage-quit")
+                focus_button("storage-quit")
                     .debug_selector(|| "storage-quit".into())
                     .label(tr("Quit Dashboard"))
                     .outline()
@@ -412,10 +412,10 @@ impl StorageSetupView {
                     .on_click(|_, _, cx| cx.quit()),
             )
             .child(
-                Button::new("storage-continue")
+                focus_button("storage-continue")
                     .debug_selector(|| "storage-continue".into())
                     .label(tr("Continue startup"))
-                    .primary()
+                    .main_action()
                     .disabled(self.busy || self.loading || !self.initialized())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(StorageSetupIntent::Completed))),
             );

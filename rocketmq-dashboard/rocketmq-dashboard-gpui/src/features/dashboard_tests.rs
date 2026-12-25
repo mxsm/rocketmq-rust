@@ -346,6 +346,32 @@ fn a_first_failure_keeps_the_other_resources_and_retries_alone(cx: &mut gpui::Te
 }
 
 #[gpui::test]
+fn a_failed_broker_read_explains_the_empty_broker_table_and_can_be_retried(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    let fake = Arc::new(FakeDashboardBrokerOperations::default());
+    fake.queue_broker_current(Err(error()));
+    let services = AppServices::default().with_dashboard_broker_operations(fake.clone());
+    let (root, cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| DashboardView::new(window, services, 9, cx));
+        Root::new(view, window, cx)
+    });
+    cx.run_until_parked();
+    let area = size(px(960.), px(1400.));
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_resize(area);
+        cx.draw(point(px(0.), px(0.)), area, |_, _| root.clone());
+    };
+    draw(cx);
+    click(cx, "dashboard-tab-brokers");
+    draw(cx);
+    assert!(cx.debug_bounds("dashboard-brokers-error").is_some());
+    fake.queue_broker_current(Ok(vec![broker("broker-a", 0, Some((0., 0.)))]));
+    click(cx, "retry-dashboard-brokers");
+    draw(cx);
+    assert!(cx.debug_bounds("dashboard-open-broker-0").is_some());
+}
+
+#[gpui::test]
 fn key_figures_are_in_one_row_from_840_pixels(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_component::init);
     let services =

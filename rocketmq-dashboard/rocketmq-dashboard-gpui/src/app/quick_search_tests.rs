@@ -203,3 +203,92 @@ fn an_input_method_keeps_enter_and_the_arrows_while_it_composes(cx: &mut gpui::T
     press(&mut shell, "enter");
     assert_eq!(route(&mut shell), AppRoute::Topics);
 }
+
+#[gpui::test]
+fn the_release_of_enter_does_not_click_the_button_below_the_closed_search(cx: &mut gpui::TestAppContext) {
+    let mut shell = open(960., cx);
+    shell.cx.update(|_, app| crate::components::key_press::init(app));
+    let dashboard = shell.dashboard.clone();
+    let release = |shell: &mut Shell| {
+        shell.cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        shell.draw();
+    };
+    // The menu button keeps the focus after the drawer closes.
+    let menu = shell.cx.debug_bounds("navigation-trigger").unwrap().center();
+    shell.cx.simulate_click(menu, gpui::Modifiers::none());
+    shell.draw();
+    press(&mut shell, "escape");
+    press(&mut shell, "secondary-k");
+    write(&mut shell, "topics");
+    press(&mut shell, "enter");
+    assert_eq!(route(&mut shell), AppRoute::Topics);
+    release(&mut shell);
+    assert!(!shell.cx.read(|app| dashboard.read(app).panels.drawer));
+    // The same button still works with its own press.
+    press(&mut shell, "enter");
+    release(&mut shell);
+    assert!(shell.cx.read(|app| dashboard.read(app).panels.drawer));
+}
+
+#[gpui::test]
+fn tab_enters_a_window_without_a_focus_and_leaves_the_other_presses_alone(cx: &mut gpui::TestAppContext) {
+    let mut shell = open(1440., cx);
+    shell.cx.update(|window, app| {
+        crate::components::key_press::init(app);
+        window.blur();
+    });
+    shell.draw();
+    press(&mut shell, "enter");
+    assert!(shell.cx.update(|window, app| window.focused(app)).is_none());
+    press(&mut shell, "tab");
+    let first = shell.cx.update(|window, app| window.focused(app));
+    assert!(first.is_some());
+    shell.cx.update(|window, _| window.blur());
+    shell.draw();
+    press(&mut shell, "shift-tab");
+    let last = shell.cx.update(|window, app| window.focused(app));
+    assert!(last.is_some() && last != first);
+    // The control with the focus is gone, so no element would get the press.
+    let gone = shell.cx.update(|window, app| {
+        let gone = app.focus_handle();
+        gone.focus(window);
+        gone
+    });
+    shell.cx.run_until_parked();
+    press(&mut shell, "tab");
+    assert!(!shell.cx.update(|window, _| gone.is_focused(window)));
+}
+
+#[gpui::test]
+fn tab_stays_inside_an_open_dialog_or_sheet_in_both_directions(cx: &mut gpui::TestAppContext) {
+    let mut shell = open(960., cx);
+    shell.cx.update(|_, app| crate::components::key_press::init(app));
+    shell.draw();
+    let (dialogs, sheets) = shell.cx.read(crate::components::key_press::scopes_for_test);
+    let dashboard = shell.dashboard.clone();
+    shell.act(|view, window, cx| view.toggle_navigation(window, cx));
+    // The tab order comes from a frame of the window itself.
+    shell.cx.update(|window, _| window.refresh());
+    shell.cx.run_until_parked();
+    for key in ["shift-tab", "shift-tab", "tab", "tab", "tab"] {
+        press(&mut shell, key);
+        assert!(
+            shell.cx.update(|window, app| sheets.contains_focused(window, app)),
+            "{key}"
+        );
+    }
+    press(&mut shell, "escape");
+    assert!(!shell.cx.read(|app| dashboard.read(app).panels.drawer));
+    press(&mut shell, "secondary-k");
+    for key in ["shift-tab", "shift-tab", "tab", "tab"] {
+        press(&mut shell, key);
+        assert!(
+            shell.cx.update(|window, app| dialogs.contains_focused(window, app)),
+            "{key}"
+        );
+    }
+    press(&mut shell, "escape");
+    assert!(search(&mut shell).is_none());
+}

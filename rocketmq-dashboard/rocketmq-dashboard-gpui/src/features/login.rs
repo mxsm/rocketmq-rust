@@ -22,13 +22,16 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
     input::{Input, InputState},
 };
 
 use crate::i18n::{placeholder, tr};
 use crate::state::{UiError, UiErrorCode};
-use crate::{components::states, theme::ActivePalette as _};
+use crate::{
+    components::focus_button::{MainAction as _, focus_button},
+    components::states,
+    theme::ActivePalette as _,
+};
 
 /// Credentials held only for the duration of an authentication call.
 ///
@@ -326,14 +329,14 @@ impl LoginForm {
                 )
             })
             .child(
-                Button::new("login-submit")
+                focus_button("login-submit")
                     .debug_selector(|| "login-submit".to_owned())
                     .label(if self.is_submitting() {
                         tr("Signing in…")
                     } else {
                         tr("Sign in")
                     })
-                    .primary()
+                    .main_action()
                     .w_full()
                     .flex_shrink_0()
                     .loading(self.is_submitting())

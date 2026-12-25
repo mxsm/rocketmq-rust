@@ -17,16 +17,13 @@
 use std::collections::BTreeMap;
 
 use gpui::{Context, Div, InteractiveElement as _, ParentElement as _, SharedString, Styled as _, div};
-use gpui_component::{
-    Disableable as _, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
-};
+use gpui_component::{Disableable as _, Sizable as _, StyledExt as _, button::ButtonVariants as _, checkbox::Checkbox};
 
 use crate::{
     components::figures,
+    components::focus_button::{FocusBorder as _, focus_button},
     i18n::{tr, tr_format},
-    theme::ActivePalette as _,
+    theme::{ActivePalette as _, NumericText as _},
 };
 
 pub(crate) struct TargetOption {
@@ -74,6 +71,7 @@ pub(crate) fn render<V: 'static>(
             .map(|&index| {
                 let set = set.clone();
                 Checkbox::new((SharedString::from(format!("{name}-target")), index))
+                    .focus_border()
                     .debug_selector(move || format!("{name}-target-{index}"))
                     .label(options[index].label.clone())
                     .checked(options[index].selected)
@@ -106,14 +104,14 @@ pub(crate) fn render<V: 'static>(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
+                                .one_line()
                                 .text_sm()
                                 .font_medium()
                                 .text_color(palette.heading)
                                 .child(cluster.to_owned()),
                         )
                         .child(
-                            Button::new((SharedString::from(format!("{name}-cluster")), cluster_index))
+                            focus_button((SharedString::from(format!("{name}-cluster")), cluster_index))
                                 .debug_selector(move || format!("{name}-cluster-{cluster_index}"))
                                 .label(if all_selected { tr("Clear") } else { tr("Select all") })
                                 .xsmall()
