@@ -1822,9 +1822,9 @@ fn audit_production_route_environment_progress_and_signout_clear_protected_rows_
     let mut audit = cx.read(|app| dashboard.read(app).legacy_pages.audit.clone());
     crate::features::audit::tests::wait_for_audit_read(&completion, cx);
     assert_eq!(cx.read(|app| audit.read(app).retained_record_count()), 25);
-    cx.simulate_resize(size(px(960.), px(640.)));
+    cx.simulate_resize(size(px(1200.), px(900.)));
     for _ in 0..2 {
-        cx.draw(point(px(0.), px(0.)), size(px(960.), px(640.)), |_, _| root.clone());
+        cx.draw(point(px(0.), px(0.)), size(px(1200.), px(900.)), |_, _| root.clone());
     }
     let open = cx.debug_bounds("audit-open-0").unwrap();
     cx.simulate_click(open.center(), gpui::Modifiers::default());
@@ -1850,7 +1850,7 @@ fn audit_production_route_environment_progress_and_signout_clear_protected_rows_
     );
     assert_eq!(cx.read(|app| audit.read(app).retained_record_count()), 0);
     assert!(!cx.read(|app| audit.read(app).has_detail()));
-    assert!(!cx.update(|window, app| window.has_active_dialog(app)));
+    assert!(!cx.update(|window, app| window.has_active_sheet(app)));
     cx.update(|window, app| {
         dashboard.update(app, |view, cx| {
             assert_eq!(view.history.current(), &AppRoute::Login);
@@ -1889,7 +1889,7 @@ fn audit_production_route_environment_progress_and_signout_clear_protected_rows_
     crate::features::audit::tests::settle_audit_read(&audit, &completion, cx);
     assert!(cx.read(|app| audit.read(app).retained_record_count()) >= 25);
     for _ in 0..2 {
-        cx.draw(point(px(0.), px(0.)), size(px(960.), px(640.)), |_, _| root.clone());
+        cx.draw(point(px(0.), px(0.)), size(px(1200.), px(900.)), |_, _| root.clone());
     }
     let next = cx.debug_bounds("audit-next").unwrap();
     cx.simulate_click(next.center(), gpui::Modifiers::default());
@@ -1897,7 +1897,7 @@ fn audit_production_route_environment_progress_and_signout_clear_protected_rows_
     crate::features::audit::tests::settle_audit_read(&audit, &completion, cx);
     let (query_started, query_release) = cx.update(|_, app| audit.update(app, |view, _| view.hold_next_query()));
     for _ in 0..2 {
-        cx.draw(point(px(0.), px(0.)), size(px(960.), px(640.)), |_, _| root.clone());
+        cx.draw(point(px(0.), px(0.)), size(px(1200.), px(900.)), |_, _| root.clone());
     }
     let next = cx.debug_bounds("audit-next").unwrap();
     cx.simulate_click(next.center(), gpui::Modifiers::default());
@@ -1911,7 +1911,7 @@ fn audit_production_route_environment_progress_and_signout_clear_protected_rows_
     });
     assert_eq!(cx.read(|app| audit.read(app).retained_record_count()), 50);
     for _ in 0..2 {
-        cx.draw(point(px(0.), px(0.)), size(px(960.), px(640.)), |_, _| root.clone());
+        cx.draw(point(px(0.), px(0.)), size(px(1200.), px(900.)), |_, _| root.clone());
     }
     let open = cx.debug_bounds("audit-open-0").unwrap();
     cx.simulate_click(open.center(), gpui::Modifiers::default());
@@ -1942,7 +1942,7 @@ fn audit_production_route_environment_progress_and_signout_clear_protected_rows_
     assert!(cx.read(|app| topology.read(app).store.selection.is_some()));
     let (logout_started, logout_release) = fixture.services.hold_next_audit_terminal();
     cx.update(|window, app| dashboard.update(app, |view, cx| view.request_sign_out(window, cx)));
-    cx.draw(point(px(0.), px(0.)), size(px(960.), px(640.)), |_, _| root.clone());
+    cx.draw(point(px(0.), px(0.)), size(px(1200.), px(900.)), |_, _| root.clone());
     let confirm = cx.debug_bounds("confirm-dialog-ok").unwrap();
     cx.simulate_click(confirm.center(), gpui::Modifiers::default());
     assert_eq!(

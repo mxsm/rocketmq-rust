@@ -14,11 +14,16 @@
 
 //! Exhaustive labels for the existing bounded Audit contract.
 
+use gpui::{App, Div};
 use rocketmq_dashboard_common::{
-    AuditAction, AuditConsumerField, AuditOutcome, AuditTopicField, OperationActor, OperationResource,
+    AuditAction, AuditConsumerField, AuditOutcome, AuditTopicField, EnvironmentId, OperationActor, OperationResource,
 };
 
-use crate::i18n::{tr, tr_format};
+use crate::{
+    components::status_badge::{self, BadgeTone},
+    i18n::{tr, tr_format},
+    services::AppServices,
+};
 
 pub(super) const ACTIONS: [AuditAction; 25] = [
     AuditAction::ConfigurationSaved,
@@ -94,6 +99,33 @@ pub(super) fn outcome_key(outcome: AuditOutcome) -> &'static str {
         AuditOutcome::Failed => "Failed",
         AuditOutcome::Unknown => "Unknown",
     }
+}
+
+fn outcome_tone(outcome: AuditOutcome) -> BadgeTone {
+    match outcome {
+        AuditOutcome::Succeeded => BadgeTone::Success,
+        AuditOutcome::Rejected | AuditOutcome::Failed => BadgeTone::Danger,
+        AuditOutcome::Partial | AuditOutcome::Unknown => BadgeTone::Warning,
+    }
+}
+
+pub(super) fn outcome_badge(outcome: AuditOutcome, cx: &App) -> Div {
+    status_badge::dot(tr(outcome_key(outcome)), outcome_tone(outcome), cx)
+}
+
+/// The name of an environment with its ID. A deleted environment has only the ID.
+pub(super) fn environment_label(services: &AppServices, id: &EnvironmentId) -> String {
+    environment_name(services, id).map_or_else(|| id.as_str().to_owned(), |name| format!("{name} ({})", id.as_str()))
+}
+
+pub(super) fn environment_name(services: &AppServices, id: &EnvironmentId) -> Option<String> {
+    services
+        .connection_state()
+        .environments?
+        .profiles
+        .into_iter()
+        .find(|profile| &profile.id == id)
+        .map(|profile| profile.name)
 }
 
 pub(super) fn actor_label(actor: &OperationActor) -> String {

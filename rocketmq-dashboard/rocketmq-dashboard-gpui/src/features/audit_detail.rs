@@ -15,17 +15,26 @@
 //! Bounded, read-only detail of a local terminal event or unfinished accepted request.
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, div, px,
+    App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task,
+    Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::{StyledExt as _, button::Button};
+use gpui_component::scroll::ScrollableElement as _;
 use rocketmq_dashboard_common::{AuditAcceptedOperation, AuditAction, AuditEvent};
 
 use super::audit_presentation::{
-    action_key, actor_label, consumer_field_label, outcome_key, resource_label, timestamp, topic_field_label,
+    action_key, actor_label, consumer_field_label, environment_label, outcome_badge, resource_label, timestamp,
+    topic_field_label,
 };
-use crate::i18n::{tr, tr_format};
-use crate::services::{AppServices, audit::AuditReadAccess};
+use crate::{
+    components::{
+        figures::{fact, section},
+        states::{self, NoticeTone},
+        table_columns,
+    },
+    i18n::{tr, tr_format},
+    services::{AppServices, audit::AuditReadAccess},
+    theme::ActivePalette as _,
+};
 #[cfg(test)]
 use gpui::ClipboardItem;
 
@@ -77,24 +86,15 @@ impl AuditRecord {
             Self::Pending(operation) => operation,
         }
     }
-}
 
-fn line(label: &str, value: impl Into<String>) -> gpui::Div {
-    div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(div().font_semibold().child(tr(label).to_owned()))
-        .child(
-            div()
-                .id(gpui::SharedString::from(label.to_owned()))
-                .w_full()
-                .min_w_0()
-                .overflow_x_scroll()
-                .child(div().whitespace_nowrap().child(value.into())),
-        )
+    /// The operations of one batch share a request ID. A record also has its own event ID.
+    pub fn key(&self) -> (Option<u64>, String) {
+        let event = match self {
+            Self::Terminal(event) => Some(event.event_id),
+            Self::Pending(_) => None,
+        };
+        (event, self.operation().context.request_id.clone())
+    }
 }
 
 struct TargetCountProjection {
@@ -138,143 +138,213 @@ fn target_count_projection(event: &AuditEvent) -> TargetCountProjection {
     }
 }
 
-fn render_target_counts(event: &AuditEvent) -> gpui::Div {
+fn render_target_counts(event: &AuditEvent, cx: &App) -> gpui::Div {
     let projection = target_count_projection(event);
+    fact(tr(projection.label), projection.value, cx).debug_selector(move || projection.selector.into())
+}
+
+/// A fact whose value is an element.
+fn fact_with(label: &'static str, value: impl IntoElement, cx: &App) -> gpui::Div {
     div()
-        .debug_selector(move || projection.selector.into())
-        .child(line(projection.label, projection.value))
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap_3()
+        .text_sm()
+        .child(
+            div()
+                .w(px(180.))
+                .flex_none()
+                .text_color(cx.palette().secondary_text)
+                .child(tr(label)),
+        )
+        .child(div().flex_1().min_w_0().child(value))
+}
+
+fn group(title: &'static str, cx: &App) -> gpui::Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(section(tr(title), None::<gpui::Div>, cx))
+}
+
+/// What a person has to check about this record.
+fn advice(record: &AuditRecord) -> Vec<&'static str> {
+    let AuditRecord::Terminal(event) = record else {
+        return vec![
+            "No result was recorded. The operation can have taken effect. Check its target on the server before you repeat it.",
+        ];
+    };
+    let mut advice = Vec::new();
+    if event.facts.unconfirmed_targets > 0
+        || event
+            .facts
+            .consumer_cleanup
+            .as_ref()
+            .is_some_and(|cleanup| cleanup.unconfirmed_steps > 0)
+    {
+        advice.push("A part of this operation got no answer. Check its target on the server before you repeat it.");
+    }
+    if event.facts.refresh_failed {
+        advice.push("The operation finished, but the Dashboard could not read the new state afterwards.");
+    }
+    advice
+}
+
+impl AuditDetail {
+    fn copy_request_id(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.access_is_current() {
+            self.record = None;
+            cx.notify();
+            return;
+        }
+        if let Some(record) = &self.record {
+            self.access_task = Some(crate::components::protected_action::copy(
+                self.services.clone(),
+                self.session_owner.clone(),
+                self.revision,
+                record.operation().context.request_id.clone(),
+                window,
+                cx,
+            ));
+        }
+    }
+
+    fn render_operation(&self, operation: &AuditAcceptedOperation, cx: &mut Context<Self>) -> gpui::Div {
+        let owner = cx.weak_entity();
+        let request = table_columns::identifier(
+            "audit-copy-request-id",
+            operation.context.request_id.clone(),
+            move |_, window, cx| {
+                let _ = owner.update(cx, |detail, cx| detail.copy_request_id(window, cx));
+            },
+        );
+        let fields = |labels: Vec<&'static str>| SharedString::from(labels.join(", "));
+        group("Operation", cx)
+            .child(fact(tr("Action type"), tr(action_key(operation.action)), cx))
+            .child(fact(tr("Target"), resource_label(&operation.context.resource), cx))
+            .child(fact(tr("Actor"), actor_label(&operation.context.actor), cx))
+            .child(fact(
+                tr("Environment"),
+                environment_label(&self.services, &operation.context.environment_id),
+                cx,
+            ))
+            .child(fact(
+                tr("Accepted (UTC)"),
+                timestamp(operation.accepted_at_epoch_ms),
+                cx,
+            ))
+            .child(fact_with("Request ID", request, cx))
+            .child(fact(
+                tr("Configuration revision"),
+                operation.context.configuration_revision.to_string(),
+                cx,
+            ))
+            .when(!operation.topic_fields.is_empty(), |body| {
+                let labels = operation.topic_fields.iter().copied().map(topic_field_label).collect();
+                body.child(fact(tr("Requested Topic fields"), fields(labels), cx))
+            })
+            .when(!operation.consumer_fields.is_empty(), |body| {
+                let labels = operation
+                    .consumer_fields
+                    .iter()
+                    .copied()
+                    .map(consumer_field_label)
+                    .collect();
+                body.child(
+                    fact(tr("Requested consumer group fields"), fields(labels), cx)
+                        .debug_selector(|| "audit-consumer-field-facts".into()),
+                )
+            })
+    }
+
+    fn render_result(event: &AuditEvent, cx: &App) -> gpui::Div {
+        group("Result", cx)
+            .child(fact_with(
+                "Outcome",
+                div().flex().child(outcome_badge(event.outcome, cx)),
+                cx,
+            ))
+            .child(fact(tr("Recorded (UTC)"), timestamp(event.timestamp_epoch_ms), cx))
+            .child(render_target_counts(event, cx))
+            .children(event.facts.consumer_cleanup.as_ref().map(|cleanup| {
+                fact(
+                    tr("Internal Topic cleanup steps"),
+                    tr_format!(
+                        "%{applied} applied · %{failed} failed · %{unconfirmed} unconfirmed",
+                        applied = cleanup.applied_steps,
+                        failed = cleanup.failed_steps,
+                        unconfirmed = cleanup.unconfirmed_steps,
+                    ),
+                    cx,
+                )
+                .debug_selector(|| "audit-consumer-cleanup-facts".into())
+            }))
+            .child(fact(
+                tr("Read afterwards"),
+                tr(if event.facts.refresh_failed {
+                    "Failed"
+                } else {
+                    "No failure recorded"
+                }),
+                cx,
+            ))
+            .children(
+                event
+                    .facts
+                    .failure_code
+                    .map(|code| fact(tr("Failure category"), format!("{code:?}"), cx)),
+            )
+            .children(
+                event
+                    .facts
+                    .authenticated_actor
+                    .as_ref()
+                    .map(|actor| fact(tr("Authenticated actor"), actor_label(actor), cx)),
+            )
+            .child(fact(tr("Event ID"), event.event_id.to_string(), cx))
+    }
 }
 
 impl Render for AuditDetail {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.access_is_current() {
             self.record = None;
-            return div()
-                .debug_selector(|| "audit-detail-access-changed".into())
-                .child(tr("Audit access changed. Reopen the record from an authorized query."))
-                .into_any_element();
+            return states::empty_state(
+                tr("Audit access changed"),
+                tr("Close this record and search again."),
+                cx,
+            )
+            .debug_selector(|| "audit-detail-access-changed".into())
+            .into_any_element();
         }
         let Some(record) = self.record.as_ref() else {
             return div().into_any_element();
         };
-        let operation = record.operation();
-        let mut content = div()
+        let content = div()
+            .debug_selector(|| "audit-detail".into())
             .w_full()
             .min_w_0()
+            .p_4()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(tr("Native operations retained by the selected desktop storage"))
-            .child(
-                Button::new("audit-copy-request-id")
-                    .debug_selector(|| "audit-copy-request-id".into())
-                    .label(tr("Copy request ID"))
-                    .outline()
-                    .on_click(cx.listener(|detail, _, window, cx| {
-                        if !detail.access_is_current() {
-                            detail.record = None;
-                            cx.notify();
-                            return;
-                        }
-                        if let Some(record) = &detail.record {
-                            detail.access_task = Some(crate::components::protected_action::copy(
-                                detail.services.clone(),
-                                detail.session_owner.clone(),
-                                detail.revision,
-                                record.operation().context.request_id.clone(),
-                                window,
-                                cx,
-                            ));
-                        }
-                    })),
+            .gap_4()
+            .children(
+                advice(record)
+                    .into_iter()
+                    .map(|text| states::notice(NoticeTone::Warning, tr(text), cx)),
             )
-            .child(line("Request ID", operation.context.request_id.clone()))
-            .child(line("Actor", actor_label(&operation.context.actor)))
-            .child(line("Action", tr(action_key(operation.action))))
-            .child(line("Resource", resource_label(&operation.context.resource)))
-            .child(line("Environment ID", operation.context.environment_id.as_str()))
-            .child(line(
-                "Configuration revision",
-                operation.context.configuration_revision.to_string(),
-            ))
-            .child(line("Accepted (UTC)", timestamp(operation.accepted_at_epoch_ms)));
-        content = match record {
-            AuditRecord::Terminal(event) => {
-                let mut details = content
-                    .child(line("Recorded (UTC)", timestamp(event.timestamp_epoch_ms)))
-                    .child(line("Outcome", tr(outcome_key(event.outcome))))
-                    .child(line("Event ID", event.event_id.to_string()))
-                    .child(render_target_counts(event))
-                    .child(line(
-                        "Authoritative refresh",
-                        if event.facts.refresh_failed {
-                            tr("Failed after operation")
-                        } else {
-                            tr("No refresh failure recorded")
-                        },
-                    ))
-                    .child(line(
-                        "Failure category",
-                        event
-                            .facts
-                            .failure_code
-                            .map_or_else(|| tr("None recorded").into(), |code| format!("{code:?}")),
-                    ));
-                if let Some(cleanup) = &event.facts.consumer_cleanup {
-                    details = details.child(div().debug_selector(|| "audit-consumer-cleanup-facts".into()).child(
-                        line(
-                            "Consumer internal Topic cleanup steps",
-                            tr_format!(
-                                "%{applied} applied · %{failed} failed · %{unconfirmed} unconfirmed",
-                                applied = cleanup.applied_steps,
-                                failed = cleanup.failed_steps,
-                                unconfirmed = cleanup.unconfirmed_steps,
-                            ),
-                        ),
-                    ));
-                }
-                if let Some(actor) = &event.facts.authenticated_actor {
-                    details = details.child(line("Authenticated actor", actor_label(actor)));
-                }
-                details
-            }
-            AuditRecord::Pending(_) => content.child(line(
-                "State",
-                tr("No terminal record. Verify authoritative state before any new operation; this page cannot replay it."),
-            )),
-        };
-        if !operation.topic_fields.is_empty() {
-            content = content.child(line(
-                "Requested Topic field names",
-                operation
-                    .topic_fields
-                    .iter()
-                    .map(|field| topic_field_label(*field))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ));
-        }
-        if !operation.consumer_fields.is_empty() {
-            content = content.child(
-                div().debug_selector(|| "audit-consumer-field-facts".into()).child(line(
-                    "Requested Consumer field names",
-                    operation
-                        .consumer_fields
-                        .iter()
-                        .map(|field| consumer_field_label(*field))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                )),
-            );
-        }
+            .children(match record {
+                AuditRecord::Terminal(event) => Some(Self::render_result(event, cx)),
+                AuditRecord::Pending(_) => None,
+            })
+            .child(self.render_operation(record.operation(), cx));
         div()
-            .id("audit-detail-scroll")
-            .debug_selector(|| "audit-detail-scroll".into())
-            .w_full()
-            .max_w(window.viewport_size().width.min(px(640.)) - px(80.))
-            .max_h((window.viewport_size().height - px(200.)).max(px(120.)))
-            .overflow_y_scroll()
-            .child(content)
+            .size_full()
+            .child(div().size_full().overflow_y_scrollbar().child(content))
             .into_any_element()
     }
 }
@@ -310,8 +380,8 @@ mod tests {
         event: AuditEvent,
     }
     impl Render for CountPreview {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            render_target_counts(&self.event)
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            render_target_counts(&self.event, cx)
         }
     }
 

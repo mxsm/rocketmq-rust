@@ -15,14 +15,19 @@
 //! Application-level audit persistence feedback survives feature replacement and sign out.
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div, prelude::FluentBuilder as _,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _,
 };
 use gpui_component::{Sizable as _, button::Button};
 
-use super::RocketmqDashboard;
+use super::{ReadyScreen, RocketmqDashboard, StartupState};
 use crate::{
-    components::states::{self, NoticeTone},
+    components::{
+        states::{self, NoticeTone},
+        toast::ToastHost,
+    },
     i18n::tr,
+    route::AppRoute,
 };
 
 impl RocketmqDashboard {
@@ -39,45 +44,88 @@ impl RocketmqDashboard {
         }));
     }
 
+    /// Repeats only the local audit write. No command is kept or sent again.
+    fn retry_audit_writes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.audit_retry_task.is_some() {
+            return;
+        }
+        let services = self.services.clone();
+        self.audit_retry_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = services.retry_audit_writes().await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.audit_retry_task = None;
+                if result.is_err() || this.services.audit_write_warning() {
+                    ToastHost::error("The audit record still could not be saved", window, cx);
+                } else {
+                    ToastHost::success("Audit record saved. No operation was repeated.", window, cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     pub(super) fn render_audit_warning(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let failed = self.services.audit_write_warning();
         let recovery = self.services.audit_recovery_warning();
-        // Both lines describe a finished or unconfirmed operation. The only action repeats the local
-        // audit write, never the operation.
+        let signed_in = matches!(self.startup_state, StartupState::Ready(ReadyScreen::MainShell));
+        let banner = |text: &'static str, cx: &mut Context<Self>| {
+            states::notice(NoticeTone::Warning, tr(text), cx)
+                .rounded_none()
+                .border_x_0()
+                .border_t_0()
+        };
+        // Both describe a finished or unconfirmed operation, so both stay until that changes.
         div()
             .id("audit-persistence-warning")
             .flex_shrink_0()
-            .when(failed || recovery, |banner| {
-                banner.child(
-                    states::notice(
-                        NoticeTone::Warning,
-                        tr(if failed {
-                            "The operation result is preserved, but its local audit write failed. Retrying the audit will only save that result."
-                        } else {
-                            "Some earlier desktop operations have no confirmed outcome. Verify their server state before submitting another change."
-                        }),
+            .when(failed, |banners| {
+                banners.child(
+                    banner(
+                        "An operation finished, but its audit record could not be saved. A retry only saves the record.",
                         cx,
                     )
-                    .rounded_none()
-                    .border_x_0()
-                    .border_t_0()
-                    .when(failed, |banner| {
+                    .child(
+                        div().debug_selector(|| "retry-audit-write".to_owned()).child(
+                            Button::new("retry-audit-write")
+                                .label(tr("Save the record again"))
+                                .outline()
+                                .small()
+                                .loading(self.audit_retry_task.is_some())
+                                .on_click(cx.listener(|this, _, window, cx| this.retry_audit_writes(window, cx))),
+                        ),
+                    ),
+                )
+            })
+            .when(recovery, |banners| {
+                banners.child(
+                    banner(
+                        "Some operations of an earlier run have no recorded result. Check their targets on the server before you change them again.",
+                        cx,
+                    )
+                    .debug_selector(|| "audit-recovery-warning".to_owned())
+                    .when(signed_in, |banner| {
                         banner.child(
-                            div().debug_selector(|| "retry-audit-write".to_owned()).child(
-                                Button::new("retry-audit-write")
-                                    .label(tr("Retry audit write"))
+                            div().debug_selector(|| "audit-show-unconfirmed".to_owned()).child(
+                                Button::new("audit-show-unconfirmed")
+                                    .label(tr("Show operations"))
                                     .outline()
                                     .small()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let services = this.services.clone();
-                                        this.audit_retry_task = Some(cx.spawn(async move |_, _| {
-                                            let _ = services.retry_audit_writes().await;
-                                        }));
-                                    })),
+                                    .on_click(cx.listener(|this, _, window, cx| this.show_unconfirmed(window, cx))),
                             ),
                         )
                     }),
                 )
             })
+    }
+
+    fn show_unconfirmed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(AppRoute::Audit, window, cx);
+        // Unsaved settings can hold the navigation back.
+        if self.history.current() == &AppRoute::Audit {
+            self.legacy_pages
+                .audit
+                .update(cx, |view, cx| view.show_unconfirmed(window, cx));
+        }
     }
 }

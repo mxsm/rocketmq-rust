@@ -830,6 +830,7 @@ impl RocketmqDashboard {
         relocate(&pages.producers, window, cx);
         relocate(&pages.messages, window, cx);
         relocate(&pages.dlq, window, cx);
+        relocate(&pages.audit, window, cx);
     }
 
     /// Dismisses whichever page detail is visible, so the caller can use the Root Sheet.
@@ -846,6 +847,7 @@ impl RocketmqDashboard {
         dismiss(&pages.producers, window, cx);
         dismiss(&pages.messages, window, cx);
         dismiss(&pages.dlq, window, cx);
+        dismiss(&pages.audit, window, cx);
     }
 
     fn sync_message_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {

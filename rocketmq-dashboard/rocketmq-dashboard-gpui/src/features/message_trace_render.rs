@@ -111,7 +111,7 @@ impl MessageTraceView {
             );
         let hint = topic_picker::hint(&self.topics.state).unwrap_or(hint);
         let footer = div().child(list_panel::query_hint("trace", self.validation.as_ref(), hint, cx));
-        list_panel::query_card(tabs, fields, footer, cx)
+        list_panel::query_card(tabs, "NameServer Direct", fields, footer, cx)
     }
 
     /// Explains a search without rows.

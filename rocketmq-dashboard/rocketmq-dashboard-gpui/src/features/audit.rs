@@ -14,33 +14,34 @@
 
 //! Read-only local Audit filters, stable pages and bounded record details.
 
-use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
-};
+use gpui::{AppContext as _, Context, Entity, Subscription, Task, Window, px};
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, WindowExt as _,
-    button::Button,
-    dialog::{Dialog, DialogButtonProps},
-    input::{Input, InputEvent, InputState},
-    select::{Select, SelectEvent},
+    input::{InputEvent, InputState},
+    select::SelectEvent,
+    table::TableState,
 };
 use rocketmq_dashboard_common::{AuditAction, AuditFilter, AuditOutcome, AuditQuery, EnvironmentId, OperationActor};
 
 use super::{
     audit_detail::{AuditDetail, AuditRecord},
-    audit_presentation::{ACTIONS, OUTCOMES, action_key, actor_label, outcome_key, resource_label, timestamp},
+    audit_presentation::{ACTIONS, OUTCOMES, action_key, outcome_key, timestamp},
     audit_query_store::AuditQueryStore,
 };
 use crate::{
     components::{
         choice::{Choice, Picker, choice, picker},
-        list_panel::Paging,
+        detail_host::{self, DetailClose, DetailHost, DetailPage, DetailView},
+        form_dialog::single_line,
+        table_columns::{self, TableColumns},
     },
-    i18n::{placeholder, tr, tr_format},
+    i18n::{placeholder, tr},
     services::{AppServices, audit::AuditReadAccess},
     state::{RequestEpoch, UiError, UiErrorCode},
 };
+
+#[path = "audit_render.rs"]
+mod render;
+use render::AuditTable;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActorKind {
@@ -61,6 +62,8 @@ pub(crate) struct AuditView {
     actor: Entity<Picker<ActorKind>>,
     environment: Entity<Picker<Option<EnvironmentId>>>,
     draft_changed: bool,
+    /// The last 24 hours as they were last entered. A refresh moves this range to the present.
+    recent: (u64, u64),
     validation: Option<UiError>,
     active: bool,
     epoch: RequestEpoch,
@@ -71,16 +74,45 @@ pub(crate) struct AuditView {
     #[cfg(test)]
     query_gate: Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
     detail: Option<Entity<AuditDetail>>,
+    detail_host: DetailHost,
+    table: Entity<TableState<AuditTable>>,
+    /// The panel shows the operations without a result in place of the records.
+    pending_shown: bool,
     _subscriptions: Vec<Subscription>,
+}
+
+impl DetailPage for AuditView {
+    fn detail_host(&mut self) -> &mut DetailHost {
+        &mut self.detail_host
+    }
+
+    fn release_detail(&mut self, _: DetailClose, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(detail) = self.detail.take() {
+            detail.update(cx, |detail, cx| {
+                detail.record = None;
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
 }
 
 impl AuditView {
     pub fn new(window: &mut Window, services: AppServices, cx: &mut Context<Self>) -> Self {
-        let filter = AuditFilter::recent(now());
-        let start = cx.new(|cx| InputState::new(window, cx).default_value(input_time(filter.start_epoch_ms)));
-        let end = cx.new(|cx| InputState::new(window, cx).default_value(input_time(filter.end_epoch_ms)));
+        let recent = recent_range(now());
+        let time = |value: u64, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .validate(single_line)
+                    .default_value(input_time(value))
+            })
+        };
+        let start = time(recent.0, window, cx);
+        let end = time(recent.1, window, cx);
         let username = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(placeholder("Exact local operator username", window, cx))
+            InputState::new(window, cx)
+                .validate(single_line)
+                .placeholder(placeholder("Exact username", window, cx))
         });
         let mut actions = vec![choice("Any action", None)];
         actions.extend(
@@ -114,7 +146,7 @@ impl AuditView {
             .map(|input| {
                 cx.subscribe_in(input, window, |view, _, event, window, cx| {
                     if matches!(event, InputEvent::Change) {
-                        view.edit_draft(window, cx);
+                        view.edit_draft(cx);
                     }
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         view.apply(window, cx);
@@ -125,24 +157,29 @@ impl AuditView {
         subscriptions.push(cx.subscribe_in(
             &action,
             window,
-            |view, _, _: &SelectEvent<Vec<Choice<Option<AuditAction>>>>, window, cx| view.edit_draft(window, cx),
+            |view, _, _: &SelectEvent<Vec<Choice<Option<AuditAction>>>>, _, cx| view.edit_draft(cx),
         ));
         subscriptions.push(cx.subscribe_in(
             &outcome,
             window,
-            |view, _, _: &SelectEvent<Vec<Choice<Option<AuditOutcome>>>>, window, cx| view.edit_draft(window, cx),
+            |view, _, _: &SelectEvent<Vec<Choice<Option<AuditOutcome>>>>, _, cx| view.edit_draft(cx),
         ));
         subscriptions.push(cx.subscribe_in(
             &actor,
             window,
-            |view, _, _: &SelectEvent<Vec<Choice<ActorKind>>>, window, cx| view.edit_draft(window, cx),
+            |view, _, _: &SelectEvent<Vec<Choice<ActorKind>>>, _, cx| view.edit_draft(cx),
         ));
         subscriptions.push(cx.subscribe_in(
             &environment,
             window,
-            |view, _, _: &SelectEvent<Vec<Choice<Option<EnvironmentId>>>>, window, cx| view.edit_draft(window, cx),
+            |view, _, _: &SelectEvent<Vec<Choice<Option<EnvironmentId>>>>, _, cx| view.edit_draft(cx),
         ));
+        let table = render::table(window, cx);
+        subscriptions.extend(TableColumns::observe(&table, cx));
         Self {
+            table,
+            pending_shown: false,
+            detail_host: DetailHost::default(),
             services,
             store: AuditQueryStore::default(),
             start,
@@ -153,6 +190,7 @@ impl AuditView {
             actor,
             environment,
             draft_changed: false,
+            recent,
             validation: None,
             active: false,
             epoch: RequestEpoch::initial(),
@@ -200,7 +238,21 @@ impl AuditView {
         let _ = self.epoch.advance();
         self.store.clear();
         self.read_access = None;
+        self.pending_shown = false;
         self.close_detail(window, cx);
+        self.sync_table(cx);
+    }
+
+    /// Shows the operations of the last 31 days that have no result, in every environment.
+    pub fn show_unconfirmed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_inputs(window, cx);
+        self.environment
+            .update(cx, |picker, cx| picker.set_selected_value(&None, window, cx));
+        let (_, end) = recent_range(now());
+        self.set_times((end.saturating_sub(AuditFilter::MAX_WINDOW_MS), end), window, cx);
+        self.apply(window, cx);
+        self.pending_shown = true;
+        self.sync_table(cx);
     }
 
     fn read_access(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AuditReadAccess> {
@@ -244,22 +296,29 @@ impl AuditView {
         self.draft_changed = false;
     }
 
-    fn set_recent_times(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let filter = AuditFilter::recent(now());
-        self.start.update(cx, |input, cx| {
-            input.set_value(input_time(filter.start_epoch_ms), window, cx)
-        });
-        self.end.update(cx, |input, cx| {
-            input.set_value(input_time(filter.end_epoch_ms), window, cx)
-        });
+    fn set_recent_times(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recent = recent_range(now());
+        self.set_times(self.recent, window, cx);
     }
 
-    fn edit_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_times(&self, (start, end): (u64, u64), window: &mut Window, cx: &mut Context<Self>) {
+        for (input, time) in [(&self.start, start), (&self.end, end)] {
+            input.update(cx, |input, cx| input.set_value(input_time(time), window, cx));
+        }
+    }
+
+    fn draft_times(&self, cx: &Context<Self>) -> Result<(u64, u64), UiError> {
+        Ok((
+            parse_time(self.start.read(cx).value().as_str())?,
+            parse_time(self.end.read(cx).value().as_str())?,
+        ))
+    }
+
+    fn edit_draft(&mut self, cx: &mut Context<Self>) {
         self.draft_changed = self
             .draft(cx)
             .map_or(true, |filter| self.store.applied.as_ref() != Some(&filter));
         self.validation = None;
-        self.close_detail(window, cx);
         cx.notify();
     }
 
@@ -276,9 +335,10 @@ impl AuditView {
                 Some(OperationActor::LocalOperator { username })
             }
         };
+        let (start_epoch_ms, end_epoch_ms) = self.draft_times(cx)?;
         let filter = AuditFilter {
-            start_epoch_ms: parse_time(self.start.read(cx).value().as_str())?,
-            end_epoch_ms: parse_time(self.end.read(cx).value().as_str())?,
+            start_epoch_ms,
+            end_epoch_ms,
             actor,
             action: self.action.read(cx).selected_value().copied().flatten(),
             outcome: self.outcome.read(cx).selected_value().copied().flatten(),
@@ -310,6 +370,22 @@ impl AuditView {
         }
     }
 
+    /// Repeats the applied query. The last 24 hours then end now.
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.recent;
+        if let Some(applied) = &mut self.store.applied
+            && (applied.start_epoch_ms, applied.end_epoch_ms) == shown
+        {
+            let next = recent_range(now());
+            (applied.start_epoch_ms, applied.end_epoch_ms) = next;
+            self.recent = next;
+            if self.draft_times(cx).is_ok_and(|draft| draft == shown) {
+                self.set_times(next, window, cx);
+            }
+        }
+        self.restart(window, cx);
+    }
+
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_access(window, cx).is_none() {
             cx.notify();
@@ -330,6 +406,7 @@ impl AuditView {
         self.close_detail(window, cx);
         if self.store.page_index + 1 < self.store.pages.len() {
             self.store.page_index += 1;
+            self.sync_table(cx);
             cx.notify();
         } else if let Some(query) = self.store.next() {
             self.query(query, window, cx);
@@ -340,6 +417,7 @@ impl AuditView {
         if self.read_access(window, cx).is_some() {
             self.close_detail(window, cx);
             self.store.page_index = self.store.page_index.saturating_sub(1);
+            self.sync_table(cx);
         }
         cx.notify();
     }
@@ -357,6 +435,7 @@ impl AuditView {
         };
         self.store.loading = true;
         self.store.error = None;
+        self.sync_table(cx);
         let services = self.services.clone();
         #[cfg(test)]
         let gate = self.query_gate.take();
@@ -388,6 +467,7 @@ impl AuditView {
                     view.close_detail(window, cx);
                 }
                 view.store.finish(&query, result);
+                view.sync_table(cx);
                 cx.notify();
             });
         }));
@@ -396,19 +476,18 @@ impl AuditView {
 
     fn close_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.detail_access_task = None;
-        if let Some(detail) = self.detail.take() {
-            detail.update(cx, |detail, cx| {
-                detail.record = None;
-                cx.notify();
-            });
-            window.close_dialog(cx);
-        }
+        detail_host::close(self, DetailClose::Superseded, window, cx);
     }
 
-    fn open_detail(&mut self, record: AuditRecord, epoch: RequestEpoch, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_access(window, cx).is_none() {
+            cx.notify();
             return;
         }
+        let Some(record) = self.table.read(cx).delegate().record(row).cloned() else {
+            return;
+        };
+        let epoch = self.epoch;
         self.detail_access_task = Some(crate::components::protected_action::run(
             self.services.clone(),
             self.session_owner.clone(),
@@ -433,40 +512,18 @@ impl AuditView {
         if !self.epoch.accepts(epoch) || self.read_access.is_none() {
             return;
         }
-        self.close_detail(window, cx);
+        // This runs inside the access task, which `close_detail` would drop.
+        detail_host::close(self, DetailClose::Superseded, window, cx);
+        table_columns::select(&self.table, &record.key(), cx);
+        let title = action_key(record.operation().action);
         let detail = cx.new(|_| AuditDetail::new(record, self.services.clone(), access));
         self.detail = Some(detail.clone());
-        let owner = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog: Dialog, window, _| {
-            let owner = owner.clone();
-            let closing_detail = detail.clone();
-            dialog
-                .title(tr("Audit record"))
-                .w(window.viewport_size().width.min(px(640.)) - px(32.))
-                .margin_top(px(16.))
-                .max_h(window.viewport_size().height - px(32.))
-                .alert()
-                .button_props(DialogButtonProps::default().ok_text(tr("Close")))
-                .footer(|ok, _, window, cx| {
-                    vec![
-                        div()
-                            .debug_selector(|| "audit-detail-close".into())
-                            .child(ok(window, cx)),
-                    ]
-                })
-                .child(detail.clone())
-                .on_close(move |_, _, cx| {
-                    closing_detail.update(cx, |detail, cx| {
-                        detail.record = None;
-                        cx.notify();
-                    });
-                    let _ = owner.update(cx, |view, cx| {
-                        view.detail = None;
-                        cx.notify();
-                    });
-                })
-        });
-        cx.notify();
+        detail_host::open(
+            self,
+            DetailView::new(move || tr(title).into(), px(600.), move |_, _| detail.clone()).filling(),
+            window,
+            cx,
+        );
     }
 }
 
@@ -490,183 +547,6 @@ impl AuditView {
 #[path = "audit_tests.rs"]
 pub(crate) mod tests;
 
-impl Render for AuditView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = self.read_access(window, cx);
-        let epoch = self.epoch;
-        let operator = self.actor.read(cx).selected_value() == Some(&ActorKind::Operator);
-        let error = self.validation.as_ref().or(self.store.error.as_ref());
-        let rows = self.store.page().map(|page| page.events.clone()).unwrap_or_default();
-        let pending = self.store.pending.clone();
-        let controls = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(
-                Button::new("audit-apply")
-                    .debug_selector(|| "audit-apply".into())
-                    .label(tr("Apply filters"))
-                    .disabled(self.store.loading)
-                    .on_click(cx.listener(|view, _, window, cx| view.apply(window, cx))),
-            )
-            .child(
-                Button::new("audit-recent")
-                    .debug_selector(|| "audit-recent".into())
-                    .label(tr("Recent 24h"))
-                    .outline()
-                    .disabled(self.store.loading)
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.set_recent_times(window, cx);
-                        view.apply(window, cx);
-                    })),
-            )
-            .child(
-                Button::new("audit-reset")
-                    .debug_selector(|| "audit-reset".into())
-                    .label(tr("Reset filters"))
-                    .outline()
-                    .disabled(self.store.loading)
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.reset_inputs(window, cx);
-                        view.apply(window, cx);
-                    })),
-            )
-            .child(
-                Button::new("audit-restart")
-                    .debug_selector(|| "audit-restart".into())
-                    .label(tr("Restart applied query"))
-                    .outline()
-                    .disabled(self.store.loading || self.store.applied.is_none())
-                    .on_click(cx.listener(|view, _, window, cx| view.restart(window, cx))),
-            );
-        let filters = div()
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .gap_3()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(240.))
-                    .child(tr("Start UTC (inclusive)"))
-                    .child(Input::new(&self.start)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(240.))
-                    .child(tr("End UTC (exclusive; maximum 31 days)"))
-                    .child(Input::new(&self.end)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(190.))
-                    .debug_selector(|| "audit-action-filter".into())
-                    .child(tr("Action"))
-                    .child(Select::new(&self.action)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(190.))
-                    .debug_selector(|| "audit-outcome-filter".into())
-                    .child(tr("Outcome"))
-                    .child(Select::new(&self.outcome)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(190.))
-                    .debug_selector(|| "audit-actor-filter".into())
-                    .child(tr("Actor"))
-                    .child(Select::new(&self.actor)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(190.))
-                    .debug_selector(|| "audit-environment-filter".into())
-                    .child(tr("Environment"))
-                    .child(Select::new(&self.environment)),
-            )
-            .when(operator, |body| {
-                body.child(
-                    div()
-                        .w_full()
-                        .child(tr("Exact local operator username"))
-                        .child(Input::new(&self.username)),
-                )
-            });
-        let owner = cx.weak_entity();
-        let pager = Paging::Cursor {
-            page: self.store.page_index + 1,
-            size: 25,
-            previous: self.store.page_index > 0,
-            next: self.store.next().is_some(),
-        }
-        .render(
-            ["audit-previous", "audit-next"],
-            self.store.loading,
-            move |next, window, cx| {
-                let _ = owner.update(cx, |view, cx| {
-                    if next {
-                        view.next(window, cx);
-                    } else {
-                        view.previous(window, cx);
-                    }
-                });
-            },
-            cx,
-        );
-        div().debug_selector(|| "audit-workspace".into()).size_full().min_w_0().p_4().flex().flex_col().gap_3()
-            .child(div().flex_shrink_0().text_sm().child(tr_format!(
-                "Native operations in the selected desktop storage. Shared SQL includes native clients writing to that database. Local authentication is %{auth}.",
-                auth = if self.services.connection_state().config.auth.enabled { tr("required") } else { tr("disabled") },
-            )))
-            .child(div().id("audit-filters").debug_selector(|| "audit-filters".into()).w_full().max_h(window.viewport_size().height / 3.).flex_shrink_0().overflow_y_scroll().child(filters))
-            .child(controls)
-            .when(self.draft_changed, |body| body.child(div().text_sm().child(tr("Draft changed. Apply filters starts a new cursor window; paging uses the applied query."))))
-            .children(self.store.applied.as_ref().map(|filter| div().text_xs().child(tr_format!("Applied: %{start} → %{end} (exclusive)", start = timestamp(filter.start_epoch_ms), end = timestamp(filter.end_epoch_ms)))))
-            .children(error.map(|error| div().debug_selector(|| "audit-query-error".into()).text_sm().text_color(cx.theme().danger).child(error.localized_summary()).when(self.store.next().is_some(), |body| body.child(tr("The retained page may have expired. Restart the applied query; draft inputs are preserved.")))))
-            .when(self.store.loading, |body| body.child(tr("Reading local Audit…")))
-            .child(div().id("audit-results").debug_selector(|| "audit-results".into()).flex_1().min_h_0().min_w_0().overflow_y_scroll().child(
-                div().w_full().min_w_0().flex().flex_col().gap_3()
-                    .when(!pending.is_empty(), |body| body.child(tr_format!("%{count} unfinished accepted requests match these filters. No terminal outcome is inferred; showing up to 25.", count = pending.len())))
-                    .children(pending.into_iter().take(25).enumerate().map(|(index, operation)| {
-                        let label = tr_format!(
-                            "Unfinished · %{action} · %{time} · %{request}",
-                            action = tr(action_key(operation.action)),
-                            time = timestamp(operation.accepted_at_epoch_ms),
-                            request = operation.context.request_id,
-                        );
-                        div().id(("audit-pending-row", index)).w_full().min_w_0().child(Button::new(("audit-pending", index)).debug_selector(move || format!("audit-pending-{index}")).label(tr("Unfinished request · Details")).outline().on_click(cx.listener(move |view, _, window, cx| view.open_detail(AuditRecord::Pending(operation.clone()), epoch, window, cx)))).child(row_text("audit-pending-summary", label))
-                    }))
-                    .when(rows.is_empty() && !self.store.loading && self.store.applied.is_some() && self.store.error.is_none(), |body| body.child(tr("No terminal records match the applied filters.")))
-                    .children(rows.into_iter().enumerate().map(|(index, event)| {
-                        let selected = event.clone();
-                        div().id(("audit-row", event.event_id)).w_full().min_w_0().p_3().border_1().border_color(cx.theme().border).rounded_md().flex().flex_col().gap_2()
-                            .child(Button::new(("audit-open", index)).debug_selector(move || format!("audit-open-{index}")).label(tr_format!("%{action} · %{outcome} · Details", action = tr(action_key(event.operation.action)), outcome = tr(outcome_key(event.outcome)))).outline().on_click(cx.listener(move |view, _, window, cx| view.open_detail(AuditRecord::Terminal(selected.clone()), epoch, window, cx))))
-                            .child(row_text("audit-record-time", timestamp(event.timestamp_epoch_ms)))
-                            .child(row_text("audit-record-actor", actor_label(&event.operation.context.actor)))
-                            .child(row_text("audit-record-resource", resource_label(&event.operation.context.resource)))
-                            .child(row_text("audit-record-environment", tr_format!("Environment: %{environment}", environment = event.operation.context.environment_id.as_str())))
-                            .child(row_text("audit-record-request", tr_format!("Request ID: %{request}", request = event.operation.context.request_id)))
-                    }))
-            ))
-            .child(pager)
-    }
-}
-
-fn row_text(id: &'static str, value: String) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .w_full()
-        .min_w_0()
-        .overflow_x_scroll()
-        .child(div().whitespace_nowrap().child(value))
-}
 fn environment_choices(services: &AppServices) -> (Vec<Choice<Option<EnvironmentId>>>, Option<EnvironmentId>) {
     let mut items = vec![choice("All environments", None)];
     let active = services.connection_state().environments.map(|catalog| {
@@ -674,7 +554,7 @@ fn environment_choices(services: &AppServices) -> (Vec<Choice<Option<Environment
             catalog
                 .profiles
                 .into_iter()
-                .map(|profile| choice(format!("{} ({})", profile.name, profile.id.as_str()), Some(profile.id))),
+                .map(|profile| choice(profile.name, Some(profile.id))),
         );
         catalog.active_id
     });
@@ -683,8 +563,16 @@ fn environment_choices(services: &AppServices) -> (Vec<Choice<Option<Environment
 fn now() -> u64 {
     chrono::Utc::now().timestamp_millis().max(0) as u64
 }
+/// The last 24 hours up to the end of this second, so that the entered times need no fractions.
+fn recent_range(now_epoch_ms: u64) -> (u64, u64) {
+    const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+    let end = (now_epoch_ms / 1_000 + 1) * 1_000;
+    (end.saturating_sub(DAY_MS), end)
+}
 fn input_time(value: u64) -> String {
-    timestamp(value).trim_end_matches(" UTC").to_owned()
+    let time = timestamp(value);
+    let time = time.trim_end_matches(" UTC");
+    time.strip_suffix(".000").unwrap_or(time).to_owned()
 }
 fn validation(summary: &'static str) -> UiError {
     UiError::new(summary, UiErrorCode::Validation, false)

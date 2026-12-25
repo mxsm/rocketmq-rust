@@ -262,24 +262,31 @@ identities, and bounded result facts. They exclude message bodies, diagnostics,
 credentials, and configuration values. Topic field edits retain only the requested
 field names with their accepted operation, including pending and failed requests.
 Partial effects, unconfirmed writes, and authoritative refresh failures remain
-separate result facts. A failed terminal audit write preserves the
-business result and displays an application warning; **Retry audit write** only retries
-persistence. The journal retains at most 10,000 terminal events within 31 days and
-128 pending requests. **Local Audit** filters UTC time, actor, action, outcome and
-environment. The recent 24-hour preset and explicit start/end fields support windows
-up to 31 days; the end is exclusive. Apply starts a new query window, while Previous
-and Next retain its cursor snapshot. Restart applied query recovers an expired page
-without replacing draft inputs. Queries and detail views append no events.
-Records belong to the selected native storage authority. File mode covers its directory
-writer; shared SQL includes native clients writing to that database. Other databases and
-Web backend events remain separate, and retention follows the native journal policy.
+separate result facts. A failed terminal audit write preserves the business result
+and shows a warning above every page until it is repaired. **Save the record again**
+repeats only the local write, never the command. A second warning stays while
+operations of an earlier run have no recorded result. **Show operations** opens them.
+
+The journal retains at most 10,000 terminal events within 31 days and 128 pending
+requests. The Audit page filters UTC time, actor, action, outcome and environment.
+It starts with the last 24 hours and supports windows up to 31 days; the end is
+exclusive. **Search** starts a new query window, while the page buttons retain its
+cursor snapshot. **Refresh** repeats the applied query and moves the last 24 hours to
+the present. Changed filters do not replace the shown result until the next
+search. When a snapshot has expired, the earlier page stays visible and **Start again**
+repeats its query without replacing the draft filters. Queries and detail views
+append no events. Records belong to the selected native storage authority. File mode
+covers its directory writer; shared SQL includes native clients writing to that
+database. Other databases and Web backend events remain separate, and retention
+follows the native journal policy.
 
 Audit access follows the configured local authentication mode. Sign-out and environment
-changes clear cached rows and details. Details show trusted request/actor/resource
-identities and bounded facts, with Broker target counts separate from Consumer internal
-Topic cleanup steps and requested field names. Unfinished accepted requests have no
-inferred terminal outcome and must be checked against authoritative state; the query
-page cannot replay them. Copy request ID is available in the bounded detail dialog.
+changes clear cached rows and details. Details open next to the list or in a sheet and
+show trusted request/actor/resource identities and bounded facts, with Broker target
+counts separate from Consumer internal Topic cleanup steps and requested field names.
+Accepted requests without a result are listed under **Unconfirmed**. They have no
+inferred terminal outcome and must be checked against authoritative state; the page
+cannot replay them. The request ID can be copied from the detail.
 
 Login events preserve their initiating actor and include the verified operator as a
 separate terminal fact after successful authentication. Failed form usernames are not

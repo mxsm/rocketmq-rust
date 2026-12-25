@@ -14,8 +14,9 @@
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
+use gpui::{IntoElement, ParentElement as _, Render, Styled as _, div};
 use gpui::{Modifiers, point, size};
-use gpui_component::Root;
+use gpui_component::{Root, WindowExt as _};
 use rocketmq_dashboard_common::{
     AuditAcceptedOperation, AuditConsumerCleanupFacts, AuditConsumerField, AuditEvent, AuditFacts, OperationContext,
     OperationResource,
@@ -194,6 +195,7 @@ impl Render for Harness {
         div()
             .size_full()
             .child(self.view.clone())
+            .children(Root::render_sheet_layer(window, cx))
             .children(Root::render_dialog_layer(window, cx))
     }
 }
@@ -283,6 +285,37 @@ fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
         .unwrap_or_else(|| panic!("Missing {selector}"));
     cx.simulate_click(bounds.center(), Modifiers::default());
     cx.run_until_parked();
+}
+/// The Sheet slides in on wall time. Its buttons move until then.
+fn settle_sheet(root: &Entity<Root>, cx: &mut gpui::VisualTestContext) {
+    let started = std::time::Instant::now();
+    let mut last = None;
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.draw(point(px(0.), px(0.)), size(px(960.), px(640.)), |_, _| root.clone());
+        let bounds = cx.debug_bounds("audit-detail");
+        if bounds.is_some() && bounds == last && started.elapsed().as_millis() > 160 {
+            return;
+        }
+        assert!(started.elapsed().as_secs() < 5, "the detail did not slide in");
+        last = bounds;
+    }
+}
+
+/// Scrolls the page, which does not fit into the low test window.
+fn scroll(
+    distance: f32,
+    root: &Entity<Root>,
+    view: &Entity<AuditView>,
+    fixture: &Fixture,
+    cx: &mut gpui::VisualTestContext,
+) {
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: point(px(480.), px(20.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(distance))),
+        ..Default::default()
+    });
+    draw(root, view, fixture, cx);
 }
 fn ids(view: &Entity<AuditView>, cx: &mut gpui::VisualTestContext) -> Vec<u64> {
     cx.read(|app| {
@@ -438,8 +471,10 @@ fn audit_actual_pages_filters_and_expired_cursor_recovery_preserve_drafts_withou
     click(cx, "audit-next");
     draw(&root, &view, &fixture, cx);
     assert!(cx.read(|app| view.read(app).store.error.is_some()));
+    assert!(cx.debug_bounds("audit-query-error").is_some());
+    assert_eq!(ids(&view, cx), first, "the earlier page stays on screen");
     let draft = cx.read(|app| view.read(app).start.read(app).value());
-    click(cx, "audit-restart");
+    click(cx, "audit-restart-expired");
     draw(&root, &view, &fixture, cx);
     assert_eq!(cx.read(|app| view.read(app).start.read(app).value()), draft);
     let refreshed = ids(&view, cx);
@@ -542,65 +577,27 @@ fn audit_compact_detail_copies_trusted_request_and_separates_cleanup_and_broker_
     let results = cx.debug_bounds("audit-results").unwrap();
     let apply = cx.debug_bounds("audit-apply").unwrap();
     let next = cx.debug_bounds("audit-next").unwrap();
-    assert!(results.size.height > px(100.) && results.bottom() <= next.top());
-    assert!(apply.right() <= px(960.) && next.bottom() <= px(640.));
-    for selector in [
-        "audit-record-time",
-        "audit-record-actor",
-        "audit-record-resource",
-        "audit-record-environment",
-        "audit-record-request",
-    ] {
-        let field = cx.debug_bounds(selector).unwrap();
-        assert!(
-            field.size.height >= px(12.),
-            "unreadable record field: {selector}, {field:?}"
-        );
-    }
-    // The first row is a Topic event; the second row is the Consumer event with step facts.
-    cx.simulate_event(gpui::ScrollWheelEvent {
-        position: results.center(),
-        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-160.))),
-        ..Default::default()
-    });
-    draw(&root, &view, &fixture, cx);
-    cx.simulate_event(gpui::ScrollWheelEvent {
-        position: results.center(),
-        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(160.))),
-        ..Default::default()
-    });
-    draw(&root, &view, &fixture, cx);
-    let open = cx.debug_bounds("audit-open-1").unwrap();
-    if open.bottom() > results.bottom() {
-        cx.simulate_event(gpui::ScrollWheelEvent {
-            position: results.center(),
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-80.))),
-            ..Default::default()
-        });
-        draw(&root, &view, &fixture, cx);
-    }
+    assert!(results.size.height > px(300.) && next.bottom() <= results.bottom());
+    assert!(apply.right() <= px(960.) && next.right() <= px(960.));
+    // The page scrolls in a low window. The first row is a Topic event, the second a Consumer event.
+    scroll(-2000., &root, &view, &fixture, cx);
     let open = cx.debug_bounds("audit-open-1").unwrap();
     assert!(
-        open.top() >= results.top() && open.bottom() <= results.bottom(),
-        "record control must be visible after wheel: {open:?}, viewport={results:?}"
+        open.right() <= px(960.) && open.bottom() <= px(640.),
+        "the action must be visible without a horizontal scroll: {open:?}"
     );
     click(cx, "audit-open-1");
     draw(&root, &view, &fixture, cx);
     let detail = cx.read(|app| view.read(app).detail.clone().unwrap());
-    let body = cx.debug_bounds("audit-detail-scroll").unwrap();
-    assert!(body.right() <= px(960.) && body.bottom() <= px(640.));
+    let body = cx.debug_bounds("audit-detail").unwrap();
+    assert!(body.left() >= px(0.) && body.right() <= px(960.));
+    settle_sheet(&root, cx);
     click(cx, "audit-copy-request-id");
     draw(&root, &view, &fixture, cx);
     assert_eq!(
         cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text())),
         Some("audit-query-2".into())
     );
-    cx.simulate_event(gpui::ScrollWheelEvent {
-        position: body.center(),
-        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-2000.))),
-        ..Default::default()
-    });
-    draw(&root, &view, &fixture, cx);
     for selector in [
         "audit-broker-target-facts",
         "audit-consumer-cleanup-facts",
@@ -609,9 +606,9 @@ fn audit_compact_detail_copies_trusted_request_and_separates_cleanup_and_broker_
         let facts = cx.debug_bounds(selector).unwrap();
         assert!(facts.left() >= body.left() && facts.right() <= body.right());
     }
-    let close = cx.debug_bounds("audit-detail-close").unwrap();
-    assert!(close.bottom() <= px(640.));
-    click(cx, "audit-detail-close");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!cx.update(|window, app| window.has_active_sheet(app)));
     assert!(cx.read(|app| detail.read(app).record.is_none()));
     assert_eq!(fixture.events(), before);
     fixture.runtime.shutdown_runtime_blocking().unwrap();
@@ -638,9 +635,13 @@ fn audit_real_auth_authority_pending_requests_and_context_clear_drop_all_protect
     click(cx, "audit-apply");
     draw(&root, &view, &fixture, cx);
     assert_eq!(cx.read(|app| view.read(app).store.pending.len()), 1);
+    click(cx, "audit-view-pending");
+    draw(&root, &view, &fixture, cx);
+    scroll(-2000., &root, &view, &fixture, cx);
     click(cx, "audit-pending-0");
     draw(&root, &view, &fixture, cx);
     let detail = cx.read(|app| view.read(app).detail.clone().unwrap());
+    settle_sheet(&root, cx);
     click(cx, "audit-copy-request-id");
     draw(&root, &view, &fixture, cx);
     assert_eq!(
@@ -650,11 +651,100 @@ fn audit_real_auth_authority_pending_requests_and_context_clear_drop_all_protect
     cx.update(|window, app| view.update(app, |view, cx| view.clear_context(window, cx)));
     assert!(cx.read(|app| detail.read(app).record.is_none()));
     assert_eq!(cx.read(|app| view.read(app).retained_record_count()), 0);
-    assert!(!cx.update(|window, app| window.has_active_dialog(app)));
+    assert!(!cx.update(|window, app| window.has_active_sheet(app)));
     fixture.auth.sign_out();
     cx.update(|window, app| view.update(app, |view, cx| view.set_active(true, window, cx)));
     draw(&root, &view, &fixture, cx);
     assert_eq!(cx.read(|app| view.read(app).retained_record_count()), 0);
+    assert_eq!(fixture.events(), before);
+    fixture.runtime.shutdown_runtime_blocking().unwrap();
+}
+
+#[gpui::test]
+fn audit_refresh_moves_only_the_last_24_hours_to_the_present(cx: &mut gpui::TestAppContext) {
+    let fixture = Fixture::new(false);
+    fixture.seed(3);
+    let (root, view, cx) = mount(cx, fixture.services.clone());
+    draw(&root, &view, &fixture, cx);
+    let hour = 60 * 60 * 1_000;
+    let (start, end) = recent_range(now());
+    let old = (start - hour, end - hour);
+    let applied = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|app| {
+            let filter = view.read(app).store.applied.clone().unwrap();
+            (filter.start_epoch_ms, filter.end_epoch_ms)
+        })
+    };
+    // The page was opened an hour ago, before the operations.
+    cx.update(|window, app| {
+        view.update(app, |view, cx| {
+            view.recent = old;
+            view.set_times(old, window, cx);
+        })
+    });
+    draw(&root, &view, &fixture, cx);
+    click(cx, "audit-apply");
+    draw(&root, &view, &fixture, cx);
+    assert!(ids(&view, cx).is_empty() && applied(cx) == old);
+    click(cx, "audit-restart");
+    draw(&root, &view, &fixture, cx);
+    assert_eq!(ids(&view, cx), [3, 2, 1]);
+    assert!(applied(cx) >= (start, end));
+    assert!(!cx.read(|app| view.read(app).draft_changed));
+
+    // A range that was entered stays as it is.
+    cx.update(|window, app| view.update(app, |view, cx| view.set_times(old, window, cx)));
+    draw(&root, &view, &fixture, cx);
+    click(cx, "audit-apply");
+    draw(&root, &view, &fixture, cx);
+    click(cx, "audit-restart");
+    draw(&root, &view, &fixture, cx);
+    assert_eq!(applied(cx), old);
+    fixture.runtime.shutdown_runtime_blocking().unwrap();
+}
+
+#[gpui::test]
+fn audit_unconfirmed_operations_have_their_own_view_beyond_the_default_range(cx: &mut gpui::TestAppContext) {
+    let fixture = Fixture::new(false);
+    fixture.seed(3);
+    // Two days old, so the default filters hide it.
+    let mut old = fixture.operation(5);
+    old.context.request_id = "unfinished-request".into();
+    old.accepted_at_epoch_ms = now() - 2 * 24 * 60 * 60 * 1_000;
+    fixture.runtime.block_on(fixture.audit.accept(old)).unwrap();
+    let before = fixture.events();
+    let (root, view, cx) = mount(cx, fixture.services.clone());
+    draw(&root, &view, &fixture, cx);
+    assert!(cx.read(|app| view.read(app).store.pending.is_empty()));
+
+    cx.update(|window, app| view.update(app, |view, cx| view.show_unconfirmed(window, cx)));
+    draw(&root, &view, &fixture, cx);
+    cx.read(|app| {
+        let view = view.read(app);
+        assert!(view.pending_shown && view.store.applied.as_ref().unwrap().environment_id.is_none());
+        let table = view.table.read(app).delegate();
+        assert_eq!(
+            table.record(0).unwrap().operation().context.request_id,
+            "unfinished-request"
+        );
+        assert!(table.record(1).is_none());
+    });
+    scroll(-2000., &root, &view, &fixture, cx);
+    click(cx, "audit-pending-0");
+    draw(&root, &view, &fixture, cx);
+    assert!(cx.read(|app| view.read(app).has_detail()));
+
+    // The detail belongs to the list that it was opened from.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    draw(&root, &view, &fixture, cx);
+    click(cx, "audit-view-records");
+    draw(&root, &view, &fixture, cx);
+    cx.read(|app| {
+        let view = view.read(app);
+        assert!(!view.pending_shown && !view.has_detail());
+        assert_eq!(view.table.read(app).delegate().record(0).unwrap().key().0, Some(3));
+    });
     assert_eq!(fixture.events(), before);
     fixture.runtime.shutdown_runtime_blocking().unwrap();
 }

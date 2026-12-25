@@ -132,7 +132,7 @@ impl DlqView {
             .font_medium()
             .text_color(cx.palette().heading)
             .child(tr("Dead-letter queue of a consumer group"));
-        list_panel::query_card(title, fields, footer, cx)
+        list_panel::query_card(title, "NameServer Direct", fields, footer, cx)
     }
 
     /// Explains a result without rows.

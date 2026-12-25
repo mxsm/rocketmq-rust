@@ -1,17 +1,19 @@
 _version: 2
 " (not compiled)": {zh-CN: "（未编译）"}
-"%{action} · %{outcome} · Details": {zh-CN: "%{action} · %{outcome} · 详情"}
 "%{applied} applied · %{failed} failed · %{unconfirmed} unconfirmed": {zh-CN: "已应用 %{applied} · 失败 %{failed} · 未确认 %{unconfirmed}"}
 "%{applied} applied · %{unconfirmed} unconfirmed": {zh-CN: "已应用 %{applied} · 未确认 %{unconfirmed}"}
 "%{confirmed} confirmed · %{unconfirmed} unconfirmed": {zh-CN: "已确认 %{confirmed} · 未确认 %{unconfirmed}"}
-"%{count} unfinished accepted requests match these filters. No terminal outcome is inferred; showing up to 25.": {zh-CN: "有 %{count} 个已受理但尚未结束的请求符合筛选条件，最多显示 25 个。最终结果尚未确定。"}
 "%{description} Unsaved TLS/VIP changes will be discarded.": {zh-CN: "%{description}尚未保存的 TLS/VIP 更改将被放弃。"}
+"%{error} The earlier page is still shown and your filters are kept.": {zh-CN: "%{error} 仍显示之前的页面，你填写的筛选条件已保留。"}
 "%{name} (optional)": {zh-CN: "%{name}（可选）"}
 "%{resource} · %{actions} · %{decision} · Source IPs: %{ips}": {zh-CN: "%{resource} · %{actions} · %{decision} · 源 IP：%{ips}"}
+"%{start} to %{end} UTC, without the end": {zh-CN: "%{start} 至 %{end} UTC（不含结束时间）"}
 "%{state} · %{time} · %{count} resources unavailable or left out": {zh-CN: "%{state} · %{time} · %{count} 个资源不可用或已跳过"}
 "0 stops the collection": {zh-CN: "0 表示停止采集"}
 "0 to %{maximum}": {zh-CN: "0 至 %{maximum}"}
 "A limit of 0 keeps nothing. New limits apply when the next sample is stored.": {zh-CN: "上限为 0 表示不保留数据。新的上限在下次存储样本时生效。"}
+"A part of this operation got no answer. Check its target on the server before you repeat it.": {zh-CN: "此操作有一部分没有得到响应。重复执行前，请先在服务端核对目标。"}
+"A search covers at most 31 days. The storage keeps the newest 10,000 records of the last 31 days.": {zh-CN: "单次搜索最多覆盖 31 天。存储仅保留最近 31 天内最新的 10,000 条记录。"}
 "ACL capability or Broker is unavailable.": {zh-CN: "ACL 功能或 Broker 不可用。"}
 "ACL policy created": {zh-CN: "已创建 ACL 策略"}
 "ACL policy deleted": {zh-CN: "已删除 ACL 策略"}
@@ -24,6 +26,7 @@ _version: 2
 "Accepted (UTC)": {zh-CN: "受理时间（UTC）"}
 "Access denied by the Broker.": {zh-CN: "Broker 拒绝访问。"}
 "Access key from": {zh-CN: "Access Key 来源"}
+"Action type": {zh-CN: "操作类型"}
 "Active": {zh-CN: "活跃"}
 "Actor": {zh-CN: "操作者"}
 "Add": {zh-CN: "添加"}
@@ -34,21 +37,20 @@ _version: 2
 "All Brokers in Cluster": {zh-CN: "集群中的全部 Broker"}
 "All environments": {zh-CN: "所有环境"}
 "Allow": {zh-CN: "允许"}
+"An operation finished, but its audit record could not be saved. A retry only saves the record.": {zh-CN: "操作已完成，但审计记录未能保存。重试只会保存记录。"}
+"An operation without a result has no outcome. Remove the outcome filter to see it here.": {zh-CN: "没有结果的操作不带结果状态。移除结果筛选后才能在此看到。"}
 "Any action": {zh-CN: "所有操作"}
 "Any actor": {zh-CN: "所有操作者"}
 "Any outcome": {zh-CN: "所有结果"}
 "Applied": {zh-CN: "已应用"}
 "Applied exact username: %{username}": {zh-CN: "已应用完整用户名筛选：%{username}"}
 "Applied filter: all usernames": {zh-CN: "已应用筛选条件：所有用户名"}
-"Applied: %{start} → %{end} (exclusive)": {zh-CN: "已应用：%{start} → %{end}（不含结束时间）"}
-"Apply filters": {zh-CN: "应用筛选条件"}
 "Apply username filter": {zh-CN: "应用用户名筛选"}
 "Assign the rule to this environment first.": {zh-CN: "请先将此规则归属到当前环境。"}
 "Attempt complete. Verify each target, then close this form.": {zh-CN: "本次操作已结束。请逐一核对目标，然后关闭表单。"}
-"Audit access changed. Reopen the record from an authorized query.": {zh-CN: "审计访问权限已更改。请从已获授权的查询中重新打开该记录。"}
-"Audit record": {zh-CN: "审计记录"}
+"Audit access changed": {zh-CN: "审计访问权限已变化"}
+"Audit record saved. No operation was repeated.": {zh-CN: "审计记录已保存，没有重复执行任何操作。"}
 "Authenticated actor": {zh-CN: "已验证身份的操作者"}
-"Authoritative refresh": {zh-CN: "权威状态刷新"}
 "Authority": {zh-CN: "当前存储"}
 "Broker samples": {zh-CN: "Broker 采集"}
 "Broker targets": {zh-CN: "目标 Broker"}
@@ -56,6 +58,7 @@ _version: 2
 "Broker: %{id}": {zh-CN: "Broker：%{id}"}
 "Change environment": {zh-CN: "切换环境"}
 "Change password": {zh-CN: "更改密码"}
+"Change the filters or the time range. Older records can have been removed from the storage.": {zh-CN: "请修改筛选条件或时间范围。较早的记录可能已从存储中清除。"}
 "Change the search to see the other rules of this environment.": {zh-CN: "修改搜索内容即可查看此环境的其他规则。"}
 "Check all": {zh-CN: "检查全部"}
 "Checked %{time} UTC": {zh-CN: "检查于 %{time} UTC"}
@@ -63,11 +66,15 @@ _version: 2
 "Choose a nonempty UTC window no longer than 31 days; the end is exclusive.": {zh-CN: "请选择非空且不超过 31 天的 UTC 时间范围，不含结束时间。"}
 "Choose another file…": {zh-CN: "选择其他文件…"}
 "Choose legacy Dashboard configuration": {zh-CN: "选择旧版控制台配置"}
+"Close this record and search again.": {zh-CN: "请关闭此记录并重新搜索。"}
 "Cluster %{cluster} · %{count} exact target(s)": {zh-CN: "集群 %{cluster} · %{count} 个指定目标"}
 "Collect history": {zh-CN: "采集历史数据"}
 "Collection status": {zh-CN: "采集状态"}
 "Collector of this Dashboard": {zh-CN: "本控制台的采集器"}
 "Complete the rule": {zh-CN: "补全规则"}
+"Each accepted operation that matches the filters has a recorded result.": {zh-CN: "符合筛选条件的已受理操作都有结果记录。"}
+"End (UTC, exclusive)": {zh-CN: "结束时间（UTC，不含）"}
+"Exact username": {zh-CN: "完整用户名"}
 "Fill in…": {zh-CN: "补全…"}
 "Configuration changed while storage status was read. Refresh status.": {zh-CN: "读取存储状态期间配置已更改。请刷新状态。"}
 "Configuration revision": {zh-CN: "配置修订号"}
@@ -81,12 +88,10 @@ _version: 2
 "Consumer created": {zh-CN: "已创建消费者组"}
 "Consumer deleted": {zh-CN: "已删除消费者组"}
 "Consumer group: %{id}": {zh-CN: "消费者组：%{id}"}
-"Consumer internal Topic cleanup steps": {zh-CN: "消费者内部主题清理步骤"}
 "Consumer offsets reset": {zh-CN: "已重置消费者偏移量"}
 "Consumer updated": {zh-CN: "已更新消费者组"}
 "Continue": {zh-CN: "继续"}
 "Continue startup": {zh-CN: "继续启动"}
-"Copy request ID": {zh-CN: "复制请求 ID"}
 "Create a rule": {zh-CN: "创建规则"}
 "Create a rule to store the thresholds of a consumer group.": {zh-CN: "创建规则，保存一个消费者组的阈值。"}
 "Create and select %{name} with no endpoints. Configure its connection after switching.": {zh-CN: "创建并选择尚未配置端点的 %{name}。请在切换后配置连接。"}
@@ -119,7 +124,6 @@ _version: 2
 "Disabled (interval is 0 seconds)": {zh-CN: "已禁用（间隔为 0 秒）"}
 "Discard changes": {zh-CN: "放弃更改"}
 "Dismiss": {zh-CN: "知道了"}
-"Draft changed. Apply filters starts a new cursor window; paging uses the applied query.": {zh-CN: "筛选条件已更改。应用筛选条件会重新开始查询，翻页使用已应用的条件。"}
 "Each environment keeps its own endpoints, TLS and VIP channel setting, and Admin credential source.": {zh-CN: "每个环境单独保存端点、TLS 与 VIP 通道设置，以及 Admin 凭据来源。"}
 "Edit entry": {zh-CN: "编辑条目"}
 "Edit the rule": {zh-CN: "编辑规则"}
@@ -131,7 +135,6 @@ _version: 2
 "Enabled": {zh-CN: "已启用"}
 "Enabled (every %{seconds} seconds)": {zh-CN: "已启用（每 %{seconds} 秒）"}
 "Encrypts the connections to NameServers and Brokers. The cluster must accept TLS.": {zh-CN: "加密到 NameServer 和 Broker 的连接，集群必须支持 TLS。"}
-"End UTC (exclusive; maximum 31 days)": {zh-CN: "结束时间（UTC，不含，最长 31 天）"}
 "Engine choice saved. Quit and reopen Dashboard to apply it; the active authority is unchanged.": {zh-CN: "已保存引擎选择。请退出并重新打开控制台以生效，本次运行继续使用当前存储。"}
 "Engine status": {zh-CN: "引擎状态"}
 "Enter a nonempty subject or username of at most 255 bytes.": {zh-CN: "请输入非空主体或用户名，最多 255 字节。"}
@@ -139,20 +142,16 @@ _version: 2
 "Enter both thresholds as whole numbers within their range.": {zh-CN: "请在范围内以整数填写两个阈值。"}
 "Enter whole nonnegative numbers for interval and retention limits.": {zh-CN: "采集间隔和保留上限都必须是非负整数。"}
 "Environment": {zh-CN: "环境"}
-"Environment ID": {zh-CN: "环境 ID"}
 "Environment name": {zh-CN: "环境名称"}
 "Environment variables": {zh-CN: "环境变量"}
-"Environment: %{environment}": {zh-CN: "环境：%{environment}"}
 "Environments": {zh-CN: "环境"}
 "Event ID": {zh-CN: "事件 ID"}
 "Every Dashboard on the same database shares these settings. Each sample belongs to its environment.": {zh-CN: "使用同一数据库的控制台共享这些设置，每个样本归属各自的环境。"}
 "Every selected target confirmed the operation.": {zh-CN: "所选目标均已确认该操作。"}
-"Exact local operator username": {zh-CN: "本地操作员的完整用户名"}
 "Exact username; empty shows all users": {zh-CN: "完整用户名，留空显示所有用户"}
 "Expired": {zh-CN: "已过期"}
 "Expires UTC": {zh-CN: "到期时间（UTC）"}
 "Explicit password": {zh-CN: "明确指定密码"}
-"Failed after operation": {zh-CN: "操作后刷新失败"}
 "Failed. Last success: %{time}": {zh-CN: "失败，上次成功：%{time}"}
 "Failure category": {zh-CN: "失败类别"}
 "Fewest connected consumers": {zh-CN: "最少在线消费者数"}
@@ -175,10 +174,12 @@ _version: 2
 "Initialize workspace?": {zh-CN: "初始化工作区？"}
 "Initialize workspace…": {zh-CN: "初始化工作区…"}
 "Initialized": {zh-CN: "已初始化"}
+"Internal Topic cleanup steps": {zh-CN: "内部主题清理步骤"}
 "Interval in seconds": {zh-CN: "采集间隔（秒）"}
 "It is not known whether the setup succeeded. The source files did not change. Refresh the engine status before another attempt.": {zh-CN: "无法确认设置是否成功，源文件未改动。再次尝试前请先刷新引擎状态。"}
 "Keep my values": {zh-CN: "保留我的修改"}
 "Largest total backlog (messages)": {zh-CN: "最大总堆积量（消息数）"}
+"Last 24 hours": {zh-CN: "最近 24 小时"}
 "Last access UTC": {zh-CN: "最近访问时间（UTC）"}
 "Last read": {zh-CN: "上次读取"}
 "Last write": {zh-CN: "上次写入"}
@@ -197,6 +198,8 @@ _version: 2
 "Local sign in": {zh-CN: "本地登录"}
 "Local sign out": {zh-CN: "本地退出登录"}
 "Local sign-in": {zh-CN: "本地登录"}
+"Local storage · for signed-in operators": {zh-CN: "本地存储 · 仅登录后可见"}
+"Local storage · sign-in is off": {zh-CN: "本地存储 · 未启用登录"}
 "Manage": {zh-CN: "管理"}
 "Max backlog": {zh-CN: "最大堆积量"}
 "Maximum retries": {zh-CN: "最大重试次数"}
@@ -208,26 +211,24 @@ _version: 2
 "Monitor rule: %{id}": {zh-CN: "监控规则：%{id}"}
 "NameServer %{address}": {zh-CN: "NameServer %{address}"}
 "NameServer Direct": {zh-CN: "直连 NameServer"}
-"Native operations in the selected desktop storage. Shared SQL includes native clients writing to that database. Local authentication is %{auth}.": {zh-CN: "所选桌面存储中的原生操作。共享 SQL 存储还包含写入该数据库的其他原生客户端的操作。本地身份验证：%{auth}。"}
-"Native operations retained by the selected desktop storage": {zh-CN: "所选桌面存储中保留的原生操作记录"}
 "No NameServer configured": {zh-CN: "尚未配置 NameServer"}
 "No Proxy configured": {zh-CN: "尚未配置 Proxy"}
 "No attempt observed": {zh-CN: "尚未观测到采集尝试"}
 "No connection configured": {zh-CN: "尚未配置连接"}
 "No environment": {zh-CN: "未归属环境"}
+"No failure recorded": {zh-CN: "没有失败记录"}
+"No matching record": {zh-CN: "没有匹配的记录"}
 "No matching returned records. Target failures, if any, are shown above.": {zh-CN: "返回的记录中没有匹配项。目标失败信息会显示在上方。"}
 "No matching rule": {zh-CN: "没有匹配的规则"}
 "No observations returned": {zh-CN: "未返回观测数据"}
 "No persistent sessions match the applied username filter.": {zh-CN: "没有符合当前用户名筛选条件的持久化会话。"}
-"No refresh failure recorded": {zh-CN: "未记录刷新失败"}
+"No result was recorded. The operation can have taken effect. Check its target on the server before you repeat it.": {zh-CN: "没有记录结果，但操作可能已生效。重复执行前，请先在服务端核对目标。"}
 "No retained password": {zh-CN: "未保留密码"}
 "No rule in this environment": {zh-CN: "此环境还没有规则"}
 "No submitted observations retained": {zh-CN: "提交的观测数据均未保留"}
-"No terminal record. Verify authoritative state before any new operation; this page cannot replay it.": {zh-CN: "没有终态记录。请在执行新操作前核实权威状态，此页不能重放请求。"}
-"No terminal records match the applied filters.": {zh-CN: "没有符合当前筛选条件的终态记录。"}
 "No thresholds": {zh-CN: "缺少阈值"}
+"No unconfirmed operation": {zh-CN: "没有未确认的操作"}
 "None (File by default)": {zh-CN: "无（默认使用文件）"}
-"None recorded": {zh-CN: "无记录"}
 "Not applicable": {zh-CN: "不适用"}
 "Not available": {zh-CN: "不可用"}
 "Not held": {zh-CN: "未持有"}
@@ -247,6 +248,8 @@ _version: 2
 "Only the stored rule is removed. The consumer group and its messages stay.": {zh-CN: "只删除已保存的规则，消费者组及其消息不受影响。"}
 "Only this structured resource entry is merged by the Broker; no full policy document is replaced.": {zh-CN: "Broker 仅合并这条结构化资源记录，不会替换整份策略文档。"}
 "Open config directory": {zh-CN: "打开配置目录"}
+"Operation": {zh-CN: "操作"}
+"Operations recorded in this storage": {zh-CN: "此存储中记录的操作"}
 "Outcome": {zh-CN: "结果"}
 "Password": {zh-CN: "密码"}
 "Password from": {zh-CN: "密码来源"}
@@ -264,6 +267,7 @@ _version: 2
 "Proxy configuration updated": {zh-CN: "Proxy 配置已更新"}
 "Quit Dashboard": {zh-CN: "退出控制台"}
 "ROCKETMQ_DASHBOARD_GPUI_STORAGE_ENGINE sets the engine. Change or remove the variable and start Dashboard again to use another engine.": {zh-CN: "引擎由 ROCKETMQ_DASHBOARD_GPUI_STORAGE_ENGINE 指定。如需更换，请修改或移除该变量后重新启动控制台。"}
+"Read afterwards": {zh-CN: "操作后读取"}
 "Read and validated": {zh-CN: "已读取并校验"}
 "Read from the engine that is used now.": {zh-CN: "从当前使用的引擎读取。"}
 "Read or validation failed": {zh-CN: "读取或校验失败"}
@@ -271,12 +275,11 @@ _version: 2
 "Read through": {zh-CN: "读取方式"}
 "Read-only: unknown fields or enum values. The Broker document is preserved.": {zh-CN: "只读：存在未知字段或枚举值，保留 Broker 返回的原始文档。"}
 "Read-only: unknown or unsupported user fields.": {zh-CN: "只读：存在未知或不受支持的用户字段。"}
-"Reading local Audit…": {zh-CN: "正在读取本地审计记录…"}
 "Reading the status…": {zh-CN: "正在读取状态…"}
 "Reads the saved settings again. The data of the pages is not read.": {zh-CN: "重新读取已保存的设置，不会刷新页面数据。"}
-"Recent 24h": {zh-CN: "最近 24 小时"}
 "Recorded (UTC)": {zh-CN: "记录时间（UTC）"}
 "Recorded targets (unit unspecified)": {zh-CN: "记录的目标（未注明单位）"}
+"Records (%{count})": {zh-CN: "记录（%{count}）"}
 "Refresh engine status": {zh-CN: "刷新引擎状态"}
 "Refresh status": {zh-CN: "刷新状态"}
 "Reload configuration": {zh-CN: "重新加载配置"}
@@ -286,15 +289,15 @@ _version: 2
 "Remove the current NameServer": {zh-CN: "移除当前 NameServer"}
 "Removed endpoint": {zh-CN: "移除的端点"}
 "Remove…": {zh-CN: "移除…"}
+"Repeats the last search from its first page": {zh-CN: "从第一页开始重新执行上次搜索"}
+"Repeats the last search. The last 24 hours then end now.": {zh-CN: "重新执行上次搜索，“最近 24 小时”会更新到当前时间。"}
 "Replace and remove": {zh-CN: "替换并移除"}
 "Request ID": {zh-CN: "请求 ID"}
-"Request ID: %{request}": {zh-CN: "请求 ID：%{request}"}
-"Requested Consumer field names": {zh-CN: "已请求的消费者字段名称"}
-"Requested Topic field names": {zh-CN: "已请求的主题字段名称"}
+"Requested Topic fields": {zh-CN: "请求修改的主题字段"}
+"Requested consumer group fields": {zh-CN: "请求修改的消费者组字段"}
 "Reset filters": {zh-CN: "重置筛选条件"}
-"Resource": {zh-CN: "资源"}
 "Resource (identity is fixed when editing)": {zh-CN: "资源（编辑时无法更改标识）"}
-"Restart applied query": {zh-CN: "重新执行已应用的查询"}
+"Result": {zh-CN: "结果"}
 "Results are truncated. Broadened writes still require exact target confirmation.": {zh-CN: "结果已截断。扩大写入范围仍需确认具体的目标。"}
 "Retry queue count": {zh-CN: "重试队列数"}
 "Review the authoritative rule and reconfirm before submitting.": {zh-CN: "请核对当前存储中的规则，并在提交前重新确认。"}
@@ -318,6 +321,7 @@ _version: 2
 "Save engine for next launch?": {zh-CN: "保存下次启动使用的存储引擎？"}
 "Save for the next launch…": {zh-CN: "保存，下次启动生效…"}
 "Save rule": {zh-CN: "保存规则"}
+"Save the record again": {zh-CN: "重新保存记录"}
 "Saved for the next launch": {zh-CN: "下次启动使用"}
 "Saved now": {zh-CN: "当前已保存"}
 "Saving… This continues when you close the dialog.": {zh-CN: "正在保存……关闭对话框后仍会继续。"}
@@ -345,12 +349,15 @@ _version: 2
 "Settings, monitor rules and audit": {zh-CN: "设置、监控规则与审计"}
 "Show": {zh-CN: "查看"}
 "Show backend-returned passwords": {zh-CN: "显示后端返回的密码"}
+"Show operations": {zh-CN: "查看操作"}
 "Sign the requests of this environment to RocketMQ. They do not sign you in to the Dashboard.": {zh-CN: "用于签名此环境发往 RocketMQ 的请求，不能用来登录控制台。"}
 "Signing in…": {zh-CN: "正在登录…"}
+"Some operations of an earlier run have no recorded result. Check their targets on the server before you change them again.": {zh-CN: "上次运行中有操作没有记录结果。再次修改前，请先在服务端核对目标。"}
 "Some targets did not confirm success. Verify the per-target results; this attempt cannot be replayed.": {zh-CN: "部分目标未确认成功。本次操作无法重放，请逐一核对各目标的结果。"}
 "Source IPs / CIDRs / wildcards / ranges (comma separated; empty means no restriction)": {zh-CN: "源 IP / CIDR / 通配符 / 范围（以逗号分隔，留空表示不限制）"}
 "Standby — waiting for collection ownership": {zh-CN: "待命，正在等待采集权"}
-"Start UTC (inclusive)": {zh-CN: "起始时间（UTC，含）"}
+"Start (UTC, inclusive)": {zh-CN: "开始时间（UTC，包含）"}
+"Start again": {zh-CN: "重新开始"}
 "Start with empty records, or import the files of an earlier Dashboard. The files do not change.": {zh-CN: "可以从空白记录开始，或导入旧版控制台的文件，原文件不会改动。"}
 "State": {zh-CN: "状态"}
 "State when read": {zh-CN: "读取时的状态"}
@@ -367,20 +374,24 @@ _version: 2
 "Switch NameServer": {zh-CN: "切换 NameServer"}
 "Switch to %{name} and its saved connection. Current lists, selections, and details will be cleared.": {zh-CN: "切换至 %{name} 并使用其已保存的连接。当前列表、选中项和详情将被清空。"}
 "Switch…": {zh-CN: "切换…"}
+"Target": {zh-CN: "目标"}
 "The Monitor rule is invalid.": {zh-CN: "监控规则无效。"}
+"The audit record still could not be saved": {zh-CN: "仍无法保存审计记录"}
 "The call was not confirmed; verify Broker state before another attempt.": {zh-CN: "调用结果尚未确认，请先核实 Broker 状态再重试。"}
 "The change of the rule of %{group} failed: %{reason}": {zh-CN: "修改 %{group} 的规则失败：%{reason}"}
 "The changes apply to this environment after you save them.": {zh-CN: "保存后对当前环境生效。"}
 "The changes of TLS and the VIP channel are not saved.": {zh-CN: "TLS 与 VIP 通道的更改尚未保存。"}
 "The connection changed. Close and reopen the rule after refreshing.": {zh-CN: "连接已更改。请刷新后关闭并重新打开此规则。"}
 "The connection of a database comes only from ROCKETMQ_DASHBOARD_GPUI_DATABASE_URL. Its value is never shown or saved.": {zh-CN: "数据库连接只从 ROCKETMQ_DASHBOARD_GPUI_DATABASE_URL 读取，不会显示或保存它的值。"}
+"The filters were changed. “Search” applies them. This result belongs to the earlier filters.": {zh-CN: "筛选条件已修改，点击“搜索”后生效。当前结果对应之前的筛选条件。"}
 "The legacy file chooser could not be opened. The import source is unchanged.": {zh-CN: "无法打开旧版文件选择器，导入来源未更改。"}
+"The operation finished, but the Dashboard could not read the new state afterwards.": {zh-CN: "操作已完成，但控制台随后未能读取新状态。"}
 "The pages read from %{address} instead of %{old}. Running reads are dropped. A write is never sent again.": {zh-CN: "页面将从 %{address} 读取数据，不再使用 %{old}。正在进行的读取会被丢弃，写操作不会重复发送。"}
 "The pages read from the current NameServer. A check asks each endpoint once.": {zh-CN: "页面从当前 NameServer 读取数据。检查时会向每个端点请求一次。"}
 "The pages read from the new NameServer. Running reads are dropped. A write is never sent again.": {zh-CN: "页面将改为从新的 NameServer 读取数据。正在进行的读取会被丢弃，写操作不会重复发送。"}
+"The records could not be loaded": {zh-CN: "无法加载记录"}
 "The records of Dashboard in the connected database.": {zh-CN: "控制台在所连数据库中的记录。"}
 "The refresh failed. The table shows the earlier rules. %{error}": {zh-CN: "刷新失败，表格显示的是之前的规则。%{error}"}
-"The retained page may have expired. Restart the applied query; draft inputs are preserved.": {zh-CN: "已保留的页面可能已过期。请重新执行已应用的查询，当前输入将保留。"}
 "The rule of %{group} was not changed, because its saved version is newer.": {zh-CN: "%{group} 的规则没有修改，因为已保存的版本更新。"}
 "The rules could not be loaded": {zh-CN: "无法加载规则"}
 "The saved choice could not be read. %{error} A new choice replaces it.": {zh-CN: "无法读取已保存的选择。%{error}重新选择后会替换它。"}
@@ -389,6 +400,7 @@ _version: 2
 "The settings changed after you started (revision %{draft}, now %{current}). Saved now: %{state}, every %{interval} seconds, %{points} points of each series, %{series} series, %{total} points in total.": {zh-CN: "编辑期间设置已被修改（修订号 %{draft}，现为 %{current}）。当前已保存：%{state}，每 %{interval} 秒，每个序列 %{points} 个数据点，%{series} 个序列，共 %{total} 个数据点。"}
 "The status was not read.": {zh-CN: "尚未读取状态。"}
 "The status was not read. Select “Refresh status”.": {zh-CN: "尚未读取状态，请点击“刷新状态”。"}
+"These operations were accepted, but no result was recorded. Check each target on the server. Nothing is repeated from here.": {zh-CN: "这些操作已受理，但没有记录结果。请在服务端逐一核对目标。此处不会重复执行任何操作。"}
 "This attempt cannot be replayed. Close, verify the refreshed Broker state, and open a new form.": {zh-CN: "本次操作无法重放。请关闭表单，核实最新 Broker 状态后再打开新表单。"}
 "This attempt cannot be replayed. Verify refreshed state and open a new form.": {zh-CN: "本次操作无法重放。请核实刷新后的状态并打开新表单。"}
 "This environment no longer offers this endpoint.": {zh-CN: "此环境将不再提供该端点。"}
@@ -408,8 +420,7 @@ _version: 2
 "Topic:name, Group:name, Cluster:name, or *": {zh-CN: "Topic:name、Group:name、Cluster:name 或 *"}
 "Transport": {zh-CN: "传输"}
 "Type the exact username": {zh-CN: "输入完整用户名"}
-"Unfinished request · Details": {zh-CN: "未完成的请求 · 详情"}
-"Unfinished · %{action} · %{time} · %{request}": {zh-CN: "未完成 · %{action} · %{time} · %{request}"}
+"Unconfirmed (%{count})": {zh-CN: "未确认（%{count}）"}
 "Unknown / not validated": {zh-CN: "未知 / 尚未验证"}
 "Unknown status": {zh-CN: "未知状态"}
 "Unknown type": {zh-CN: "未知类型"}
@@ -448,12 +459,10 @@ _version: 2
 "authenticated": {zh-CN: "已通过身份验证"}
 "default": {zh-CN: "默认"}
 "disable": {zh-CN: "禁用"}
-"disabled": {zh-CN: "已禁用"}
 "enable": {zh-CN: "启用"}
 "enabled": {zh-CN: "已启用"}
 "external environment override": {zh-CN: "外部环境变量覆盖"}
 "injected authority": {zh-CN: "注入的存储"}
-"required": {zh-CN: "必需"}
 "revision %{revision}": {zh-CN: "修订号 %{revision}"}
 "saved choice": {zh-CN: "已保存的选择"}
 "sessions.active": {zh-CN: "有效"}
