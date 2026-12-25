@@ -19,7 +19,7 @@ use crate::{
     state::{Loadable, RequestEpoch, UiError},
 };
 use rocketmq_dashboard_common::{
-    DlqBatchResult, DlqPage, DlqQuery, DlqResendTarget, MessageIdentity, dlq_selected_targets,
+    DlqBatchResult, DlqEntryState, DlqPage, DlqQuery, DlqResendTarget, MessageIdentity, dlq_selected_targets,
 };
 use std::collections::BTreeSet;
 
@@ -34,6 +34,8 @@ pub(super) struct DlqStore {
     pub selected: BTreeSet<MessageIdentity>,
     pub results: Option<DlqBatchResult>,
     pub draft_changed: bool,
+    /// Messages that a client can have consumed without a known result. A refresh keeps them.
+    unknown: BTreeSet<(MessageIdentity, String)>,
     epoch: RequestEpoch,
 }
 impl Default for DlqStore {
@@ -44,6 +46,7 @@ impl Default for DlqStore {
             selected: BTreeSet::new(),
             results: None,
             draft_changed: false,
+            unknown: BTreeSet::new(),
             epoch: RequestEpoch::initial(),
         }
     }
@@ -99,6 +102,39 @@ impl DlqStore {
         self.clear_reads();
         self.applied = None;
         self.draft_changed = false;
+        self.unknown.clear();
+    }
+    /// Remembers the entries without a known result, also when their page is no longer shown.
+    pub fn note_unknown(&mut self, result: &DlqBatchResult) {
+        self.unknown.extend(
+            result
+                .entries
+                .iter()
+                .filter(|entry| entry.attempt.state == DlqEntryState::Unknown)
+                .map(|entry| tuple(&entry.target)),
+        );
+    }
+    /// How many of the targets have an earlier attempt without a known result.
+    pub fn unknown_before(&self, targets: &[DlqResendTarget]) -> usize {
+        targets
+            .iter()
+            .filter(|target| self.unknown.contains(&tuple(target)))
+            .count()
+    }
+    /// Selects each message of the page that can be recovered.
+    pub fn select_all(&mut self) {
+        self.selected = self.selectable_rows();
+    }
+    /// The messages of the page that can be recovered.
+    pub fn selectable_rows(&self) -> BTreeSet<MessageIdentity> {
+        self.rows
+            .value()
+            .into_iter()
+            .flat_map(|page| &page.rows)
+            .map(|row| &row.metadata.identity)
+            .filter(|identity| self.selectable(identity))
+            .cloned()
+            .collect()
     }
     pub fn selectable(&self, identity: &MessageIdentity) -> bool {
         let Some(target) = self
@@ -147,11 +183,15 @@ impl DlqStore {
     }
 }
 
+fn tuple(target: &DlqResendTarget) -> (MessageIdentity, String) {
+    (target.original().clone(), target.consumer_group().to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::services::dlq::test_support::{page, query};
-    use rocketmq_dashboard_common::{DlqAttempt, DlqEntryResult, DlqEntryState};
+    use rocketmq_dashboard_common::{DlqAttempt, DlqEntryResult, DlqIdentityError};
     #[test]
     fn dlq_page_selection_epochs_and_reviewed_retry_exclude_prior_success_and_unknown() {
         let mut store = DlqStore::default();
@@ -189,5 +229,41 @@ mod tests {
         store.clear_context();
         assert!(!store.finish(&next, 1, Ok(page)));
         assert!(store.applied.is_none());
+    }
+
+    #[test]
+    fn select_all_skips_invalid_and_attempted_entries_and_unknown_results_survive_a_refresh() {
+        let mut store = DlqStore::default();
+        let request = store.apply(query(), 0).unwrap();
+        let mut page = page();
+        let attempted = page.rows[0].target.clone().unwrap();
+        let mut invalid = page.rows[1].clone();
+        invalid.metadata.identity.message_id = "invalid".into();
+        invalid.target = Err(DlqIdentityError::Conflict);
+        page.rows.push(invalid);
+        store.finish(&request, 0, Ok(page.clone()));
+        store.select_all();
+        assert_eq!(store.selected.len(), 2);
+        assert_eq!(store.unknown_before(&store.targets()), 0);
+        let result = DlqBatchResult {
+            entries: vec![DlqEntryResult {
+                target: attempted,
+                attempt: DlqAttempt {
+                    state: DlqEntryState::Unknown,
+                    receipt: None,
+                },
+            }],
+        };
+        store.note_unknown(&result);
+        store.merge_results(result);
+        store.select_all();
+        assert_eq!(store.selected.len(), 1, "an attempted entry is locked on its page");
+        let refresh = store.begin(0).unwrap();
+        store.finish(&refresh, 0, Ok(page));
+        store.select_all();
+        assert_eq!(store.targets().len(), 2);
+        assert_eq!(store.unknown_before(&store.targets()), 1);
+        store.clear_context();
+        assert_eq!(store.unknown_before(&store.targets()), 0);
     }
 }

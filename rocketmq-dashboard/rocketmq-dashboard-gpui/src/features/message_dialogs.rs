@@ -36,7 +36,7 @@ use crate::{
 };
 
 /// The environment and the NameServer that an operation uses.
-fn connection_names(state: GlobalConnectionState) -> [(&'static str, Message); 2] {
+pub(super) fn connection_names(state: GlobalConnectionState) -> [(&'static str, Message); 2] {
     let environment = state.environments.and_then(|catalog| {
         catalog
             .profiles
@@ -57,18 +57,6 @@ fn connection_names(state: GlobalConnectionState) -> [(&'static str, Message); 2
                 .map_or_else(|| Message::text("not configured"), Message::raw),
         ),
     ]
-}
-
-pub(super) fn connection_message(state: GlobalConnectionState, revision: u64) -> Message {
-    let [(_, environment), (_, nameserver)] = connection_names(state);
-    Message::with_messages(
-        "Environment: %{environment} · NameServer: %{nameserver} · revision %{revision}",
-        [
-            ("environment", environment),
-            ("nameserver", nameserver),
-            ("revision", Message::raw(revision.to_string())),
-        ],
-    )
 }
 
 /// What is known after an attempt. Only `CR_SUCCESS` confirms that the client consumed the message.

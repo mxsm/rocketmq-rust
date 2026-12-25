@@ -16,10 +16,14 @@
 
 use crate::components::{
     detail_host::{self, DetailClose, DetailHost, DetailPage, DetailView},
-    table_columns::{self, OPEN, ResourceTable, TableColumns, number, text},
+    figures::grouped,
+    form_dialog::{CommandForm as _, single_line},
+    states::NoticeTone,
+    status_badge::{self, BadgeTone},
+    table_columns::{self, OPEN, ResourceTable, TableColumns, text},
     trace_timeline::format_time,
 };
-use crate::i18n::{placeholder, tr};
+use crate::i18n::{Message, placeholder, tr};
 #[path = "dlq_actions.rs"]
 mod actions;
 #[path = "dlq_render.rs"]
@@ -36,21 +40,22 @@ use crate::{
     state::{Loadable, UiError, UiErrorCode},
 };
 use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     Styled as _, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, WindowExt as _,
+    Disableable as _, WindowExt as _,
     button::Button,
     checkbox::Checkbox,
-    dialog::{Dialog, DialogButtonProps},
+    dialog::Dialog,
     input::{Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
     select::{SearchableVec, Select, SelectEvent, SelectState},
     table::{Column, TableDelegate, TableState},
 };
 use rocketmq_dashboard_common::{
-    ConnectionScope, ConsumerInventory, ConsumerObservationState, DlqQuery, DlqRow, MessageIdentity, MessagePageExtent,
+    ConnectionScope, ConsumerInventory, ConsumerObservationState, DlqBatchResult, DlqEntryResult, DlqQuery, DlqRow,
+    MessageIdentity, MessagePageExtent,
 };
 use std::collections::BTreeSet;
 
@@ -100,7 +105,7 @@ impl TableDelegate for DlqTable {
         row: usize,
         column: usize,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let item = &self.rows[row];
         let key = self.columns.column(column).key.as_ref();
@@ -108,6 +113,9 @@ impl TableDelegate for DlqTable {
             let owner = self.owner.clone();
             let identity = item.metadata.identity.clone();
             return div()
+                .h_full()
+                .flex()
+                .items_center()
                 .child(
                     Checkbox::new(("dlq-select", row))
                         .checked(self.selected.contains(&identity))
@@ -139,9 +147,12 @@ impl TableDelegate for DlqTable {
         let value = match key {
             "id" => {
                 let owner = self.owner.clone();
-                return table_columns::identifier(
+                let id = item.metadata.identity.message_id.clone();
+                let (start, end) = if self.columns.is_compact() { (8, 10) } else { (12, 12) };
+                return table_columns::shortened(
                     ("dlq-copy-row", row),
-                    item.metadata.identity.message_id.clone(),
+                    table_columns::short_id(&id, start, end),
+                    id.into(),
                     move |value, window, cx| {
                         let _ = owner.update(cx, |view, cx| {
                             view.access_task = Some(crate::components::protected_action::copy(
@@ -156,28 +167,28 @@ impl TableDelegate for DlqTable {
                     },
                 );
             }
-            "topic" => item.target.as_ref().map_or_else(
-                |error| tr(error.summary()).to_owned(),
-                |target| target.original().topic.clone(),
-            ),
-            "tags" => item
-                .metadata
-                .tags
-                .as_ref()
-                .map_or_else(|| tr("None").into(), |value| value.display()),
+            "topic" => match &item.target {
+                Ok(target) => target.original().topic.clone(),
+                // The detail gives the reason.
+                Err(_) => {
+                    return self
+                        .columns
+                        .cell_with(column, status_badge::dot(tr("Not recoverable"), BadgeTone::Warning, cx));
+                }
+            },
             "keys" => item
                 .metadata
                 .keys
                 .as_ref()
                 .map_or_else(|| tr("None").into(), |value| value.display()),
-            "retries" => item.metadata.reconsume_times.to_string(),
             "stored" => format_time(item.metadata.store_timestamp),
             _ => String::new(),
         };
         self.columns.cell(column, value)
     }
-    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        table_columns::empty(tr("No dead-letter messages returned for the applied page."), cx)
+    fn render_empty(&mut self, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
+        // The page explains an empty result.
+        div()
     }
 }
 
@@ -203,7 +214,12 @@ pub(crate) struct DlqView {
     batch_task: Option<Task<()>>,
     export_task: Option<Task<()>>,
     export_epoch: u64,
-    status: Option<crate::i18n::Message>,
+    /// The last recovery or export. It stays until the operator closes it or changes the page.
+    status: Option<(NoticeTone, Message)>,
+    /// Why the draft cannot be searched.
+    draft_error: Option<UiError>,
+    /// The panel shows the results of the recovery in place of the messages.
+    outcomes_shown: bool,
     _subscriptions: Vec<Subscription>,
 }
 impl DetailPage for DlqView {
@@ -226,44 +242,42 @@ impl DlqView {
     }
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
         let now = chrono::Utc::now();
-        let group = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(placeholder("Consumer Group (manual fallback)", window, cx))
-        });
+        let input = |hint: Option<&'static str>, value: String, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let input = InputState::new(window, cx).validate(single_line).default_value(value);
+                match hint {
+                    Some(hint) => input.placeholder(placeholder(hint, window, cx)),
+                    None => input,
+                }
+            })
+        };
+        let time = |time: chrono::DateTime<chrono::Utc>| time.format("%Y-%m-%d %H:%M:%S").to_string();
         let group_picker =
             cx.new(|cx| SelectState::new(SearchableVec::new(Vec::<String>::new()), None, window, cx).searchable(true));
-        let begin = cx.new(|cx| {
-            InputState::new(window, cx).default_value(
-                (now - chrono::TimeDelta::hours(3))
-                    .format("%Y-%m-%d %H:%M:%S")
-                    .to_string(),
-            )
-        });
-        let end = cx.new(|cx| InputState::new(window, cx).default_value(now.format("%Y-%m-%d %H:%M:%S").to_string()));
-        let message_id = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(placeholder("Optional physical or producer Message ID", window, cx))
-        });
-        let page_size = cx.new(|cx| InputState::new(window, cx).default_value("20"));
+        let group = input(Some("Consumer group"), String::new(), window, cx);
+        let begin = input(None, time(now - chrono::TimeDelta::hours(3)), window, cx);
+        let end = input(None, time(now), window, cx);
+        let message_id = input(Some("Optional"), String::new(), window, cx);
+        let page_size = input(None, "20".to_owned(), window, cx);
         let owner = cx.entity().downgrade();
         let table = cx.new(|cx| {
             TableState::new(
                 DlqTable {
                     columns: TableColumns::new(
                         [
-                            text("select", "Select", 66.),
-                            text("actions", "Actions", 80.),
-                            text("id", "DLQ Message ID", 260.),
-                            text("topic", "Original Topic", 180.),
-                            text("tags", "Tags", 100.),
+                            text("select", "", 48.),
+                            text("id", "Message ID", 286.),
+                            text("topic", "Original Topic", 176.),
+                            text("stored", "Stored (UTC)", 176.),
                             text("keys", "Keys", 120.),
-                            number("retries", "Retries", 80.),
-                            text("stored", "Stored UTC", 180.),
+                            text("actions", "Actions", 90.),
                         ],
                         cx,
                     )
                     .with_compact([
-                        text("select", "Select", 66.),
-                        text("id", "DLQ Message ID", 180.),
-                        text("stored", "Stored UTC", 180.),
+                        text("select", "", 48.),
+                        text("id", "Message ID", 210.),
+                        text("stored", "Stored (UTC)", 176.),
                         OPEN,
                     ]),
                     rows: Vec::new(),
@@ -275,14 +289,15 @@ impl DlqView {
                 window,
                 cx,
             )
+            .col_selectable(false)
         });
         let mut subscriptions = [&group, &begin, &end, &message_id, &page_size]
             .into_iter()
             .map(|input| {
-                cx.subscribe_in(input, window, |view, _, event, window, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        view.edit(window, cx);
-                    }
+                cx.subscribe_in(input, window, |view, _, event, window, cx| match event {
+                    InputEvent::Change => view.edit(window, cx),
+                    InputEvent::PressEnter { .. } => view.search(window, cx),
+                    _ => {}
                 })
             })
             .collect::<Vec<_>>();
@@ -317,6 +332,8 @@ impl DlqView {
             export_task: None,
             export_epoch: 0,
             status: None,
+            draft_error: None,
+            outcomes_shown: false,
             _subscriptions: subscriptions,
         }
     }
@@ -341,7 +358,7 @@ impl DlqView {
         self.store.clear_reads();
         self.cancel_export();
         self.close_sensitive(window, cx);
-        self.status = None;
+        self.reset_feedback();
         self.sync_table(cx);
         cx.notify();
     }
@@ -350,9 +367,17 @@ impl DlqView {
         self.store.edit();
         self.cancel_export();
         self.close_sensitive(window, cx);
-        self.status = None;
+        self.reset_feedback();
         self.sync_table(cx);
         cx.notify();
+    }
+    fn reset_feedback(&mut self) {
+        self.outcomes_shown = false;
+        self.draft_error = None;
+        // A running recovery does not depend on the page.
+        if self.batch_task.is_none() {
+            self.status = None;
+        }
     }
     fn cancel_export(&mut self) {
         self.export_epoch = self.export_epoch.saturating_add(1);
@@ -369,8 +394,11 @@ impl DlqView {
             self.load_groups(window, cx);
         }
     }
+    fn is_direct(&self) -> bool {
+        self.services.connection_state().config.scope == ConnectionScope::NameServer
+    }
     fn require_group_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.services.connection_state().config.scope == ConnectionScope::NameServer {
+        if self.is_direct() {
             return true;
         }
         self.group_task = None;
@@ -458,7 +486,7 @@ impl DlqView {
                 }
             }
             Err(error) => {
-                self.status = Some(error.summary().into());
+                self.draft_error = Some(error);
                 cx.notify();
             }
         }
@@ -491,7 +519,7 @@ impl DlqView {
         }
     }
     fn start_query(&mut self, request: DlqRequest, window: &mut Window, cx: &mut Context<Self>) {
-        self.status = None;
+        self.reset_feedback();
         self.sync_table(cx);
         let services = self.services.clone();
         self.query_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -505,19 +533,22 @@ impl DlqView {
         }));
         cx.notify();
     }
+    /// Rows that a failed refresh kept are not selectable, because their page is not confirmed.
+    fn can_select(&self) -> bool {
+        self.batch_task.is_none() && matches!(self.store.rows, Loadable::Ready(_))
+    }
     fn sync_table(&self, cx: &mut Context<Self>) {
         let rows = self.store.rows.value().map_or_else(Vec::new, |page| page.rows.clone());
         let selectable = rows
             .iter()
-            .filter(|row| self.store.selectable(&row.metadata.identity))
+            .filter(|row| self.can_select() && self.store.selectable(&row.metadata.identity))
             .map(|row| row.metadata.identity.clone())
             .collect();
         table_columns::update_rows(&self.table, cx, |table| {
             table.rows = rows;
             table.selected = self.store.selected.clone();
             table.selectable = selectable;
-            table.loading = self.batch_task.is_some()
-                || matches!(self.store.rows, Loadable::InitialLoading | Loadable::Refreshing(_));
+            table.loading = matches!(self.store.rows, Loadable::InitialLoading | Loadable::Refreshing(_));
         });
     }
     fn open_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -528,7 +559,7 @@ impl DlqView {
         table_columns::select(&self.table, &row.metadata.identity, cx);
         let reason = row.target.as_ref().map_or_else(
             |error| error.summary(),
-            |_| "Use Review selected on the DLQ page to recover the verified original Topic, Group and Message ID.",
+            |_| "Select the message in the list and choose “Recover…” to send its original to the group again.",
         );
         let detail = cx.new(|_| MessageDetail::read_only(self.services.clone(), self.revision, row.metadata, reason));
         self.detail = Some(detail.clone());

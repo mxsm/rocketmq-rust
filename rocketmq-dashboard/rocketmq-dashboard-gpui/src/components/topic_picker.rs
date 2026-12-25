@@ -15,8 +15,8 @@
 //! Searchable Topic candidates shared by resource workspaces; manual input stays caller-owned.
 
 use gpui::{
-    App, AppContext as _, ClickEvent, Div, Entity, InteractiveElement as _, ParentElement as _, Styled as _, Window,
-    div,
+    App, AppContext as _, ClickEvent, Div, Entity, InteractiveElement as _, ParentElement as _, Stateful, Styled as _,
+    Window, div,
 };
 use gpui_component::{
     Disableable as _, IconName,
@@ -60,29 +60,28 @@ pub(crate) fn with_refresh(
     enabled: bool,
     refresh: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
+    let refresh = Button::new((name, 2_usize))
+        .debug_selector(move || format!("{name}-topics-refresh"))
+        .tooltip(tr("Refresh Topics"))
+        .disabled(!enabled)
+        .loading(matches!(topics, Loadable::InitialLoading | Loadable::Refreshing(_)))
+        .on_click(refresh);
+    let picker = div()
+        .id((name, 1_usize))
+        .debug_selector(move || format!("{name}-topic-picker"))
+        .child(render(state));
+    refreshable(picker, refresh)
+}
+
+/// A picker next to the button that reads its entries again.
+pub(crate) fn refreshable(picker: Stateful<Div>, refresh: Button) -> Div {
     div()
         .w_full()
         .flex()
         .items_center()
         .gap_1()
-        .child(
-            div()
-                .id((name, 1_usize))
-                .debug_selector(move || format!("{name}-topic-picker"))
-                .flex_1()
-                .min_w_0()
-                .child(render(state)),
-        )
-        .child(
-            Button::new((name, 2_usize))
-                .debug_selector(move || format!("{name}-topics-refresh"))
-                .icon(IconName::Redo)
-                .tooltip(tr("Refresh Topics"))
-                .ghost()
-                .disabled(!enabled)
-                .loading(matches!(topics, Loadable::InitialLoading | Loadable::Refreshing(_)))
-                .on_click(refresh),
-        )
+        .child(picker.flex_1().min_w_0())
+        .child(refresh.icon(IconName::Redo).ghost())
 }
 
 /// Says why a Topic can be missing from the picker.

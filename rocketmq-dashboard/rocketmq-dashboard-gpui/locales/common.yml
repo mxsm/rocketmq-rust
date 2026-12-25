@@ -47,7 +47,6 @@ _version: 2
 "Reset": {zh-CN: "重置"}
 "Retry": {zh-CN: "重试"}
 "Search": {zh-CN: "搜索"}
-"Select": {zh-CN: "选择"}
 "Sign in": {zh-CN: "登录"}
 "Sign out": {zh-CN: "退出登录"}
 "Slow consumer Broker ID": {zh-CN: "慢消费 Broker ID"}
