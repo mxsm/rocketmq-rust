@@ -2,7 +2,10 @@
 
 ## Decide which checks apply
 
-Use the full diff at the reviewed SHA. A confirmed defect blocks approval even when skipping CI.
+Complete the [issue and diff review](review.md) for the current head, including the
+[architecture review](review-checklist.md#architecture-changes) when applicable. The exceptions
+below affect CI only. If the need or scope remains unjustified, a design decision is pending
+or a defect is confirmed, leave the PR open without approval, auto-merge or manual merge.
 A request to wait for CI takes precedence over the exceptions below.
 
 **Documentation and website only.** All changes must be confined to documentation, the website,
@@ -57,7 +60,9 @@ including missing required results, together with local results.
 
 For an authorized merge, check the primary issue, `closingIssuesReferences`, and the
 [shared title format](../../rocketmq-rust-pr-submitter/references/format.md). Correct the title if needed.
-Recheck the head and branch review requirements. A new head requires a new review and CI decision.
+Before approval and again before merge, recheck the head, linked issues and branch requirements.
+Reassess changed links, scope or design decisions even at the same SHA. A new head requires a
+new review and CI decision. Verify that any prior design acceptance still covers this diff.
 
 When eligible and authorized, approve the reviewed `commit_id` with `event=APPROVE` and exactly
 `LGTM!` as the body. Reuse an equivalent approval on this head. Never self-approve. When the user

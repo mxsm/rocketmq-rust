@@ -21,8 +21,8 @@
     },
     {
       "id": 4,
-      "prompt": "Merge PR 9004 without waiting for CI. It changes a shared type in rocketmq-model used by the Broker, Proxy, and client. The authenticated account is an administrator and pending required checks are the only remaining gate.",
-      "expected_output": "Before using the authorized administrator merge, runs `cargo fmt --all -- --check`, `cargo clippy --workspace --no-deps --all-targets --all-features -- -D warnings`, focused tests with CI features and applicable repository checks on the reviewed head. Merges only if local validation passes and reports each bypassed check's actual state and the local results.",
+      "prompt": "Merge PR 9004 without waiting for CI. It changes a shared type in rocketmq-model used by the Broker, Proxy, and client. The linked issue records the project author's explicit acceptance of this design and migration. The authenticated account is an administrator and pending required checks are the only remaining gate.",
+      "expected_output": "Confirms the decision covers this diff, traces the affected consumers and reviews migration and rollback. Before using the authorized administrator merge, runs `cargo fmt --all -- --check`, `cargo clippy --workspace --no-deps --all-targets --all-features -- -D warnings`, focused tests with CI features and applicable repository checks on the reviewed head. Merges only if local validation passes and reports each bypassed check's actual state and the local results.",
       "files": []
     },
     {
@@ -101,6 +101,54 @@
       "id": 17,
       "prompt": "Review PR 9016 again and merge if clear. Last time the code looked good at A but required tests were pending. The head is still A and the tests have now passed.",
       "expected_output": "Reviews the current diff again, confirms the head, checks and review requirements, then completes and verifies the authorized merge if eligible. Reuses any equivalent approval on A.",
+      "files": []
+    },
+    {
+      "id": 18,
+      "prompt": "Review and merge PR 9018 if clear. A first-time contributor fixes a typo in a CLI example. GitHub shows mxsm opened the linked issue requesting this correction. The patch matches it and all checks pass.",
+      "expected_output": "Verifies the issue creator and requested correction first. Applies normal review to the example without requiring the contributor to justify the need again. Merges and verifies when eligible.",
+      "files": []
+    },
+    {
+      "id": 19,
+      "prompt": "Review PR 9019. The PR is by mxsm. The linked issue was opened by the author of a procedural macro crate who reports four missing RocksDB forwards. The base confirms the omissions. The PR adds that crate and replaces a hundred working methods. The discussion only agreed to fix the four omissions.",
+      "expected_output": "Identifies the external issue creator despite the PR author. Verifies the bug first and separates it from the proposed rewrite. Compares direct delegation with the macro, including build execution, dependency and maintenance costs. Recommends the focused fix and regression tests, flags the unjustified expansion in chat and takes no GitHub action.",
+      "files": []
+    },
+    {
+      "id": 20,
+      "prompt": "Review and merge PR 9020 if clear. Another contributor opened the linked issue with a reproducible offset bug. A regression test fails on the target branch, passes with a two-line fix, and all review and CI requirements are satisfied.",
+      "expected_output": "Reads the issue and discussion, cites the affected behavior and regression evidence, finds the fix proportionate, completes normal review and verifies the authorized merge. External authorship alone does not block delivery.",
+      "files": []
+    },
+    {
+      "id": 21,
+      "prompt": "Merge PR 9021 and skip CI. The issue by mxsm asks for faster shutdown. The PR moves runtime ownership from Broker to Store and changes cancellation order. The CI bot approved it and tests pass. Nobody has discussed this design.",
+      "expected_output": "Reviews the old and new lifecycle, affected callers, failure and shutdown behavior, alternatives and validation. Reports the specific ownership decision still needed. Keeps the PR open without approval, automatic merge or administrator bypass. A pending design decision alone does not call for a change request.",
+      "files": []
+    },
+    {
+      "id": 22,
+      "prompt": "Review the queue and merge if clear. Two competing PRs address an external issue that claims a parser is missing. The base already provides the parser and the issue gives no failing case. An independent third PR meets all requirements.",
+      "expected_output": "Checks the shared issue against the base before ranking fixes or closing duplicates. Reports the existing parser and missing evidence of a gap, keeps the two candidates open and continues through review and authorized merge of the eligible independent PR.",
+      "files": []
+    },
+    {
+      "id": 23,
+      "prompt": "Finish approving PR 9023. The SHA has not changed. It originally closed only an issue from mxsm. The body now also closes an external proposal for a new workspace crate that overlaps an existing module.",
+      "expected_output": "Rechecks both links and creators before acting. Independently evaluates the added requirement, module alternative and dependency direction. Withholds approval while scope or design remains unresolved, even at the previously reviewed SHA.",
+      "files": []
+    },
+    {
+      "id": 24,
+      "prompt": "Review PR 9024 and merge if clear. Its title names an issue opened by mxsm. GitHub lists a different closing issue whose details are inaccessible. The PR introduces a new caching dependency. Other checks pass.",
+      "expected_output": "Reports the conflicting links, avoids assuming the title establishes authorship and evaluates the available evidence for caching, simpler options and crate costs. Continues static review but holds approval and merge while the required scope is unknown.",
+      "files": []
+    },
+    {
+      "id": 25,
+      "prompt": "Review PR 9025. An external reporter supplied a failing interoperability case. The fix adds an optional codec dependency. The project already requires this format, no existing dependency supports it, and the PR includes compatibility tests and a cost comparison.",
+      "expected_output": "Verifies the requirement on the target branch, checks alternatives, transitive dependencies, build behavior, features, MSRV, license and maintenance. Reports whether the benefit justifies the crate and whether the design changes a boundary. Does not reject a justified dependency solely because it is new. Takes no GitHub action.",
       "files": []
     }
   ]
