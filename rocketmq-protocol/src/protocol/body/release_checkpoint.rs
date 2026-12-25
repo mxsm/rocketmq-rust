@@ -385,8 +385,11 @@ impl ReleaseCheckpointSetManifest {
     ///
     /// # Errors
     ///
-    /// Returns a typed validation error when schema, release identity, policy
-    /// version, fencing, membership, or any cross-artifact binding differs.
+    /// Returns an error for an unsupported schema, invalid identifiers, a zero
+    /// generation, policy version, fencing token or creation time, invalid member
+    /// manifests, an empty store list or duplicate store member IDs.
+    /// Each Controller and Store artifact must match the set ID, generation
+    /// and barrier ID.
     pub fn validate(&self) -> Result<(), ProtocolContractViolation> {
         if self.schema_version != RELEASE_CHECKPOINT_SCHEMA_VERSION {
             return Err(ProtocolContractViolation::CheckpointSchemaVersion {
