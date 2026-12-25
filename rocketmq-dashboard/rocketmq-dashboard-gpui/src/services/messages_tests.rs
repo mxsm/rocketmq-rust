@@ -192,3 +192,9 @@ fn message_admitted_consume_survives_dropped_waiter_while_query_cancels() {
     assert!(persisted.contains("message_consumed"));
     assert!(runtime.shutdown_runtime_blocking().unwrap().is_healthy());
 }
+
+#[test]
+fn a_rejected_trace_request_is_a_validation_error() {
+    let rejected = trace_error(ProviderFailure::invalid_request("refused"));
+    assert_eq!(rejected.code(), UiErrorCode::Validation);
+}

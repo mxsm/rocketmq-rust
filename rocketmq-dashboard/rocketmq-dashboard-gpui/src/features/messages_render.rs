@@ -68,28 +68,16 @@ fn describe(query: &MessageSearchQuery) -> String {
 impl MessagesView {
     /// Says what the query needs or what limits its result.
     fn hint(&self) -> &'static str {
-        match &self.topic_candidates.state {
-            Loadable::InitialLoading => "Loading the Topics. You can already enter one.",
-            Loadable::Failed { previous: None, .. } => "Topics could not be listed. Enter the Topic.",
-            state
-                if state
-                    .value()
-                    .is_some_and(|inventory| !inventory.completeness.is_complete()) =>
-            {
-                "Some Topics could not be listed. Enter a Topic that is missing."
+        topic_picker::hint(&self.topic_candidates.state).unwrap_or(match self.mode {
+            MessageSearchMode::TopicRange => {
+                "Each page is a scan of the Broker queues and is sorted by stored time. The total is not known."
             }
-            _ => match self.mode {
-                MessageSearchMode::TopicRange => {
-                    "Each page is a scan of the Broker queues and is sorted by stored time. The total is not known."
-                }
-                MessageSearchMode::Key => "A Key search returns at most 64 messages.",
-                MessageSearchMode::MessageId => "Use the physical ID or the ID that the producer assigned.",
-            },
-        }
+            MessageSearchMode::Key => "A Key search returns at most 64 messages.",
+            MessageSearchMode::MessageId => "Use the physical ID or the ID that the producer assigned.",
+        })
     }
 
     fn render_query(&self, direct: bool, cx: &mut Context<Self>) -> Div {
-        let palette = cx.palette();
         let selected = MODES.iter().position(|(mode, ..)| *mode == self.mode);
         let tabs = TabBar::new("message-modes")
             .underline()
@@ -101,38 +89,14 @@ impl MessagesView {
                 }
             }));
         let range = self.mode == MessageSearchMode::TopicRange;
-        let picker = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(
-                div()
-                    .id("message-topic-picker")
-                    .debug_selector(|| "message-topic-picker".into())
-                    .flex_1()
-                    .min_w_0()
-                    .child(topic_picker::render(&self.topic_picker)),
-            )
-            .child(
-                Button::new("message-topics-refresh")
-                    .debug_selector(|| "message-topics-refresh".into())
-                    .icon(IconName::Redo)
-                    .tooltip(tr("Refresh Topics"))
-                    .ghost()
-                    .disabled(!direct)
-                    .loading(matches!(
-                        self.topic_candidates.state,
-                        Loadable::InitialLoading | Loadable::Refreshing(_)
-                    ))
-                    .on_click(cx.listener(|view, _, window, cx| view.load_topics(window, cx))),
-            );
+        let picker = topic_picker::with_refresh(
+            "message",
+            &self.topic_picker,
+            &self.topic_candidates.state,
+            direct,
+            cx.listener(|view, _, window, cx| view.load_topics(window, cx)),
+        );
         let fields = div()
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .items_end()
-            .gap_3()
             .child(field("Listed Topics", picker, cx))
             .child(field("Topic", Input::new(&self.topic), cx))
             .map(|fields| match self.mode {
@@ -177,26 +141,12 @@ impl MessagesView {
                     .on_click(cx.listener(|view, _, window, cx| view.search(window, cx))),
             );
         let footer = div()
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(match &self.draft_error {
-                Some(error) => div()
-                    .debug_selector(|| "message-query-error".to_owned())
-                    .flex_1()
-                    .min_w(px(260.))
-                    .text_sm()
-                    .text_color(palette.danger.base)
-                    .child(error.localized_summary()),
-                None => div()
-                    .flex_1()
-                    .min_w(px(260.))
-                    .text_xs()
-                    .text_color(palette.auxiliary_text)
-                    .child(tr(self.hint())),
-            })
+            .child(list_panel::query_hint(
+                "message",
+                self.draft_error.as_ref(),
+                self.hint(),
+                cx,
+            ))
             .when(range, |footer| {
                 footer.children(RANGES.map(|(minutes, label)| {
                     Button::new(("message-range", minutes as usize))
@@ -207,45 +157,7 @@ impl MessagesView {
                         .on_click(cx.listener(move |view, _, window, cx| view.choose_range(minutes, window, cx)))
                 }))
             });
-        list_panel::surface(
-            None,
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .w_full()
-                        .px_4()
-                        .pt_1()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .border_b_1()
-                        .border_color(palette.rule)
-                        .child(tabs)
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(palette.auxiliary_text)
-                                .child(tr("NameServer Direct")),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .p_4()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(fields)
-                        .child(footer),
-                ),
-            None,
-            cx,
-        )
+        list_panel::query_card(tabs, fields, footer, cx)
     }
 
     /// Explains a result without rows.

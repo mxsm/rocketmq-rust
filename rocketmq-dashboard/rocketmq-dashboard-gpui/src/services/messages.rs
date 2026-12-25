@@ -290,6 +290,13 @@ fn query_error(error: ProviderFailure) -> UiError {
 }
 
 fn trace_error(error: ProviderFailure) -> UiError {
+    if error.is_invalid_request() {
+        return UiError::new(
+            "The request was not accepted. Check the Topic, the Message ID and the Trace Topic.",
+            UiErrorCode::Validation,
+            false,
+        );
+    }
     let summary = "Unable to read Trace records for the selected message.";
     let retryable = error.is_retryable();
     match error.into_operational() {

@@ -352,7 +352,15 @@ impl MessageDetail {
                             .on_click(cx.listener(|detail, _, _, cx| detail.load_trace(cx))),
                     ),
             )
-            .child(trace_timeline::render(&self.trace.state, cx))
+            .child(trace_timeline::render(
+                &self.trace.state,
+                (
+                    "The Trace Topic was changed",
+                    "Select “Reload Trace” to read the records from it.",
+                ),
+                cx.listener(|detail, _, _, cx| detail.load_trace(cx)),
+                cx,
+            ))
     }
 }
 
