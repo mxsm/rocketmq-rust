@@ -80,6 +80,10 @@ impl MessageDetail {
         detail.consume_disabled_reason = Some(reason);
         detail
     }
+    pub fn set_consume_disabled(&mut self, reason: Option<&'static str>, cx: &mut Context<Self>) {
+        self.consume_disabled_reason = reason;
+        cx.notify();
+    }
     pub(super) fn load_payload(&mut self, cx: &mut Context<Self>) {
         if self.services.current_session() != self.session_owner {
             return;

@@ -390,7 +390,11 @@ fn message_detail_cache_and_real_consume_confirmation_cancel_and_double_click(cx
     draw(&root, cx);
     click(cx, "message-consume");
     draw(&root, cx);
-    click(cx, "message-consume-cancel");
+    // A missing group is an error of the form. Nothing is sent and the form stays open.
+    click(cx, "message-consume-confirm");
+    draw(&root, cx);
+    assert!(cx.debug_bounds("message-consume-result").is_some());
+    click(cx, "message-consume-close");
     assert!(backend.calls().consume.is_empty());
     draw(&root, cx);
     click(cx, "message-consume");
@@ -415,6 +419,7 @@ fn message_detail_cache_and_real_consume_confirmation_cancel_and_double_click(cx
     click(cx, "message-consume-confirm");
     assert!(started.try_recv().is_ok());
     draw(&root, cx);
+    assert!(cx.debug_bounds("message-consume-unavailable-reason").is_some());
     click(cx, "message-consume-confirm");
     assert_eq!(backend.calls().consume.len(), 1);
     cx.simulate_keystrokes("escape");
@@ -435,8 +440,10 @@ fn message_detail_cache_and_real_consume_confirmation_cancel_and_double_click(cx
     assert_eq!(command.scope, ConnectionScope::NameServer);
     cx.update(|_, app| {
         let view = messages.read(app);
-        assert!(view.status.as_ref().unwrap().to_string().contains("CR_LATER"));
-        assert!(view.status.as_ref().unwrap().to_string().contains("success: false"));
+        let (identity, outcome) = view.consumed.as_ref().unwrap();
+        assert_eq!(identity, &row().identity);
+        assert_eq!(outcome.state, ConsumeState::NotConfirmed);
+        assert!(view.unknown_attempts.is_empty());
         assert!(view.mutation_task.is_none());
     });
 }
@@ -655,4 +662,58 @@ fn message_detail_names_truncated_content_copies_the_shown_text_and_retries_a_fa
     // A changed query drops the content.
     set_topic(&messages, "other", cx);
     assert!(!cx.read(|app| detail.read(app).has_payload()));
+}
+
+#[gpui::test]
+fn an_unknown_consume_result_outlives_its_dialog_and_warns_before_the_next_attempt(cx: &mut gpui::TestAppContext) {
+    let backend = Arc::new(FakeMessageBackend::default());
+    let (root, messages, cx) = open(cx, backend.clone());
+    set_topic(&messages, "orders", cx);
+    for (attempt, expected) in [(1, ConsumeState::Unknown), (2, ConsumeState::Confirmed)] {
+        backend.queue_query(Ok(page()));
+        draw(&root, cx);
+        click(cx, "message-search");
+        // An earlier result stays on the page while another query runs.
+        assert_eq!(cx.read(|app| messages.read(app).consumed.is_some()), attempt == 2);
+        draw(&root, cx);
+        click(cx, "message-open-row-0");
+        draw(&root, cx);
+        click(cx, "message-consume");
+        draw(&root, cx);
+        let form = cx.read(|app| messages.read(app).consume_form.clone().unwrap());
+        cx.read(|app| assert_eq!(form.read(app).repeats_unknown_attempt(), attempt == 2));
+        cx.update(|window, app| {
+            form.update(app, |form, cx| {
+                form.group
+                    .update(cx, |input, cx| input.set_value("group-a", window, cx))
+            })
+        });
+        cx.run_until_parked();
+        backend.queue_consume(if attempt == 1 {
+            Err(UiError::new("Unconfirmed.", UiErrorCode::Connection, false))
+        } else {
+            Ok(MessageConsumeReceipt {
+                code: MessageConsumeCode::Success,
+                reported_success: true,
+                remark_returned: false,
+            })
+        });
+        draw(&root, cx);
+        click(cx, "message-consume-confirm");
+        draw(&root, cx);
+        // Enter must not send the command again.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(backend.calls().consume.len(), attempt);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.read(|app| {
+            let view = messages.read(app);
+            assert!(view.consume_form.is_none());
+            assert_eq!(view.consumed.as_ref().unwrap().1.state, expected);
+        });
+    }
+    draw(&root, cx);
+    click(cx, "message-consume-dismiss");
+    assert!(cx.read(|app| messages.read(app).consumed.is_none()));
 }

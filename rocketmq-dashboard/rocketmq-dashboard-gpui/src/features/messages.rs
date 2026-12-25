@@ -16,11 +16,11 @@
 
 use crate::components::{
     figures::grouped,
-    form_dialog::single_line,
+    form_dialog::{CommandForm as _, form_dialog, single_line},
     table_columns::{self, OPEN, ResourceTable, TableColumns, text},
     trace_timeline::format_time,
 };
-use crate::i18n::{Message, editable_dialog_title, placeholder, tr};
+use crate::i18n::{placeholder, tr};
 use crate::{
     components::{
         detail_host::{self, DetailHost, DetailPage, DetailView},
@@ -29,7 +29,7 @@ use crate::{
     features::dashboard_store::ResourceSlot,
     features::{
         message_detail::{MessageDetail, MessageDetailIntent},
-        message_dialogs::{MessageConsumeForm, connection_message, receipt_message},
+        message_dialogs::{ConsumeOutcome, ConsumeState, MessageConsumeForm},
         messages_store::{MessageQueryRequest, MessageSearchMode, MessagesStore},
     },
     services::{AppServices, messages::MessageRequestScope},
@@ -41,13 +41,14 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, WindowExt as _,
-    button::Button,
-    dialog::{Dialog, DialogButtonProps},
+    dialog::Dialog,
     input::{InputEvent, InputState},
     select::SelectEvent,
     table::{Column, TableDelegate, TableState},
 };
-use rocketmq_dashboard_common::{ConnectionScope, MessageMetadataRow, MessageSearchQuery, TopicInventory};
+use rocketmq_dashboard_common::{
+    ConnectionScope, MessageIdentity, MessageMetadataRow, MessageSearchQuery, TopicInventory,
+};
 
 struct MessageTable {
     columns: TableColumns,
@@ -77,7 +78,7 @@ impl MessageTable {
 }
 
 impl ResourceTable for MessageTable {
-    type Key = rocketmq_dashboard_common::MessageIdentity;
+    type Key = MessageIdentity;
 
     fn columns_mut(&mut self) -> &mut TableColumns {
         &mut self.columns
@@ -120,7 +121,7 @@ impl TableDelegate for MessageTable {
             if self.columns.key(column) == "id" {
                 let owner = self.owner.clone();
                 // Messages of one Broker differ only at the end of their IDs.
-                let (start, end) = if self.columns.is_compact() { (8, 10) } else { (14, 14) };
+                let (start, end) = if self.columns.is_compact() { (8, 10) } else { (12, 12) };
                 let shown = table_columns::short_id(&value, start, end);
                 return table_columns::shortened(
                     ("message-copy-row", row),
@@ -178,8 +179,10 @@ pub struct MessagesView {
     // execution and audit completion if sign-out destroys this page and drops the receiver.
     mutation_task: Option<Task<()>>,
     mutation_epoch: u64,
-    /// Result of the last direct consumption.
-    status: Option<Message>,
+    /// State of the last direct consumption. It stays until the operator closes it.
+    consumed: Option<(MessageIdentity, ConsumeOutcome)>,
+    /// Messages that a client can have consumed without a known result.
+    unknown_attempts: Vec<MessageIdentity>,
     /// Why the draft cannot be searched.
     draft_error: Option<UiError>,
 }
@@ -301,7 +304,8 @@ impl MessagesView {
             query_task: None,
             mutation_task: None,
             mutation_epoch: 0,
-            status: None,
+            consumed: None,
+            unknown_attempts: Vec::new(),
             draft_error: None,
         }
     }
@@ -314,7 +318,8 @@ impl MessagesView {
         self.query_task = None;
         self.store.clear_context();
         self.close_sensitive(window, cx);
-        self.status = None;
+        self.consumed = None;
+        self.unknown_attempts.clear();
         self.draft_error = None;
         for input in [&self.topic, &self.key, &self.message_id] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
@@ -403,7 +408,6 @@ impl MessagesView {
         self.query_task = None;
         self.store.edit_draft();
         self.close_sensitive(window, cx);
-        self.status = None;
         self.draft_error = None;
         self.sync_table(cx);
         cx.notify();
@@ -491,7 +495,6 @@ impl MessagesView {
     }
     fn start_query(&mut self, request: MessageQueryRequest, window: &mut Window, cx: &mut Context<Self>) {
         let services = self.services.clone();
-        self.status = None;
         self.draft_error = None;
         self.sync_table(cx);
         self.query_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -542,6 +545,7 @@ impl MessagesView {
             }),
         );
         self.detail = Some(detail.clone());
+        self.sync_consume_action(cx);
         detail_host::open(
             self,
             DetailView::new(|| tr("Message details").into(), px(680.), move |_, _| detail.clone()).filling(),
@@ -557,56 +561,46 @@ impl MessagesView {
         let Some(row) = self.store.selected.as_ref() else {
             return;
         };
+        // The dialog keeps the identity that the Broker verified. A later selection cannot change it.
+        let identity = row.identity.clone();
         let state = self.services.connection_state();
-        let scope = state.config.scope;
-        let connection = connection_message(state, self.revision);
-        let form = cx.new(|cx| MessageConsumeForm::new(row.identity.clone(), scope, connection, window, cx));
+        let unknown_before = self.unknown_attempts.contains(&identity);
+        let form = cx.new(|cx| MessageConsumeForm::new(identity, state, unknown_before, window, cx));
         self.consume_form = Some(form.clone());
         let owner = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog: Dialog, _, _| {
+        window.open_dialog(cx, move |dialog: Dialog, window, cx| {
             let submit = owner.clone();
             let close = owner.clone();
-            let footer = form.clone();
             let clear = form.clone();
-            dialog
-                .title(editable_dialog_title("Confirm direct consume"))
-                .confirm()
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text(tr("Consume once"))
-                        .cancel_text(tr("Close")),
-                )
-                .child(form.clone())
-                .footer(move |ok, cancel, window, cx| {
-                    vec![
-                        div()
-                            .debug_selector(|| "message-consume-cancel".into())
-                            .child(cancel(window, cx)),
-                        div()
-                            .debug_selector(|| "message-consume-confirm".into())
-                            .child(if footer.read(cx).submitted {
-                                Button::new("message-consume-submitted")
-                                    .label(tr("Submitted"))
-                                    .disabled(true)
-                                    .into_any_element()
-                            } else {
-                                ok(window, cx)
-                            }),
-                    ]
-                })
-                .on_ok(move |_, window, cx| {
+            form_dialog(
+                "message-consume",
+                dialog,
+                &form,
+                move |_, window, cx| {
                     let _ = submit.update(cx, |view, cx| view.submit_consume(window, cx));
-                    false
-                })
-                .on_close(move |_, window, cx| {
+                },
+                move |_, window, cx| {
                     clear.update(cx, |form, cx| form.clear(window, cx));
                     let _ = close.update(cx, |view, cx| {
                         view.consume_form = None;
                         cx.notify();
                     });
-                })
+                },
+                window,
+                cx,
+            )
         });
         cx.notify();
+    }
+    /// A running attempt blocks another one, also for a message that is opened later.
+    fn sync_consume_action(&self, cx: &mut Context<Self>) {
+        let reason = self
+            .mutation_task
+            .is_some()
+            .then_some("Another direct consumption is still running.");
+        if let Some(detail) = &self.detail {
+            detail.update(cx, |detail, cx| detail.set_consume_disabled(reason, cx));
+        }
     }
     fn submit_consume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mutation_task.is_some() {
@@ -615,16 +609,13 @@ impl MessagesView {
         let Some(form) = self.consume_form.clone() else {
             return;
         };
-        if form.read(cx).submitted {
+        if form.read(cx).is_submitted() {
             return;
         }
         let command = match form.read(cx).command(cx) {
             Ok(command) => command,
             Err(error) => {
-                form.update(cx, |form, cx| {
-                    form.status = Some(error.summary().into());
-                    cx.notify();
-                });
+                form.update(cx, |form, cx| form.reject(&error, cx));
                 return;
             }
         };
@@ -633,37 +624,27 @@ impl MessagesView {
             revision: self.revision,
             epoch: self.mutation_epoch,
         };
-        form.update(cx, |form, cx| {
-            form.submitted = true;
-            form.status = Some("Direct consume is executing…".into());
-            cx.notify();
-        });
+        form.update(cx, |form, cx| form.submitted(cx));
+        let identity = command.identity.clone();
+        self.consumed = Some((identity.clone(), ConsumeOutcome::running()));
         let services = self.services.clone();
         self.mutation_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = services.consume_message(scope, command).await;
+            let outcome = ConsumeOutcome::new(&services.consume_message(scope, command).await);
             let _ = this.update_in(cx, |view, _, cx| {
                 view.mutation_task = None;
+                view.sync_consume_action(cx);
                 cx.notify();
                 if view.revision != scope.revision {
                     return;
                 }
-                let status = match result {
-                    Ok(receipt) => receipt_message(receipt),
-                    Err(error) => error.summary().into(),
-                };
-                view.status = Some(status.clone());
-                if view
-                    .consume_form
-                    .as_ref()
-                    .is_some_and(|current| current.entity_id() == form.entity_id())
-                {
-                    form.update(cx, |form, cx| {
-                        form.status = Some(status);
-                        cx.notify();
-                    });
+                if outcome.state == ConsumeState::Unknown && !view.unknown_attempts.contains(&identity) {
+                    view.unknown_attempts.push(identity.clone());
                 }
+                view.consumed = Some((identity, outcome.clone()));
+                form.update(cx, |form, cx| form.finish(outcome, cx));
             });
         }));
+        self.sync_consume_action(cx);
         cx.notify();
     }
 }

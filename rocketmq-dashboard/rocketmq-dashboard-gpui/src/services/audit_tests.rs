@@ -372,6 +372,62 @@ fn audit_business_success_survives_terminal_write_failure_and_retry_never_replay
 }
 
 #[test]
+fn audit_repair_after_a_direct_consumption_never_consumes_again() {
+    use crate::services::messages::{MessageRequestScope, test_support::FakeMessageBackend};
+    use rocketmq_dashboard_common::{
+        ConnectionScope, MessageConsumeCode, MessageConsumeCommand, MessageConsumeReceipt, MessageIdentity,
+    };
+    let mut fixture = Fixture::new();
+    let backend = Arc::new(FakeMessageBackend::default());
+    backend.queue_consume(Ok(MessageConsumeReceipt {
+        code: MessageConsumeCode::Success,
+        reported_success: true,
+        remark_returned: true,
+    }));
+    let (started, release, _finished) = backend.hold_next_consume();
+    fixture.services = fixture.services.with_message_backend(backend.clone());
+    fixture.runtime.block_on(async {
+        let command = MessageConsumeCommand {
+            identity: MessageIdentity {
+                topic: "orders".into(),
+                message_id: "7F00000100002A9F0000000000000001".into(),
+            },
+            consumer_group: "private-group".into(),
+            client_id: Some("private-client".into()),
+            scope: ConnectionScope::NameServer,
+        };
+        let scope = MessageRequestScope { revision: 0, epoch: 1 };
+        let mut waiter = Box::pin(fixture.services.consume_message(scope, command));
+        tokio::select! {
+            result = &mut waiter => panic!("operation finished before release: {result:?}"),
+            result = started => result.unwrap(),
+        }
+        let backup = fixture.directory.path().join("saved-config.json");
+        std::fs::rename(fixture.store.path(), &backup).unwrap();
+        std::fs::create_dir(fixture.store.path()).unwrap();
+        release.send(()).unwrap();
+        assert!(
+            waiter.await.unwrap().is_success(),
+            "the result does not depend on the audit"
+        );
+        assert!(fixture.services.audit_write_warning());
+        std::fs::remove_dir(fixture.store.path()).unwrap();
+        std::fs::rename(backup, fixture.store.path()).unwrap();
+        fixture.services.retry_audit_writes().await.unwrap();
+        fixture.services.retry_audit_writes().await.unwrap();
+        assert!(!fixture.services.audit_write_warning());
+    });
+    assert_eq!(backend.calls().consume.len(), 1);
+    let events = fixture.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].operation.action, AuditAction::MessageConsumed);
+    assert_eq!(events[0].outcome, AuditOutcome::Succeeded);
+    let file = std::fs::read_to_string(fixture.store.path()).unwrap();
+    assert!(!file.contains("private-group") && !file.contains("private-client"));
+    fixture.runtime.shutdown_runtime_blocking().unwrap();
+}
+
+#[test]
 fn audit_owned_shutdown_timeout_leaves_a_durable_unknown_request_without_replay() {
     let fixture = Fixture::new();
     let executed = Arc::new(AtomicUsize::new(0));

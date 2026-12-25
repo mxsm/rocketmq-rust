@@ -156,30 +156,41 @@ impl MessageDetail {
                         cx,
                     )),
             )
+            .child(self.render_consume(cx))
+    }
+
+    fn render_consume(&self, cx: &mut Context<Self>) -> Div {
+        let palette = cx.palette();
+        let action = Button::new("message-consume")
+            .label(tr("Consume directly…"))
+            .small()
+            .outline()
+            .disabled(self.consume_disabled_reason.is_some())
+            .debug_selector(|| "message-consume".into())
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(MessageDetailIntent::Consume)));
+        div()
+            .w_full()
+            .min_w_0()
+            .pt_4()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .border_t_1()
+            .border_color(palette.rule)
+            .child(figures::section(tr("Direct consumption"), Some(action), cx))
             .child(
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        Button::new("message-consume")
-                            .label(tr("Consume directly…"))
-                            .outline()
-                            .disabled(self.consume_disabled_reason.is_some())
-                            .debug_selector(|| "message-consume".into())
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(MessageDetailIntent::Consume))),
-                    )
-                    .children(self.consume_disabled_reason.map(|reason| {
-                        div()
-                            .flex_1()
-                            .min_w(px(200.))
-                            .whitespace_normal()
-                            .text_sm()
-                            .text_color(cx.palette().secondary_text)
+                    .w_full()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_sm()
+                    .text_color(palette.secondary_text)
+                    .map(|text| match self.consume_disabled_reason {
+                        Some(reason) => text
                             .debug_selector(|| "message-consume-unavailable-reason".into())
-                            .child(tr(reason))
-                    })),
+                            .child(tr(reason)),
+                        None => text.child(tr("Sends this message once to one client of a consumer group.")),
+                    }),
             )
     }
 
