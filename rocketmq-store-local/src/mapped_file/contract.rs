@@ -451,10 +451,9 @@ pub trait MappedFile {
     /// The committed position as an `i32`.
     fn get_committed_position(&self) -> i32;
 
-    /// Locks the mapped file into memory.
-    ///
-    /// This method prevents the mapped file from being paged out to swap space, ensuring it remains
-    /// in physical memory.
+    /// Attempts to lock the mapped file in memory. `DefaultMappedFile` logs
+    /// errors and silently skips rejected requests. Use [`Self::try_mlock`]
+    /// to check the result.
     fn mlock(&self);
 
     /// Locks the mapping into memory, returning `Ok(false)` when lifecycle admission is rejected.
@@ -463,10 +462,9 @@ pub trait MappedFile {
         Ok(true)
     }
 
-    /// Unlocks the mapped file from memory.
-    ///
-    /// This method reverses the effect of `mlock`, allowing the mapped file to be paged out to swap
-    /// space if necessary.
+    /// Attempts to unlock the mapped file. `DefaultMappedFile` logs errors
+    /// and silently skips rejected requests. Use [`Self::try_munlock`] to
+    /// check the result.
     fn munlock(&self);
 
     /// Unlocks the mapping, returning `Ok(false)` when lifecycle admission is rejected.
