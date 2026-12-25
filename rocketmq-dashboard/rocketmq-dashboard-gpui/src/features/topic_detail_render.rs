@@ -36,6 +36,7 @@ use crate::{
     },
     features::{
         audit_presentation::timestamp,
+        message_detail::DLQ_TOPIC_PREFIX,
         topics::{category_label, failure_text, message_type_badge, message_type_label, permission_label},
     },
     i18n::{tr, tr_format},
@@ -219,6 +220,23 @@ impl TopicDetail {
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(TopicDetailIntent::QueryMessages(query_topic.clone()));
             }));
+        let dlq = item
+            .identity
+            .as_str()
+            .strip_prefix(DLQ_TOPIC_PREFIX)
+            .map(|group| group.to_owned())
+            .map(|group| {
+                Button::new("query-topic-dlq")
+                    .debug_selector(|| "topic-query-dlq".to_owned())
+                    .label(tr("Find dead-letter messages"))
+                    .icon(IconName::ExternalLink)
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(TopicDetailIntent::QueryDlq(group.clone()));
+                    }))
+            });
+        let links = div().flex().flex_wrap().gap_1().child(query).children(dlq);
         column()
             .child(figures::strip(
                 [
@@ -228,7 +246,7 @@ impl TopicDetail {
                 ],
                 cx,
             ))
-            .child(figures::section(tr("Basic information"), Some(query), cx))
+            .child(figures::section(tr("Basic information"), Some(links), cx))
             .child(
                 div()
                     .flex()

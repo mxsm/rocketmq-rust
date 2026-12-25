@@ -201,14 +201,7 @@ impl RocketmqDashboard {
     fn open_search_target(&mut self, target: SearchTarget, window: &mut Window, cx: &mut Context<Self>) {
         match target {
             SearchTarget::Route(route) => self.select_from_drawer(route, window, cx),
-            SearchTarget::Producer(group) => {
-                self.select_from_drawer(AppRoute::Producers, window, cx);
-                if self.history.current() == &AppRoute::Producers {
-                    self.legacy_pages
-                        .producers
-                        .update(cx, |view, cx| view.select_topology_group(group, window, cx));
-                }
-            }
+            SearchTarget::Producer(group) => self.open_producer_group(&group, window, cx),
             SearchTarget::LookIn { kind, text } => {
                 let Some(page) = kind.page() else {
                     return;

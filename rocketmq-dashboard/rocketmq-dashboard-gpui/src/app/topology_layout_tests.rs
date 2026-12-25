@@ -18,7 +18,10 @@ use rocketmq_dashboard_common::{TopologyNode, TopologyNodeId, TopologySource};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use super::*;
-use crate::services::{AppServices, topology::test_support::FakeTopologyBackend};
+use crate::{
+    route::AppRoute,
+    services::{AppServices, topology::test_support::FakeTopologyBackend},
+};
 
 #[gpui::test]
 fn topology_header_retains_readable_width_and_separates_controls_after_window_resize(cx: &mut gpui::TestAppContext) {

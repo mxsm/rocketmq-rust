@@ -144,6 +144,11 @@ impl DlqView {
                 tr("“Search” applies the changes. “Refresh” repeats the earlier query."),
                 cx,
             )),
+            Loadable::Idle if self.store.applied.is_some() => Some(states::empty_state(
+                tr("The results are no longer shown"),
+                tr("Leaving the page removes them. “Refresh” repeats the last query."),
+                cx,
+            )),
             Loadable::Idle => Some(states::empty_state(
                 tr("No query yet"),
                 tr("Choose or enter a consumer group, then select “Search”."),

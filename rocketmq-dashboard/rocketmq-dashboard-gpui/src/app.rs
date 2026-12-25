@@ -27,6 +27,8 @@ mod consumers;
 mod dashboard_broker;
 #[path = "app/entry.rs"]
 mod entry;
+#[path = "app/messages.rs"]
+mod messages;
 #[path = "app/quick_search.rs"]
 pub(crate) mod quick_search;
 #[path = "app/shell.rs"]
@@ -46,7 +48,7 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     input::InputEvent,
 };
-use rocketmq_dashboard_common::EnvironmentId;
+use rocketmq_dashboard_common::{ConnectionScope, EnvironmentId};
 
 use crate::{
     components::{
@@ -226,6 +228,9 @@ struct LoginRequest {
     configuration_revision: u64,
 }
 
+/// Scope, NameServer and Proxy.
+type ConnectionSource = (ConnectionScope, Option<String>, Option<String>);
+
 /// Root dashboard application state.
 ///
 /// GPUI tasks are retained by this entity; runtime/network/storage work is delegated to the
@@ -250,6 +255,8 @@ pub struct RocketmqDashboard {
     configuration_revision: u64,
     applied_auth_transition: Option<(u64, ConfigRouteTransition)>,
     environment_id: Option<EnvironmentId>,
+    /// The endpoints that the routes in the history belong to.
+    source: Option<ConnectionSource>,
     history: NavigationHistory,
     session: SessionState,
     login: LoginForm,
@@ -303,6 +310,7 @@ impl RocketmqDashboard {
         subscriptions.extend(Self::topic_subscriptions(&legacy_pages, window, cx));
         subscriptions.extend(Self::consumer_subscriptions(&legacy_pages, window, cx));
         subscriptions.push(Self::topology_subscription(&legacy_pages, window, cx));
+        subscriptions.extend(Self::message_subscriptions(&legacy_pages, window, cx));
         subscriptions.push(Self::sessions_subscription(&legacy_pages, window, cx));
         subscriptions.push(Self::session_focus_subscription(window, cx));
         subscriptions.push(cx.observe_window_bounds(window, |this, window, cx| this.sync_shell_size(window, cx)));
@@ -326,6 +334,7 @@ impl RocketmqDashboard {
             configuration_revision: 0,
             applied_auth_transition: None,
             environment_id: None,
+            source: None,
             history: NavigationHistory::new(AppRoute::Login),
             session: SessionState::signed_out(),
             login,
@@ -424,6 +433,7 @@ impl RocketmqDashboard {
                     .map(|catalog| catalog.active_id);
                 let changed_environment = self.environment_id.is_some() && self.environment_id != environment_id;
                 self.environment_id = environment_id;
+                self.source = Some(self.connection_source());
                 if changed_environment {
                     self.clear_environment_state(snapshot.configuration_revision, window, cx);
                 }
@@ -765,6 +775,11 @@ impl RocketmqDashboard {
                 .update(cx, |view, cx| view.clear_for_context(window, cx));
             window.close_all_dialogs(cx);
             window.clear_notifications(cx);
+            let source = self.connection_source();
+            if self.source.replace(source.clone()).is_some_and(|last| last != source) {
+                self.history.drop_details();
+                self.close_superseded_details(window, cx);
+            }
         }
         if matches!(
             event.phase,
@@ -792,6 +807,11 @@ impl RocketmqDashboard {
             self.sync_monitor_route(window, cx);
         }
         cx.notify();
+    }
+
+    fn connection_source(&self) -> ConnectionSource {
+        let config = self.services.connection_state().config;
+        (config.scope, config.current_nameserver, config.current_proxy)
     }
 
     /// Projects the current route onto every page.
@@ -933,13 +953,7 @@ impl RocketmqDashboard {
         self.legacy_pages
             .ops
             .update(cx, |view, cx| view.clear_environment_drafts(window, cx));
-        let route = match self.history.current() {
-            AppRoute::BrokerDetail { .. } => AppRoute::Brokers,
-            AppRoute::TopicDetail { .. } => AppRoute::Topics,
-            AppRoute::ConsumerDetail { .. } => AppRoute::Consumers,
-            route => route.clone(),
-        };
-        self.history.reset(route);
+        self.history.reset(self.history.current().list());
         window.close_sheet(cx);
         window.close_all_dialogs(cx);
         window.clear_notifications(cx);
@@ -1032,6 +1046,7 @@ impl RocketmqDashboard {
         subscriptions.extend(Self::topic_subscriptions(&pages, window, cx));
         subscriptions.extend(Self::consumer_subscriptions(&pages, window, cx));
         subscriptions.push(Self::topology_subscription(&pages, window, cx));
+        subscriptions.extend(Self::message_subscriptions(&pages, window, cx));
         subscriptions.push(Self::sessions_subscription(&pages, window, cx));
         subscriptions.push(Self::session_focus_subscription(window, cx));
         subscriptions.push(cx.observe_window_bounds(window, |this, window, cx| this.sync_shell_size(window, cx)));
@@ -1313,6 +1328,9 @@ mod detail_routes_tests;
 #[cfg(test)]
 #[path = "app/entry_tests.rs"]
 mod entry_tests;
+#[cfg(test)]
+#[path = "app/journey_tests.rs"]
+mod journey_tests;
 #[cfg(test)]
 #[path = "app/tests.rs"]
 pub(crate) mod tests;

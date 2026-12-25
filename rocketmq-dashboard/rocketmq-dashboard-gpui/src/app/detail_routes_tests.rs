@@ -54,6 +54,15 @@ impl Shell {
         listed: Vec<rocketmq_dashboard_common::BrokerInventoryItem>,
         cx: &mut gpui::TestAppContext,
     ) -> Self {
+        Self::open_services(width, listed, |services| services, cx)
+    }
+
+    pub(super) fn open_services(
+        width: f32,
+        listed: Vec<rocketmq_dashboard_common::BrokerInventoryItem>,
+        backends: impl FnOnce(crate::services::AppServices) -> crate::services::AppServices,
+        cx: &mut gpui::TestAppContext,
+    ) -> Self {
         cx.update(gpui_component::init);
         cx.update(crate::components::detail_host::init);
         let brokers = Arc::new(FakeDashboardBrokerOperations::default());
@@ -73,6 +82,7 @@ impl Shell {
             FakeAuthService::authenticated(),
         )
         .with_dashboard_broker_operations(brokers.clone());
+        let services = backends(services);
         let capture = Rc::new(RefCell::new(None));
         let captured = capture.clone();
         let window = cx.add_window(move |window, cx| {

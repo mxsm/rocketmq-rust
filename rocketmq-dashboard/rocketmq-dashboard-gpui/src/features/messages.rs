@@ -28,7 +28,7 @@ use crate::{
     },
     features::dashboard_store::ResourceSlot,
     features::{
-        message_detail::{MessageDetail, MessageDetailIntent},
+        message_detail::{MessageDetail, MessageDetailIntent, MessageLink},
         message_dialogs::{ConsumeOutcome, ConsumeState, MessageConsumeForm},
         messages_store::{MessageQueryRequest, MessageSearchMode, MessagesStore},
     },
@@ -36,8 +36,8 @@ use crate::{
     state::{Loadable, UiError, UiErrorCode},
 };
 use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Subscription,
-    Task, WeakEntity, Window, div, px,
+    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
+    Subscription, Task, WeakEntity, Window, div, px,
 };
 use gpui_component::{
     Disableable as _, WindowExt as _,
@@ -187,6 +187,7 @@ pub struct MessagesView {
     draft_error: Option<UiError>,
 }
 
+impl EventEmitter<MessageLink> for MessagesView {}
 impl DetailPage for MessagesView {
     fn detail_host(&mut self) -> &mut DetailHost {
         &mut self.detail_host
@@ -542,6 +543,7 @@ impl MessagesView {
         self.detail_subscription = Some(
             cx.subscribe_in(&detail, window, |view, _, event, window, cx| match event {
                 MessageDetailIntent::Consume => view.open_consume(window, cx),
+                MessageDetailIntent::Open(link) => cx.emit(link.clone()),
             }),
         );
         self.detail = Some(detail.clone());
@@ -653,7 +655,7 @@ fn validation(summary: &'static str) -> UiError {
     UiError::new(summary, UiErrorCode::Validation, false)
 }
 /// Writes a time the way the inputs read it.
-fn input_time(time: chrono::DateTime<chrono::Utc>) -> String {
+pub(super) fn input_time(time: chrono::DateTime<chrono::Utc>) -> String {
     time.format("%Y-%m-%d %H:%M:%S").to_string()
 }
 pub(super) fn parse_time(value: &str) -> Result<i64, UiError> {
