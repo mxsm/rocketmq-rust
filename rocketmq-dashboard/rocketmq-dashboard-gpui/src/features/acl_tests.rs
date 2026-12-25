@@ -14,7 +14,7 @@
 
 use super::*;
 use crate::services::acl::test_support::{Fixture, user};
-use gpui::{Modifiers, point, size};
+use gpui::{IntoElement, Modifiers, ParentElement as _, Render, Styled as _, div, point, px, size};
 use gpui_component::Root;
 use std::{cell::RefCell, rc::Rc, sync::mpsc, time::Duration};
 
@@ -260,36 +260,34 @@ fn acl_bulk_target_notices_scroll_without_hiding_records_or_pagination(cx: &mut 
                         Vec::new()
                     };
                 }
-                view.write_result = (!failures).then(|| AclWriteResult {
-                    targets: targets
-                        .iter()
-                        .map(|target| AclWriteTarget {
-                            target: target.clone(),
-                            state: AclWriteState::Unknown,
-                        })
-                        .collect(),
+                view.unfinished = (!failures).then(|| UnfinishedWrite {
+                    summary: Message::raw("unfinished"),
+                    result: Some(AclWriteResult {
+                        targets: targets
+                            .iter()
+                            .map(|target| AclWriteTarget {
+                                target: target.clone(),
+                                state: AclWriteState::Unknown,
+                            })
+                            .collect(),
+                    }),
+                    created: true,
                 });
                 cx.notify();
             })
         });
-        for (width, height) in [(930., 620.), (1440., 900.)] {
+        for (width, height) in [(960., 640.), (1240., 800.), (1440., 900.)] {
             let viewport = size(px(width), px(height));
             cx.simulate_resize(viewport);
             for _ in 0..2 {
                 cx.draw(point(px(0.), px(0.)), viewport, |_, _| root.clone());
             }
             let notices = cx.debug_bounds("acl-result-notices").unwrap();
-            let records = cx.debug_bounds("acl-records").unwrap();
-            let footer = cx.debug_bounds("acl-pagination").unwrap();
+            assert!(notices.bottom() <= px(height));
             assert!(
                 notices.size.height <= px(112.),
                 "Notice bounds at {width}x{height}: {notices:?}"
             );
-            assert!(
-                records.size.height >= px(24.),
-                "Record list must remain reachable at {width}x{height}"
-            );
-            assert!(footer.top() >= records.bottom() && footer.bottom() <= px(height));
             let (first, last) = if failures {
                 ("acl-read-failure-0", "acl-read-failure-63")
             } else {
@@ -318,6 +316,23 @@ fn acl_bulk_target_notices_scroll_without_hiding_records_or_pagination(cx: &mut 
                 last.top() >= notices.top() && last.bottom() <= notices.bottom(),
                 "Last target {last:?} must be reachable within {notices:?} at {width}x{height}"
             );
+            // A low window scrolls to the records.
+            let scope = cx.debug_bounds("acl-scope").unwrap();
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: scope.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-10000.))),
+                ..Default::default()
+            });
+            for _ in 0..2 {
+                cx.draw(point(px(0.), px(0.)), viewport, |_, _| root.clone());
+            }
+            let records = cx.debug_bounds("acl-records").unwrap();
+            let footer = cx.debug_bounds("acl-pagination").unwrap();
+            assert!(
+                records.size.height >= px(160.),
+                "Record list must remain reachable at {width}x{height}: {records:?}"
+            );
+            assert!(footer.top() >= records.bottom() && footer.bottom() <= px(height));
             click(cx, "acl-next");
             cx.read(|app| assert_eq!(view.read(app).store.page(), 1));
             click(cx, "acl-prev");
@@ -576,7 +591,7 @@ fn acl_users_and_policies_search_pages_are_independent_and_partial_attempt_canno
     cx.read(|app| assert_eq!(view.read(app).store.visible.len(), 2));
     let input = cx.read(|app| view.read(app).users_search.clone());
     set(&input, "user-11", cx);
-    click(cx, "acl-search");
+    cx.run_until_parked();
     cx.read(|app| assert_eq!(view.read(app).store.visible.len(), 1));
     click(cx, "acl-policies");
     completed(cx, &completion, "gpui-service-acl-policies");
@@ -597,7 +612,7 @@ fn acl_users_and_policies_search_pages_are_independent_and_partial_attempt_canno
     committed(cx, &completion, false);
     enter(cx);
     assert_eq!(fixture.backend.writes.lock().unwrap().len(), 1);
-    cx.read(|app| assert!(form.read(app).attempted));
+    cx.read(|app| assert!(form.read(app).attempt.attempted));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     draw(&root, cx);
@@ -607,5 +622,165 @@ fn acl_users_and_policies_search_pages_are_independent_and_partial_attempt_canno
         assert_eq!(view.read(app).store.users_search, "user-11");
         assert_eq!(view.read(app).store.visible.len(), 1);
     });
+    fixture.runtime.shutdown_runtime_blocking().unwrap();
+}
+
+/// Opens the page, confirms the only Cluster and waits for its users.
+fn confirmed<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    fixture: &Fixture,
+    completion: &mpsc::Receiver<&'static str>,
+    sender: mpsc::Sender<&'static str>,
+) -> (Entity<Root>, Entity<AclView>, &'a mut gpui::VisualTestContext) {
+    let (root, view, cx) = open(cx, fixture.services.clone().with_runtime_completion(sender));
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    completed(cx, completion, "gpui-broker-inventory");
+    draw(&root, cx);
+    click(cx, "acl-confirm");
+    completed(cx, completion, "gpui-service-acl-users");
+    draw(&root, cx);
+    (root, view, cx)
+}
+
+#[gpui::test]
+fn acl_only_cluster_is_offered_but_read_only_after_its_confirmation(cx: &mut gpui::TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.backend.users.lock().unwrap().push(user());
+    let (sender, completion) = mpsc::channel();
+    let (root, view, cx) = open(cx, fixture.services.clone().with_runtime_completion(sender));
+    completed(cx, &completion, "gpui-broker-inventory");
+    draw(&root, cx);
+    cx.read(|app| {
+        let store = &view.read(app).store;
+        assert_eq!(store.draft_cluster, "cluster-a");
+        assert!(store.confirmed.is_none() && store.visible.is_empty());
+    });
+    click(cx, "acl-create");
+    assert!(cx.read(|app| view.read(app).form.is_none()));
+    assert!(fixture.backend.user_calls.lock().unwrap().is_empty());
+    click(cx, "acl-confirm");
+    completed(cx, &completion, "gpui-service-acl-users");
+    // The select confirms the value that it already has when it closes.
+    cluster(&view, "cluster-a", cx);
+    cx.read(|app| {
+        let store = &view.read(app).store;
+        assert!(store.confirmed.is_some() && store.visible.len() == 1);
+    });
+    // Another Broker is another scope. It is not read before it is confirmed.
+    cx.update(|_, app| {
+        let picker = view.read(app).broker.clone();
+        picker.update(app, |_, cx| {
+            cx.emit(SelectEvent::Confirm(Some(Some("broker-a".to_owned()))))
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|app| {
+        let store = &view.read(app).store;
+        assert!(store.confirmed.is_none() && store.visible.is_empty());
+        assert_eq!(store.draft_broker.as_deref(), Some("broker-a"));
+    });
+    assert_eq!(fixture.backend.user_calls.lock().unwrap().len(), 1);
+    fixture.runtime.shutdown_runtime_blocking().unwrap();
+}
+
+#[gpui::test]
+fn acl_unknown_records_open_for_reading_and_are_never_sent(cx: &mut gpui::TestAppContext) {
+    let fixture = Fixture::new();
+    let mut unknown = user();
+    unknown.status = Some("suspended".into());
+    unknown.read_only = true;
+    fixture.backend.users.lock().unwrap().push(unknown);
+    fixture.backend.policies.lock().unwrap().push(AclPolicy {
+        target: crate::services::acl::test_support::target(),
+        subject: "User:alice".into(),
+        policy_type: "Custom".into(),
+        entries: vec![AclPolicyEntry {
+            resource: "Topic:orders".into(),
+            actions: vec!["Any".into()],
+            source_ips: vec!["127.0.0.1".into()],
+            decision: "Allow".into(),
+        }],
+        read_only: true,
+    });
+    let (sender, completion) = mpsc::channel();
+    let (root, view, cx) = confirmed(cx, &fixture, &completion, sender);
+    assert!(cx.debug_bounds("acl-user-edit-0").is_none() && cx.debug_bounds("acl-user-delete-0").is_none());
+    click(cx, "acl-user-view-0");
+    draw(&root, cx);
+    let form = user_form(&view, cx);
+    cx.read(|app| {
+        let form = form.read(app);
+        assert_eq!(form.attempt.mode, AclFormMode::View);
+        assert_eq!(form.status, "suspended");
+        assert!(form.prepare(app).is_err() && form.password.read(app).value().is_empty());
+    });
+    click(cx, "acl-dialog-confirm");
+    click(cx, "acl-dialog-close");
+    draw(&root, cx);
+    click(cx, "acl-policies");
+    completed(cx, &completion, "gpui-service-acl-policies");
+    draw(&root, cx);
+    click(cx, "acl-policy-view-0");
+    draw(&root, cx);
+    let form = policy_form(&view, cx);
+    cx.read(|app| {
+        assert_eq!(form.read(app).actions, ["Any"]);
+        assert!(form.read(app).prepare(app).is_err());
+    });
+    enter(cx);
+    assert!(fixture.backend.writes.lock().unwrap().is_empty());
+    fixture.runtime.shutdown_runtime_blocking().unwrap();
+}
+
+#[gpui::test]
+fn acl_unconfirmed_write_stays_on_the_page_after_its_form_was_closed(cx: &mut gpui::TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.backend.users.lock().unwrap().push(user());
+    let (sender, completion) = mpsc::channel();
+    let (root, view, cx) = confirmed(cx, &fixture, &completion, sender);
+    click(cx, "acl-create");
+    draw(&root, cx);
+    // The form names the part that is missing and keeps the rest.
+    let form = user_form(&view, cx);
+    set(&cx.read(|app| form.read(app).username.clone()), "alice", cx);
+    click(cx, "acl-dialog-confirm");
+    cx.read(|app| {
+        let attempt = &form.read(app).attempt;
+        assert_eq!(attempt.error, Some("Enter a password of at most 1,024 bytes."));
+        assert!(!attempt.attempted);
+    });
+    let password = cx.read(|app| form.read(app).password.clone());
+    set(&password, "explicit-secret", cx);
+    cx.read(|app| assert!(form.read(app).attempt.error.is_none()));
+    fixture.backend.results.lock().unwrap().push_back(AclWriteResult {
+        targets: vec![AclWriteTarget {
+            target: crate::services::acl::test_support::target(),
+            state: AclWriteState::Rejected(AclFailure::Invalid),
+        }],
+    });
+    let (started, release, _) = fixture.backend.hold_write();
+    draw(&root, cx);
+    click(cx, "acl-dialog-confirm");
+    fixture.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), started)
+            .await
+            .unwrap()
+            .unwrap();
+    });
+    assert!(cx.read(|app| password.read(app).value().is_empty()));
+    draw(&root, cx);
+    click(cx, "acl-dialog-close");
+    draw(&root, cx);
+    assert!(cx.read(|app| view.read(app).form.is_none()));
+    // No other write starts while this one runs.
+    click(cx, "acl-user-delete-0");
+    assert!(cx.read(|app| view.read(app).form.is_none()));
+    release.send(()).unwrap();
+    committed(cx, &completion, true);
+    draw(&root, cx);
+    assert!(cx.debug_bounds("acl-write-target-0").is_some());
+    click(cx, "acl-unfinished-dismiss");
+    cx.read(|app| assert!(view.read(app).unfinished.is_none()));
+    assert_eq!(fixture.backend.writes.lock().unwrap().len(), 1);
     fixture.runtime.shutdown_runtime_blocking().unwrap();
 }

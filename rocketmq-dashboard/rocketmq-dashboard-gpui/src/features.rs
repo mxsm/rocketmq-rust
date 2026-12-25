@@ -16,6 +16,8 @@
 
 #[path = "features/acl.rs"]
 pub mod acl;
+#[path = "features/acl_form.rs"]
+pub mod acl_form;
 #[path = "features/acl_policy_dialog.rs"]
 pub mod acl_policy_dialog;
 #[path = "features/acl_store.rs"]
