@@ -228,27 +228,6 @@ pub fn radio<F: Render>(
         }))
 }
 
-/// A form control below its label, with a line that says what it accepts.
-pub fn labeled(label: &'static str, control: Div, hint: Option<&'static str>, cx: &App) -> Div {
-    let palette = cx.palette();
-    div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(div().text_sm().text_color(palette.secondary_text).child(tr(label)))
-        .child(control)
-        .children(hint.map(|hint| {
-            div()
-                .w_full()
-                .whitespace_normal()
-                .text_xs()
-                .text_color(palette.auxiliary_text)
-                .child(tr(hint))
-        }))
-}
-
 pub fn options() -> Div {
     div().w_full().flex().flex_wrap().gap_x_4().gap_y_2().text_sm()
 }

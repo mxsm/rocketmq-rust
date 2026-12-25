@@ -15,8 +15,24 @@
 //! Root ownership of native session changes and focus-time validation.
 
 use super::*;
+use crate::features::sessions::SessionsIntent;
 
 impl RocketmqDashboard {
+    pub(super) fn sessions_subscription(
+        pages: &LegacyPageCache,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(&pages.sessions, window, |this, _, event, window, cx| match event {
+            SessionsIntent::OpenSecurity => {
+                this.navigate(AppRoute::OpsSettings, window, cx);
+                this.legacy_pages
+                    .ops
+                    .update(cx, |view, cx| view.open_security(window, cx));
+            }
+        })
+    }
+
     pub(super) fn apply_config_auth_transition(
         &mut self,
         event: ConfigUpdated,

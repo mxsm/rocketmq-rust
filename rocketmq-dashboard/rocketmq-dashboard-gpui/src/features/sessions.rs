@@ -14,182 +14,54 @@
 
 //! Persistent native session governance. The UI never receives session capabilities.
 
-use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
-};
+use gpui::{AppContext as _, Context, Entity, EventEmitter, Subscription, Task, Window};
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-    button::Button,
-    dialog::DialogButtonProps,
-    input::{Enter, Input, InputState},
-    table::{Column, TableDelegate, TableState},
+    WindowExt as _,
+    input::{InputEvent, InputState},
+    table::TableState,
 };
 
-use super::{
-    audit_presentation::timestamp,
-    sessions_store::{SessionPageRequest, SessionsStore},
-    storage_setup::engine_label,
-};
+use super::sessions_store::{SessionPageRequest, SessionsStore};
 use crate::{
     components::{
-        list_panel::{self, Paging},
-        table_columns::{self, ResourceTable, TableColumns, text},
+        form_dialog::{form_dialog, single_line},
+        table_columns::{self, TableColumns},
+        toast::ToastHost,
     },
-    i18n::{editable_dialog_title, placeholder, tr, tr_context, tr_format},
-    services::{
-        AppServices, SessionState,
-        sessions::{RevokeAllRequest, SessionRow, validate_username},
-    },
+    i18n::{Message, placeholder},
+    services::{AppServices, SessionState, sessions::validate_username},
     state::{RequestEpoch, UiError},
 };
 
-struct SessionTable {
-    columns: TableColumns,
-    rows: Vec<SessionRow>,
-    observed_at: u64,
-    loading: bool,
-    owner: WeakEntity<SessionsView>,
+#[path = "sessions_form.rs"]
+mod form;
+#[path = "sessions_render.rs"]
+mod render;
+
+use form::RevokeDialog;
+use render::SessionTable;
+
+/// Navigation that the application root performs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionsIntent {
+    OpenSecurity,
 }
 
-impl ResourceTable for SessionTable {
-    type Key = (String, u64);
+impl EventEmitter<SessionsIntent> for SessionsView {}
 
-    fn columns_mut(&mut self) -> &mut TableColumns {
-        &mut self.columns
-    }
-
-    fn row_key(&self, row: usize) -> Option<Self::Key> {
-        self.rows
-            .get(row)
-            .map(|row| (row.username.clone(), row.created_at_epoch_ms))
-    }
-}
-
-impl TableDelegate for SessionTable {
-    fn columns_count(&self, _: &App) -> usize {
-        self.columns.len()
-    }
-    fn rows_count(&self, _: &App) -> usize {
-        self.rows.len()
-    }
-    fn column(&self, index: usize, _: &App) -> &Column {
-        self.columns.column(index)
-    }
-
-    fn move_column(&mut self, from: usize, to: usize, _: &mut Window, _: &mut Context<TableState<Self>>) {
-        self.columns.move_column(from, to);
-    }
-
-    fn render_th(&mut self, index: usize, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
-        self.columns.header(index)
-    }
-    fn loading(&self, _: &App) -> bool {
-        self.loading
-    }
-
-    fn render_td(
-        &mut self,
-        row: usize,
-        column: usize,
-        _: &mut Window,
-        _: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        let session = &self.rows[row];
-        let value = match self.columns.key(column) {
-            "username" => session.username.clone(),
-            "created" => timestamp(session.created_at_epoch_ms),
-            "expires" => timestamp(session.expires_at_epoch_ms),
-            "accessed" => timestamp(session.last_seen_at_epoch_ms),
-            "state" => if session.revoked_at_epoch_ms.is_some() {
-                tr("Revoked")
-            } else if session.expires_at_epoch_ms <= self.observed_at {
-                tr("Expired")
-            } else if session.current {
-                tr("Current session")
-            } else {
-                tr_context("sessions.active", "Active")
-            }
-            .to_owned(),
-            _ => {
-                let owner = self.owner.clone();
-                let username = session.username.clone();
-                return div()
-                    .child(
-                        Button::new(("session-revoke", row))
-                            .debug_selector(move || format!("session-revoke-{row}"))
-                            .small()
-                            .outline()
-                            .label(tr("Revoke all for user"))
-                            .disabled(self.loading)
-                            .on_click(move |_, window, cx| {
-                                let _ = owner.update(cx, |view, cx| view.open_revoke_all(username.clone(), window, cx));
-                            }),
-                    )
-                    .into_any_element();
-            }
-        };
-        self.columns.cell(column, value)
-    }
-    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        table_columns::empty(tr("No persistent sessions match the applied username filter."), cx)
-    }
-}
-
-struct RevokeDialog {
-    username: String,
-    confirmation: Entity<InputState>,
-    busy: bool,
-    error: Option<String>,
-}
-
-impl RevokeDialog {
-    fn new(username: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let confirmation = cx.new(|cx| {
-            InputState::new(window, cx).multi_line(false).placeholder(placeholder(
-                "Type the exact username",
-                window,
-                cx,
-            ))
-        });
-        Self {
-            username,
-            confirmation,
-            busy: false,
-            error: None,
-        }
-    }
-    fn request(&self, cx: &App) -> Result<RevokeAllRequest, UiError> {
-        let request = RevokeAllRequest {
-            username: self.username.clone(),
-            confirmation: self.confirmation.read(cx).value().to_string(),
-        };
-        request.validate()?;
-        Ok(request)
-    }
-    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirmation
-            .update(cx, |input, cx| *input = InputState::new(window, cx).multi_line(false));
-        self.error = None;
-        cx.notify();
-    }
-}
-
-impl Render for RevokeDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().w_full().min_w_0().flex().flex_col().gap_3()
-            .child(tr_format!("Revoke every active session for %{username} in the selected desktop storage?", username = self.username))
-            .child(tr("This includes this desktop when the username matches. Other desktops lose access on their next protected action or validation poll."))
-            .child(div().debug_selector(|| "sessions-revoke-confirmation".into()).child(Input::new(&self.confirmation).disabled(self.busy)))
-            .when(self.busy, |view| view.child(tr("Revoking sessions…")))
-            .when_some(self.error.as_ref(), |view, error| view.child(div().text_color(cx.theme().danger).child(tr(error).to_owned())))
-    }
+fn username_input(window: &mut Window, cx: &mut Context<InputState>) -> InputState {
+    InputState::new(window, cx)
+        .validate(single_line)
+        .placeholder(placeholder("Complete username", window, cx))
 }
 
 pub(crate) struct SessionsView {
     services: AppServices,
     store: SessionsStore,
     username: Entity<InputState>,
+    _username: Subscription,
+    /// A filter that was not applied. The list still belongs to the earlier one.
+    filter_error: Option<UiError>,
     table: Entity<TableState<SessionTable>>,
     _columns: [Subscription; 2],
     form: Option<Entity<RevokeDialog>>,
@@ -202,43 +74,19 @@ pub(crate) struct SessionsView {
 
 impl SessionsView {
     pub fn new(window: &mut Window, services: AppServices, cx: &mut Context<Self>) -> Self {
-        let username = cx.new(|cx| {
-            InputState::new(window, cx).multi_line(false).placeholder(placeholder(
-                "Exact username; empty shows all users",
-                window,
-                cx,
-            ))
-        });
-        let owner = cx.entity().downgrade();
-        let table = cx.new(|cx| {
-            TableState::new(
-                SessionTable {
-                    columns: TableColumns::new(
-                        [
-                            text("username", "Username", 160.).fixed(),
-                            text("created", "Created UTC", 210.),
-                            text("expires", "Expires UTC", 210.),
-                            text("accessed", "Last access UTC", 210.),
-                            text("state", "State when read", 160.),
-                            text("actions", "Actions", 180.),
-                        ],
-                        cx,
-                    ),
-                    rows: Vec::new(),
-                    observed_at: 0,
-                    loading: false,
-                    owner,
-                },
-                window,
-                cx,
-            )
-            .col_resizable(true)
-        });
+        let username = cx.new(|cx| username_input(window, cx));
+        let table = render::table(window, cx);
         Self {
             _columns: TableColumns::observe(&table, cx),
+            _username: cx.subscribe_in(&username, window, |view, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } if !view.store.loading => view.apply(window, cx),
+                InputEvent::Change if view.filter_error.take().is_some() => cx.notify(),
+                _ => {}
+            }),
             services,
             store: SessionsStore::default(),
             username,
+            filter_error: None,
             table,
             form: None,
             active: false,
@@ -254,10 +102,12 @@ impl SessionsView {
             return;
         }
         self.active = active;
-        if active && self.store.applied.is_none() {
-            self.apply(window, cx);
-        }
-        if !active {
+        if active {
+            // A query that the operator left has no result.
+            if self.store.page.is_none() {
+                self.refresh(window, cx);
+            }
+        } else {
             self.query_task = None;
             self.store.loading = false;
             let _ = self.epoch.advance();
@@ -273,11 +123,9 @@ impl SessionsView {
         self.owner = None;
         self.store.clear();
         self.close_form(window, cx);
-        self.username.update(cx, |input, cx| {
-            *input = InputState::new(window, cx)
-                .multi_line(false)
-                .placeholder(tr("Exact username; empty shows all users"))
-        });
+        self.filter_error = None;
+        self.username
+            .update(cx, |input, cx| *input = username_input(window, cx));
         self.sync_table(cx);
         cx.notify();
     }
@@ -288,21 +136,57 @@ impl SessionsView {
             .is_some_and(|owner| owner.is_authenticated() && self.services.current_session().as_ref() == Some(owner))
     }
 
+    /// Whether this Dashboard works without a sign-in, so that no session can be managed.
+    fn is_login_off(&self) -> bool {
+        self.services
+            .current_session()
+            .is_some_and(|session| !session.is_authenticated())
+    }
+
     fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let username = self.username.read(cx).value().to_string();
-        let username = if username.is_empty() {
-            None
-        } else {
-            if let Err(error) = validate_username(&username) {
-                self.store.error = Some(error);
-                cx.notify();
-                return;
-            }
-            Some(username)
-        };
+        let username = (!username.is_empty()).then_some(username);
+        self.filter_error = username
+            .as_deref()
+            .and_then(|username| validate_username(username).err());
+        if self.filter_error.is_some() {
+            cx.notify();
+            return;
+        }
+        self.read(username, window, cx);
+    }
+
+    fn show_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.username.update(cx, |input, cx| input.set_value("", window, cx));
+        self.apply(window, cx);
+    }
+
+    /// Reads the applied filter again from its first page. A changed input is not applied.
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let username = self.store.applied.as_ref().and_then(|filter| filter.username.clone());
+        self.read(username, window, cx);
+    }
+
+    fn read(&mut self, username: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_form(window, cx);
+        if self.is_login_off() {
+            self.store.clear();
+            cx.notify();
+            return;
+        }
         let request = self.store.apply(username);
         self.query(request, window, cx);
+    }
+
+    fn turn_page(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let request = if forward {
+            self.store.next()
+        } else {
+            self.store.previous()
+        };
+        if let Some(request) = request {
+            self.query(request, window, cx);
+        }
     }
 
     fn query(&mut self, request: SessionPageRequest, window: &mut Window, cx: &mut Context<Self>) {
@@ -339,69 +223,55 @@ impl SessionsView {
     }
 
     fn sync_table(&self, cx: &mut Context<Self>) {
-        table_columns::update_rows(&self.table, cx, |table| {
-            table.rows = self.store.page.as_ref().map_or_else(Vec::new, |page| page.rows.clone());
-            table.observed_at = self.store.page.as_ref().map_or(0, |page| page.observed_at_epoch_ms);
-            table.loading = self.store.loading || self.mutation_task.is_some();
-        });
+        let enabled = !self.store.loading && self.mutation_task.is_none();
+        table_columns::update_rows(&self.table, cx, |table| table.show(self.store.page.as_ref(), enabled));
     }
 
     fn open_revoke_all(&mut self, username: String, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.local_access_is_current() || self.mutation_task.is_some() {
+        if self.mutation_task.is_some() {
+            return;
+        }
+        if !self.local_access_is_current() {
             self.clear_context(window, cx);
             return;
         }
         self.close_form(window, cx);
-        let form = cx.new(|cx| RevokeDialog::new(username, window, cx));
+        let own = self.owner.as_ref().and_then(SessionState::username) == Some(username.as_str());
+        let form = cx.new(|cx| RevokeDialog::new(username, own, window, cx));
         self.form = Some(form.clone());
-        let owner = cx.entity().downgrade();
-        let closing_owner = owner.clone();
-        let closing_form = form.clone();
         let form_id = form.entity_id();
-        window.open_dialog(cx, move |dialog, window, _| {
-            let owner = owner.clone();
-            let closing_owner = closing_owner.clone();
-            let closing_form = closing_form.clone();
-            dialog
-                .title(editable_dialog_title("Revoke persistent sessions"))
-                .w(window.viewport_size().width.min(px(620.)) - px(32.))
-                .margin_top(px(16.))
-                .max_h(window.viewport_size().height - px(32.))
-                .confirm()
-                .child(form.clone())
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text(tr("Revoke all sessions"))
-                        .cancel_text(tr("Cancel")),
-                )
-                .footer(|ok, cancel, window, cx| {
-                    vec![
-                        div()
-                            .debug_selector(|| "sessions-revoke-cancel".into())
-                            .child(cancel(window, cx)),
-                        div()
-                            .debug_selector(|| "sessions-revoke-submit".into())
-                            .child(ok(window, cx)),
-                    ]
-                })
-                .on_ok(move |_, window, cx| {
-                    let _ = owner.update(cx, |view, cx| {
+        let confirmation = form.read(cx).confirmation.clone();
+        let owner = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let submit_owner = owner.clone();
+            let close_owner = owner.clone();
+            let closed_form = form.clone();
+            form_dialog(
+                form::DIALOG,
+                dialog,
+                &form,
+                move |_, window, cx| {
+                    let _ = submit_owner.update(cx, |view, cx| {
                         if view.form.as_ref().map(Entity::entity_id) == Some(form_id) {
                             view.submit_revoke(window, cx);
                         }
                     });
-                    false
-                })
-                .on_close(move |_, window, cx| {
-                    closing_form.update(cx, |form, cx| form.clear(window, cx));
-                    let _ = closing_owner.update(cx, |view, cx| {
+                },
+                move |_, window, cx| {
+                    closed_form.update(cx, |form, cx| form.clear(window, cx));
+                    let _ = close_owner.update(cx, |view, cx| {
                         if view.form.as_ref().map(Entity::entity_id) == Some(form_id) {
                             view.form = None;
                             cx.notify();
                         }
                     });
-                })
+                },
+                window,
+                cx,
+            )
         });
+        // The dialog took the focus.
+        confirmation.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
@@ -416,21 +286,9 @@ impl SessionsView {
         let Some(form) = self.form.clone() else {
             return;
         };
-        let request = match form.read(cx).request(cx) {
-            Ok(request) => request,
-            Err(error) => {
-                form.update(cx, |form, cx| {
-                    form.error = Some(error.summary().to_owned());
-                    cx.notify();
-                });
-                return;
-            }
+        let Some(request) = form.update(cx, RevokeDialog::start) else {
+            return;
         };
-        form.update(cx, |form, cx| {
-            form.busy = true;
-            form.error = None;
-            cx.notify();
-        });
         let form_id = form.entity_id();
         let services = self.services.clone();
         let owner = self.owner.clone();
@@ -444,19 +302,24 @@ impl SessionsView {
                     view.clear_context(window, cx);
                     return;
                 }
-                if view.form.as_ref().map(Entity::entity_id) != Some(form_id) {
-                    return;
-                }
+                let open = view.form.as_ref().map(Entity::entity_id) == Some(form_id);
                 match result {
-                    Ok(_) => {
-                        view.close_form(window, cx);
-                        view.apply(window, cx);
+                    Ok(outcome) => {
+                        ToastHost::success(
+                            Message::formatted("Ended sessions: %{count}", [("count", outcome.revoked.to_string())]),
+                            window,
+                            cx,
+                        );
+                        if view.active {
+                            // The rows of the other pages changed too.
+                            view.refresh(window, cx);
+                        } else {
+                            view.store.clear();
+                        }
                     }
-                    Err(error) => form.update(cx, |form, cx| {
-                        form.busy = false;
-                        form.error = Some(error.summary().to_owned());
-                        cx.notify();
-                    }),
+                    Err(error) if open => form.update(cx, |form, cx| form.fail(error, cx)),
+                    // The operator closed the form while the command ran.
+                    Err(error) => ToastHost::error(error.summary(), window, cx),
                 }
                 view.sync_table(cx);
                 cx.notify();
@@ -474,53 +337,9 @@ impl SessionsView {
     }
 }
 
-impl Render for SessionsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let storage = self.store.page.as_ref().map(|page| {
-            tr_format!(
-                "Selected desktop storage: %{engine} · observed %{time}",
-                engine = engine_label(page.engine),
-                time = timestamp(page.observed_at_epoch_ms)
-            )
-        });
-        let owner = cx.weak_entity();
-        let pager = Paging::Cursor {
-            page: self.store.page_index + 1,
-            size: 25,
-            previous: self.store.previous().is_some(),
-            next: self.store.next().is_some(),
-        }
-        .render(
-            ["sessions-previous", "sessions-next"],
-            self.store.loading,
-            move |next, window, cx| {
-                let _ = owner.update(cx, |view, cx| {
-                    let request = if next { view.store.next() } else { view.store.previous() };
-                    if let Some(request) = request {
-                        view.query(request, window, cx);
-                    }
-                });
-            },
-            cx,
-        );
-        div().size_full().min_w_0().flex().flex_col().gap_3().p_4().debug_selector(|| "sessions-page".into())
-            .child(tr("Persistent sessions use the local environment-configured operator. Each login expires after eight hours; access does not extend expiry."))
-            .child(tr("Session records survive restart. Sign in again on each launch; credentials and session capabilities are never saved in desktop configuration."))
-            .when_some(storage, |view, text| view.child(text))
-            .when_some(self.store.applied.as_ref(), |view, filter| view.child(filter.username.as_ref().map_or_else(|| tr("Applied filter: all usernames").to_owned(), |username| tr_format!("Applied exact username: %{username}", username = username))))
-            .child(div().w_full().flex().flex_wrap().items_center().gap_2()
-                .child(div().flex_1().min_w(px(220.)).debug_selector(|| "sessions-username-filter".into())
-                    .on_action(cx.listener(|view, _: &Enter, window, cx| view.apply(window, cx)))
-                    .child(Input::new(&self.username)))
-                .child(Button::new("sessions-apply").debug_selector(|| "sessions-apply".into()).label(tr("Apply username filter")).disabled(self.store.loading).on_click(cx.listener(|view, _, window, cx| view.apply(window, cx)))))
-            .when_some(self.store.error.as_ref(), |view, error| view.child(div().text_color(cx.theme().danger).child(error.localized_summary())))
-            .child(list_panel::panel(None, table_columns::frame(&self.table, |_, _, _| {}), Some(pager), cx))
-    }
-}
-
 #[cfg(test)]
 impl SessionsView {
-    pub(crate) fn confirmation_input_for_test(&self, cx: &App) -> Option<Entity<InputState>> {
+    pub(crate) fn confirmation_input_for_test(&self, cx: &gpui::App) -> Option<Entity<InputState>> {
         self.form.as_ref().map(|form| form.read(cx).confirmation.clone())
     }
 }

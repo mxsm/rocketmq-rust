@@ -41,12 +41,6 @@ use crate::{
     theme::ActivePalette as _,
 };
 
-fn seconds(epoch_ms: u64) -> String {
-    let time = timestamp(epoch_ms);
-    time.split_once('.')
-        .map_or_else(|| time.clone(), |(seconds, _)| seconds.to_owned())
-}
-
 const PAGE_ROWS: usize = 25;
 /// Rows that fit into the results of a page that scrolls.
 const FREE_ROWS: usize = 5;

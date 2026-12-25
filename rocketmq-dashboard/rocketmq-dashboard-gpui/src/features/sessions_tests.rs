@@ -14,7 +14,10 @@
 
 use std::{cell::RefCell, rc::Rc, sync::mpsc, time::Duration};
 
-use gpui::{Modifiers, point, size};
+use gpui::{
+    AppContext as _, Context, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, Window, div, point, px,
+    size,
+};
 use gpui_component::Root;
 use rocketmq_dashboard_common::{
     AuditAction, AuditFilter, AuditOutcome, AuditQuery, OperationActor, OperationResource,
@@ -113,7 +116,7 @@ fn sessions_real_filter_confirmation_cancel_validation_and_duplicate_submit_use_
     draw(&root, cx);
     click(cx, "session-revoke-0");
     draw(&root, cx);
-    click(cx, "sessions-revoke-cancel");
+    click(cx, "sessions-revoke-close");
     assert!(
         fixture
             .runtime
@@ -128,7 +131,11 @@ fn sessions_real_filter_confirmation_cancel_validation_and_duplicate_submit_use_
     let confirmation = cx.read(|app| view.read(app).confirmation_input_for_test(app).unwrap());
     cx.update(|window, app| confirmation.update(app, |input, cx| input.set_value("operator", window, cx)));
     draw(&root, cx);
-    click(cx, "sessions-revoke-submit");
+    assert!(
+        cx.debug_bounds("sessions-revoke-own").is_none(),
+        "another user does not end this session"
+    );
+    click(cx, "sessions-revoke-confirm");
     assert!(cx.read(|app| view.read(app).form.as_ref().unwrap().read(app).error.is_some()));
     assert!(
         completion.try_recv().is_err(),
@@ -137,8 +144,8 @@ fn sessions_real_filter_confirmation_cancel_validation_and_duplicate_submit_use_
     cx.update(|window, app| confirmation.update(app, |input, cx| input.set_value("other", window, cx)));
     let (terminal_started, terminal_release) = audit_services.hold_next_audit_terminal();
     draw(&root, cx);
-    click(cx, "sessions-revoke-submit");
-    click(cx, "sessions-revoke-submit");
+    click(cx, "sessions-revoke-confirm");
+    click(cx, "sessions-revoke-confirm");
     fixture.wait_for_terminal(terminal_started, cx);
     terminal_release.send(()).unwrap();
     complete(cx, &completion, "gpui-session-revoke-all");
@@ -276,4 +283,174 @@ fn sessions_cursor_buttons_preserve_the_first_creation_window_after_a_later_reco
         assert!(context.task_group().shutdown(Duration::from_secs(5)).await.is_healthy());
     });
     fixture.finish();
+}
+
+/// The page, its owners and the names of finished service tasks.
+struct Page {
+    fixture: Fixture,
+    context: rocketmq_runtime::ChildServiceContext,
+    services: AppServices,
+    completion: mpsc::Receiver<&'static str>,
+}
+
+impl Page {
+    fn new(cx: &mut gpui::TestAppContext) -> Self {
+        cx.update(gpui_component::init);
+        let fixture = Fixture::new();
+        let context = fixture.runtime.root_context().component("page");
+        let services = AppServices::desktop_with_fake_provider(
+            fixture.config.clone(),
+            fixture.auth.clone(),
+            context.clone(),
+            fixture.runtime.root_context().component("history"),
+            fixture.runtime.root_context().component("monitor"),
+        );
+        fixture.runtime.block_on(services.bootstrap()).unwrap();
+        let (sender, completion) = mpsc::channel();
+        Self {
+            services: services.with_runtime_completion(sender),
+            fixture,
+            context,
+            completion,
+        }
+    }
+
+    fn open<'a>(
+        &self,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (Entity<Root>, Entity<SessionsView>, &'a mut gpui::VisualTestContext) {
+        let services = self.services.clone();
+        let capture = Rc::new(RefCell::new(None));
+        let captured = capture.clone();
+        let (root, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|cx| SessionsView::new(window, services, cx));
+            view.update(cx, |view, cx| view.set_active(true, window, cx));
+            captured.replace(Some(view.clone()));
+            let harness = cx.new(|_| Harness { view });
+            Root::new(harness, window, cx)
+        });
+        let view = capture.borrow_mut().take().unwrap();
+        (root, view, cx)
+    }
+
+    fn finish(self) {
+        self.fixture.runtime.block_on(async {
+            let report = self.context.task_group().shutdown(Duration::from_secs(5)).await;
+            assert!(report.is_healthy());
+        });
+        self.fixture.finish();
+    }
+}
+
+#[gpui::test]
+fn sessions_without_local_login_say_why_and_read_nothing(cx: &mut gpui::TestAppContext) {
+    let page = Page::new(cx);
+    let (root, view, cx) = page.open(cx);
+    draw(&root, cx);
+    assert!(cx.debug_bounds("sessions-login-off").is_some());
+    assert!(cx.debug_bounds("sessions-applied").is_none());
+    assert!(page.completion.try_recv().is_err(), "nobody may read sessions here");
+    let intents = Rc::new(RefCell::new(Vec::new()));
+    let seen = intents.clone();
+    let _subscription = cx.update(|_, app| {
+        app.subscribe(&view, move |_, intent: &SessionsIntent, _| {
+            seen.borrow_mut().push(*intent)
+        })
+    });
+    click(cx, "sessions-open-security");
+    assert_eq!(*intents.borrow(), [SessionsIntent::OpenSecurity]);
+    page.finish();
+}
+
+#[gpui::test]
+fn sessions_filter_errors_keep_the_list_and_leaving_a_read_starts_it_again(cx: &mut gpui::TestAppContext) {
+    let page = Page::new(cx);
+    page.fixture.login();
+    let (root, view, cx) = page.open(cx);
+    // The operator leaves before the first read returns.
+    cx.update(|window, app| view.update(app, |view, cx| view.set_active(false, window, cx)));
+    complete(cx, &page.completion, "gpui-sessions-query");
+    assert!(cx.read(|app| view.read(app).store.page.is_none()));
+    cx.update(|window, app| view.update(app, |view, cx| view.set_active(true, window, cx)));
+    complete(cx, &page.completion, "gpui-sessions-query");
+    cx.read(|app| {
+        let page = view.read(app).store.page.as_ref().unwrap();
+        assert_eq!(page.rows.len(), 1);
+        assert!(page.rows[0].current);
+    });
+    cx.update(|window, app| {
+        view.update(app, |view, cx| {
+            view.username
+                .update(cx, |input, cx| input.set_value("x".repeat(257), window, cx))
+        })
+    });
+    draw(&root, cx);
+    click(cx, "sessions-apply");
+    draw(&root, cx);
+    assert!(cx.debug_bounds("sessions-filter-error").is_some());
+    assert!(cx.debug_bounds("sessions-all").is_none(), "no filter is applied");
+    assert!(cx.read(|app| view.read(app).store.page.is_some()));
+    assert!(page.completion.try_recv().is_err());
+    // A refresh repeats the applied filter and not the input.
+    click(cx, "sessions-refresh");
+    complete(cx, &page.completion, "gpui-sessions-query");
+    assert!(cx.read(|app| view.read(app).store.applied.as_ref().unwrap().username.is_none()));
+    page.finish();
+}
+
+#[gpui::test]
+fn sessions_closing_the_form_keeps_an_accepted_revocation_and_reads_the_list_again(cx: &mut gpui::TestAppContext) {
+    let page = Page::new(cx);
+    page.fixture.login();
+    page.fixture.runtime.block_on(async {
+        let now = now_epoch_ms().unwrap();
+        // The newest session is the first row.
+        let other = SessionRecord::new("other".into(), now + 1_000, now + 60_000).unwrap();
+        page.fixture.native.create_session(other, now + 1_000).await.unwrap();
+    });
+    let (root, view, cx) = page.open(cx);
+    complete(cx, &page.completion, "gpui-sessions-query");
+    draw(&root, cx);
+    let row = cx.read(|app| {
+        let page = view.read(app).store.page.as_ref().unwrap();
+        page.rows.iter().position(|row| row.username == "operator").unwrap()
+    });
+    click(cx, ["session-revoke-0", "session-revoke-1"][row]);
+    draw(&root, cx);
+    assert!(cx.debug_bounds("sessions-revoke-own").is_some());
+    click(cx, "sessions-revoke-close");
+    draw(&root, cx);
+    click(cx, ["session-revoke-0", "session-revoke-1"][1 - row]);
+    draw(&root, cx);
+    // The field has the focus, and Enter sends the form.
+    cx.simulate_input("other");
+    let confirmation = cx.read(|app| view.read(app).confirmation_input_for_test(app).unwrap());
+    cx.read(|app| assert_eq!(confirmation.read(app).value(), "other"));
+    let (terminal_started, terminal_release) = page.services.hold_next_audit_terminal();
+    draw(&root, cx);
+    cx.simulate_keystrokes("enter");
+    page.fixture.wait_for_terminal(terminal_started, cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.read(|app| {
+        assert!(view.read(app).form.is_none());
+        assert!(confirmation.read(app).value().is_empty());
+    });
+    terminal_release.send(()).unwrap();
+    complete(cx, &page.completion, "gpui-session-revoke-all");
+    complete(cx, &page.completion, "gpui-sessions-query");
+    cx.read(|app| {
+        let view = view.read(app);
+        assert!(view.mutation_task.is_none());
+        let rows = &view.store.page.as_ref().unwrap().rows;
+        assert!(
+            rows.iter()
+                .all(|row| row.revoked_at_epoch_ms.is_some() == (row.username == "other"))
+        );
+    });
+    // The buttons work again.
+    draw(&root, cx);
+    click(cx, "session-revoke-0");
+    assert!(cx.read(|app| view.read(app).form.is_some()));
+    page.finish();
 }

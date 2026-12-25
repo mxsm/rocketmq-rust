@@ -21,7 +21,7 @@ use crate::{
     state::{UiError, UiErrorCode},
 };
 
-const PAGE_SIZE: usize = 25;
+pub(super) const PAGE_SIZE: usize = 25;
 const MAX_CURSOR_HISTORY: usize = 400;
 
 pub(super) struct SessionPageRequest {

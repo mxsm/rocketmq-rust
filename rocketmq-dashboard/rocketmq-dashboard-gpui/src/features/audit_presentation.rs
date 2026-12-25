@@ -183,3 +183,10 @@ pub(super) fn timestamp(value: u64) -> String {
         .map(|time| time.format("%Y-%m-%d %H:%M:%S%.3f UTC").to_string())
         .unwrap_or_else(|| tr("Unknown time").into())
 }
+
+/// The time without its fraction, for a column that names the time zone.
+pub(super) fn seconds(epoch_ms: u64) -> String {
+    let time = timestamp(epoch_ms);
+    time.split_once('.')
+        .map_or_else(|| time.clone(), |(seconds, _)| seconds.to_owned())
+}

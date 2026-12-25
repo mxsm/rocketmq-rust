@@ -25,10 +25,10 @@ use gpui_component::{
 };
 use rocketmq_dashboard_common::*;
 
-use super::acl_form::{self, AclAttempt, AclFormMode, fixed, labeled, options, radio, status_label, user_type_label};
+use super::acl_form::{self, AclAttempt, AclFormMode, fixed, options, radio, status_label, user_type_label};
 use crate::{
     components::{
-        form_dialog::{self, CommandForm, single_line},
+        form_dialog::{self, CommandForm, labeled, single_line},
         states::{self, NoticeTone},
     },
     i18n::tr,

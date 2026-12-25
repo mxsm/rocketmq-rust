@@ -326,11 +326,14 @@ query results, dialogs, message payloads, diagnostics and credential editor hist
 Connection/profile replacement drops the old capability too. Accepted mutations keep
 their captured actor, environment and application owner until terminal Audit finishes.
 
-The page shows username, creation, expiry, last access, observed status and the current
-session marker, with UTC timestamps and a 25-record cursor page. Username filtering
-uses an exact match. Revoke all requires typing the selected username, includes every
-active session for that username in the selected authority, and can end this desktop's
-own session. It records the target username and count through P11 Audit; audit-only
+The page shows the username, the state at the time of the read, and the UTC times of
+sign-in, last access and expiry in 25-record cursor pages. It marks the current session.
+The filter needs the complete username; a wrong filter keeps the list, and Refresh repeats
+the applied filter. Without local login the page says so and reads nothing.
+**Revoke all** requires typing the selected username, includes every
+active session for that username in the selected authority, and says beforehand when it
+also ends this desktop's own session. The command continues when its form closes, and
+the page then reports the number of ended sessions. It records the target username and count through P11 Audit; audit-only
 repair never runs the revocation command again. Capabilities are absent from the UI,
 Debug output, logs, configuration and Audit facts. A delayed logout revokes its captured
 old session and cannot end a replacement login.

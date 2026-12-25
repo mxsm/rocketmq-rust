@@ -299,6 +299,7 @@ impl RocketmqDashboard {
         subscriptions.extend(Self::topic_subscriptions(&legacy_pages, window, cx));
         subscriptions.extend(Self::consumer_subscriptions(&legacy_pages, window, cx));
         subscriptions.push(Self::topology_subscription(&legacy_pages, window, cx));
+        subscriptions.push(Self::sessions_subscription(&legacy_pages, window, cx));
         subscriptions.push(Self::session_focus_subscription(window, cx));
         subscriptions.push(cx.observe_window_bounds(window, |this, window, cx| this.sync_shell_size(window, cx)));
         let mut dashboard = Self {
@@ -1025,6 +1026,7 @@ impl RocketmqDashboard {
         subscriptions.extend(Self::topic_subscriptions(&pages, window, cx));
         subscriptions.extend(Self::consumer_subscriptions(&pages, window, cx));
         subscriptions.push(Self::topology_subscription(&pages, window, cx));
+        subscriptions.push(Self::sessions_subscription(&pages, window, cx));
         subscriptions.push(Self::session_focus_subscription(window, cx));
         subscriptions.push(cx.observe_window_bounds(window, |this, window, cx| this.sync_shell_size(window, cx)));
         self.subscriptions = subscriptions;

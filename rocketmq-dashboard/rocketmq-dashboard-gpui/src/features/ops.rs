@@ -207,6 +207,11 @@ impl OpsView {
         }
     }
 
+    /// Shows the section with the local login.
+    pub fn open_security(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_section(OpsSection::Security, window, cx);
+    }
+
     /// Shows another section. A transport draft stays, because it belongs to the whole page.
     fn set_section(&mut self, section: OpsSection, window: &mut Window, cx: &mut Context<Self>) {
         if self.section == section {
