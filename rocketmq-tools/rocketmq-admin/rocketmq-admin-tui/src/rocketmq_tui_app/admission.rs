@@ -18,7 +18,7 @@
 mod proposals;
 
 use crate::action::Action;
-use crate::agent::admission::{failure, idle, normalize, prepare, Ledger, Outcome, ScopedQuery, Snapshot};
+use crate::agent::admission::{failure, idle, normalize, prepare, Ledger, QueryTerminalEvent, ScopedQuery, Snapshot};
 use crate::agent::session::{Grant, MonitorReview, Panel};
 use crate::agent::transport::{Envelope, Inbox, Window};
 use crate::state::{CommandExecutionState, Overlay};
@@ -113,13 +113,13 @@ impl Controller {
         }
     }
 
-    pub(super) fn finish(&mut self, id: u64, outcome: Outcome) -> Option<Snapshot> {
+    pub(super) fn finish(&mut self, id: u64, event: QueryTerminalEvent) -> Option<Snapshot> {
         let book = self.connection.as_mut()?;
         if book.running.as_ref()?.id != id {
             return None;
         }
         book.running = None;
-        let result = book.ledger.finish(id, outcome, Instant::now())?;
+        let result = book.ledger.finish(id, event, Instant::now())?;
         result.summary.map(|summary| Snapshot {
             local_id: id,
             result_seq: result.result_seq,
@@ -187,11 +187,11 @@ impl RocketmqTuiApp {
             self.agent.connection = None;
         } else if let Some(task) = book.running.as_ref().filter(|r| now >= r.deadline) {
             if task.pending.is_some() {
-                self.end_approval(Outcome::Expired);
+                self.end_approval(QueryTerminalEvent::Expired);
                 return;
             }
             let id = task.id;
-            self.agent.finish(id, Outcome::TimedOut);
+            self.agent.finish(id, QueryTerminalEvent::TimedOut);
             self.abort_running_task_if_matches(id);
             if let CommandExecutionState::Running { command_id, .. } = &self.state.execution {
                 self.apply_action(Action::CommandFailed {
@@ -214,7 +214,7 @@ impl RocketmqTuiApp {
         self.redraw = true;
     }
 
-    fn end_approval(&mut self, outcome: Outcome) -> bool {
+    fn end_approval(&mut self, event: QueryTerminalEvent) -> bool {
         let Some(task) = self
             .agent
             .connection
@@ -224,17 +224,17 @@ impl RocketmqTuiApp {
         else {
             return false;
         };
-        self.agent.finish(task.id, outcome);
+        self.agent.finish(task.id, event);
         self.close_review();
         true
     }
 
     pub(super) fn preempt_approval(&mut self) {
-        self.end_approval(Outcome::Cancelled(CancellationReason::PreemptedByUser));
+        self.end_approval(QueryTerminalEvent::Cancelled(CancellationReason::PreemptedByUser));
     }
 
     pub(super) fn reject_monitor(&mut self) {
-        self.end_approval(Outcome::Rejected);
+        self.end_approval(QueryTerminalEvent::Rejected);
     }
 
     pub(super) fn approve_monitor(&mut self, reviewed_id: u64) {
@@ -255,14 +255,14 @@ impl RocketmqTuiApp {
     }
 
     fn stop_agent(&mut self, reason: CancellationReason) {
-        if self.end_approval(Outcome::Cancelled(reason)) {
+        if self.end_approval(QueryTerminalEvent::Cancelled(reason)) {
             return;
         }
         let Some(task) = self.agent.connection.as_ref().and_then(|b| b.running.as_ref()) else {
             return;
         };
         let id = task.id;
-        self.agent.finish(id, Outcome::Cancelled(reason));
+        self.agent.finish(id, QueryTerminalEvent::Cancelled(reason));
         if let CommandExecutionState::Running { command_id, .. } = &self.state.execution {
             self.apply_action(Action::CancelExecution {
                 execution_id: id,

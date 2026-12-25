@@ -167,7 +167,7 @@ fn query_churn_never_evicts_a_pending_proposal_and_its_key_remains_reserved() {
             unreachable!()
         };
         ledger.start(request, n, now).unwrap();
-        ledger.finish(n, Outcome::TimedOut, now).unwrap();
+        ledger.finish(n, QueryTerminalEvent::TimedOut, now).unwrap();
     }
     assert_eq!(ledger.propose(change.clone(), Vec::new(), 32, now).unwrap(), receipt);
     ledger.reject(1, now);

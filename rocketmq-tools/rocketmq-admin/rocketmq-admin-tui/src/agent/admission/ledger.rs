@@ -62,7 +62,7 @@ pub(crate) struct Drawn {
     pub(crate) view: View,
 }
 
-pub(crate) enum Outcome {
+pub(crate) enum QueryTerminalEvent {
     Succeeded(QuerySummary),
     Failed(ErrorCode),
     TimedOut,
@@ -214,7 +214,7 @@ impl Ledger {
 
     /// The first terminal event wins. A repeated cancel or late result can
     /// read that decision but cannot change it or extend its lifetime.
-    pub(crate) fn finish(&mut self, local_id: u64, outcome: Outcome, now: Instant) -> Option<Execution> {
+    pub(crate) fn finish(&mut self, local_id: u64, event: QueryTerminalEvent, now: Instant) -> Option<Execution> {
         self.expire(now);
         let entry = self
             .entries
@@ -224,23 +224,23 @@ impl Ledger {
             return Some(entry.execution.clone());
         }
         let execution = &mut entry.execution;
-        execution.status = match outcome {
-            Outcome::Rejected => ExecutionStatus::Rejected,
-            Outcome::Expired => ExecutionStatus::Expired,
-            Outcome::Succeeded(summary) => {
+        execution.status = match event {
+            QueryTerminalEvent::Rejected => ExecutionStatus::Rejected,
+            QueryTerminalEvent::Expired => ExecutionStatus::Expired,
+            QueryTerminalEvent::Succeeded(summary) => {
                 execution.summary = Some(summary);
                 execution.result_seq += 1;
                 ExecutionStatus::Succeeded
             }
-            Outcome::Failed(code) => {
+            QueryTerminalEvent::Failed(code) => {
                 execution.code = Some(code);
                 ExecutionStatus::Failed
             }
-            Outcome::TimedOut => {
+            QueryTerminalEvent::TimedOut => {
                 execution.code = Some(ErrorCode::DeadlineExceeded);
                 ExecutionStatus::TimedOut
             }
-            Outcome::Cancelled(reason) => {
+            QueryTerminalEvent::Cancelled(reason) => {
                 execution.reason = Some(reason);
                 ExecutionStatus::Cancelled
             }

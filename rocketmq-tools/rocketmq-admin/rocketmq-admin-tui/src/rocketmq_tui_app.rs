@@ -41,7 +41,7 @@ use crate::action::Action;
 use crate::action::CommandFailure;
 use crate::admin_facade::TuiAdminFacade;
 #[cfg(feature = "agent-control")]
-use crate::agent::admission::Outcome;
+use crate::agent::admission::QueryTerminalEvent;
 use crate::monitoring;
 use crate::motion::FRAMES_PER_SECOND;
 use crate::progress::CommandProgress;
@@ -540,7 +540,7 @@ impl RocketmqTuiApp {
                 summary,
             } => {
                 if self.is_current_running_execution(execution_id) {
-                    let snapshot = self.agent.finish(execution_id, Outcome::Succeeded(summary));
+                    let snapshot = self.agent.finish(execution_id, QueryTerminalEvent::Succeeded(summary));
                     self.show_completed_result(execution_id, command_id, result);
                     if let Some(view) = self.state.result_mut() {
                         view.agent_snapshot = snapshot;
@@ -557,7 +557,8 @@ impl RocketmqTuiApp {
                     self.clear_running_task(execution_id);
                     self.monitoring = None;
                     #[cfg(feature = "agent-control")]
-                    self.agent.finish(execution_id, Outcome::Failed(error.code()));
+                    self.agent
+                        .finish(execution_id, QueryTerminalEvent::Failed(error.code()));
                     self.show_failed_result(execution_id, command_id, result, message);
                 }
             }
@@ -578,7 +579,7 @@ impl RocketmqTuiApp {
                         #[cfg(feature = "agent-control")]
                         self.agent.finish(
                             execution_id,
-                            Outcome::Cancelled(rocketmq_tui_protocol::CancellationReason::PreemptedByUser),
+                            QueryTerminalEvent::Cancelled(rocketmq_tui_protocol::CancellationReason::PreemptedByUser),
                         );
                         self.monitoring = None;
                         self.show_stopped_result(&command_id, report);
