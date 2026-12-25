@@ -869,6 +869,70 @@ fn producer_manual_fallback_validates_the_pair_and_drops_a_late_previous_query(c
 }
 
 #[gpui::test]
+fn producer_answers_are_told_apart_and_a_new_query_closes_the_inline_client(cx: &mut gpui::TestAppContext) {
+    let backend = Arc::new(FakeConsumerBackend::default());
+    backend.queue_producer_inventory(Ok(producer_inventory()));
+    let (root, cx, view) = mount_producer(cx, AppServices::default().with_consumer_backend(backend.clone()));
+    cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
+    cx.run_until_parked();
+    let (topic, group) = cx.read(|app| view.read(app).query_inputs_for_test());
+    let enter = |cx: &mut gpui::VisualTestContext, name: &'static str| {
+        cx.update(|window, app| {
+            topic.update(app, |input, cx| input.set_value(name, window, cx));
+            group.update(app, |input, cx| input.set_value("orders-producer", window, cx));
+            topic.update(app, |input, cx| input.focus(window, cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        draw(&root, cx, 1440., 900.);
+    };
+    // Enter starts the query. No line break gets into the Topic.
+    backend.queue_producer_connections(Ok(ConsumerObservation::Complete(ProducerConnections {
+        query: producer_query("orders"),
+        clients: vec![client()],
+    })));
+    enter(cx, "orders");
+    assert_eq!(cx.read(|app| topic.read(app).value().to_string()), "orders");
+    assert_eq!(backend.calls().producer_connections.len(), 1);
+    click_debug(cx, "producer-open-client-0");
+    draw(&root, cx, 1440., 900.);
+    assert!(cx.debug_bounds("detail-inline").is_some());
+    assert!(cx.read(|app| view.read(app).store.selected_client.is_some()));
+
+    // A failed repeat keeps the clients of the same pair.
+    backend.queue_producer_connections(Err(UiError::new("Unavailable", UiErrorCode::Connection, true)));
+    enter(cx, "orders");
+    cx.read(|app| {
+        let store = &view.read(app).store;
+        assert!(store.selected_client.is_none(), "a query closes the client");
+        assert!(matches!(
+            store.connections.state,
+            crate::state::Loadable::Failed { previous: Some(_), .. }
+        ));
+    });
+    // Another pair never shows the clients of the earlier one.
+    backend.queue_producer_connections(Err(UiError::new("Unavailable", UiErrorCode::Connection, true)));
+    enter(cx, "payments");
+    assert!(cx.read(|app| view.read(app).store.connections.state.value().is_none()));
+    backend.queue_producer_connections(Ok(ConsumerObservation::Unknown {
+        reason: rocketmq_dashboard_common::ConsumerUnknownReason::Unavailable,
+    }));
+    enter(cx, "payments");
+    assert!(cx.read(|app| {
+        view.read(app)
+            .store
+            .connections
+            .state
+            .value()
+            .is_some_and(|answer| answer.value().is_none())
+    }));
+    enter(cx, "bad topic");
+    assert!(cx.debug_bounds("producer-query-error").is_some());
+    assert_eq!(backend.calls().producer_connections.len(), 4);
+}
+
+#[gpui::test]
 fn a_configuration_without_a_version_is_shown_but_not_editable(cx: &mut gpui::TestAppContext) {
     let backend = Arc::new(FakeConsumerBackend::default());
     backend.queue_inventory(Ok(inventory(vec![group_observation()])));

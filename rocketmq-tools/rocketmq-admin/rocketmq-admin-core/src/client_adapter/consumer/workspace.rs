@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    future::Future,
+};
 
 use cheetah_string::CheetahString;
 use rocketmq_client_rust::{ClientResult, ConsumerAdmin as _, DefaultMQAdminExt, MQAdminReadExt as _};
@@ -21,6 +24,7 @@ use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::common::wire_constants::MASTER_ID;
 use rocketmq_protocol::protocol::body::{
     broker_body::cluster_info::ClusterInfo, consumer_connection::ConsumerConnection,
+    producer_connection::ProducerConnection, producer_table_info::ProducerTableInfo,
 };
 use rocketmq_protocol::protocol::subscription::subscription_group_config::SubscriptionGroupConfig;
 
@@ -485,11 +489,13 @@ impl ConsumerWorkspaceAdmin for AdminSession {
             let mut connections = Vec::new();
             let mut failures = Vec::new();
             for (broker_name, broker_address) in &targets {
-                match self
+                let read = self
                     .inner
                     .observe_producer_connection_at(CheetahString::from(group.as_str()), broker_address.clone())
-                    .await
-                {
+                    .await;
+                let table =
+                    rocketmq_client_rust::MQAdminReadExt::get_all_producer_info(&self.inner, broker_address.clone());
+                match confirm_absent_producer_group(&group, read, table).await {
                     Ok(connection) => {
                         successful += 1;
                         connections.push(connection);
@@ -517,6 +523,24 @@ impl ConsumerWorkspaceAdmin for AdminSession {
             };
             Ok(ProducerConnectionsResult { observation })
         })
+    }
+}
+
+/// Turns the answer for a group without producers into an empty connection list.
+///
+/// A Broker reports such a group with the general system error. Other failures use the same code, so the
+/// producer table of that Broker decides. `table` is read only after a system error.
+async fn confirm_absent_producer_group(
+    group: &str,
+    read: ClientResult<ProducerConnection>,
+    table: impl Future<Output = ClientResult<ProducerTableInfo>>,
+) -> ClientResult<ProducerConnection> {
+    match read {
+        Err(error) if error.broker_response_code() == Some(ResponseCode::SystemError.to_i32()) => match table.await {
+            Ok(table) if table.data().get(group).is_none_or(Vec::is_empty) => Ok(ProducerConnection::default()),
+            _ => Err(error),
+        },
+        read => read,
     }
 }
 
@@ -983,6 +1007,35 @@ fn producer_route_targets(
 mod tests {
     use super::*;
     use rocketmq_protocol::protocol::body::consumer_running_info::ConsumerRunningInfo;
+
+    #[tokio::test]
+    async fn a_group_without_producers_is_empty_only_when_the_broker_table_confirms_it() {
+        use rocketmq_client_rust::client_broker_err;
+        use rocketmq_protocol::protocol::{body::producer_info::ProducerInfo, LanguageCode};
+
+        let failed = |code: ResponseCode| -> ClientResult<ProducerConnection> {
+            Err(client_broker_err!(code.to_i32(), "not inspected", "broker-a:10911"))
+        };
+        let table = |group: &str| {
+            let producer = ProducerInfo::new("client-a", "10.0.0.1:5000", LanguageCode::JAVA, 1, 0);
+            ProducerTableInfo::new(HashMap::from([(group.to_owned(), vec![producer])]))
+        };
+        let read = |code, answer: ClientResult<ProducerTableInfo>| {
+            confirm_absent_producer_group("orders", failed(code), async move { answer })
+        };
+
+        let absent = read(ResponseCode::SystemError, Ok(table("payments"))).await;
+        assert!(absent.expect("no producer").connection_set().is_empty());
+        // The Broker knows the group, so the error had another cause.
+        assert!(read(ResponseCode::SystemError, Ok(table("orders"))).await.is_err());
+        assert!(read(ResponseCode::NoPermission, Ok(table("payments"))).await.is_err());
+        let unreadable = Err(client_broker_err!(1, "not inspected", "broker-a:10911"));
+        assert!(read(ResponseCode::SystemError, unreadable).await.is_err());
+        let connected = confirm_absent_producer_group("orders", Ok(ProducerConnection::default()), async {
+            unreachable!("a successful read needs no second one")
+        });
+        assert!(connected.await.is_ok());
+    }
 
     #[test]
     fn consumer_create_presence_uses_the_sdk_exact_missing_group_broker_response() {

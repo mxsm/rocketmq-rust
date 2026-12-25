@@ -143,6 +143,7 @@ _version: 2
 "Unable to load Dashboard data from the selected connection.": {zh-CN: "无法从所选连接加载控制台数据。"}
 "Unable to load Topic data from the selected connection.": {zh-CN: "无法从所选连接加载主题数据。"}
 "Unable to load local metric History.": {zh-CN: "无法加载本地指标历史数据。"}
+"Unable to load producer data from the selected connection.": {zh-CN: "无法从所选连接加载生产者数据。"}
 "Unable to open the configuration location.": {zh-CN: "无法打开配置所在位置。"}
 "Unable to read Trace records for the selected message.": {zh-CN: "无法读取所选消息的轨迹记录。"}
 "Unable to read messages from the selected connection.": {zh-CN: "无法从所选连接读取消息。"}

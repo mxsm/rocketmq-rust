@@ -14,44 +14,35 @@
 
 //! Read-only Producer observations and explicit Topic + Group connection query.
 
-use crate::i18n::{tr, tr_format};
-use gpui::prelude::FluentBuilder as _;
-use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
-};
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
-    button::Button,
-    input::{Input, InputEvent, InputState},
-    scroll::ScrollableElement as _,
-    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
-};
-use rocketmq_dashboard_common::{ConsumerClientObservation, ConsumerObservation, ConsumerObservationState};
+#[path = "producer_clients.rs"]
+mod clients;
+#[path = "producers_render.rs"]
+mod render;
 
+use gpui::{AppContext as _, Context, Entity, Focusable as _, Subscription, Task, WeakEntity, Window, px};
+use gpui_component::{
+    input::{InputEvent, InputState},
+    select::SelectEvent,
+    table::{TableEvent, TableState},
+};
+use rocketmq_dashboard_common::{
+    ConnectionScope, ConsumerClientObservation, ConsumerObservationState, ProducerTopicCandidates,
+    ProducerValidationError, TopicCompleteness,
+};
+
+use self::clients::ClientTableDelegate;
 use crate::{
     components::{
         detail_host::{self, DetailClose, DetailHost, DetailPage, DetailView},
-        list_panel::{self, Paging},
-        states,
+        form_dialog,
+        table_columns::{self, TableColumns},
+        topic_picker,
     },
     features::producers_store::ProducersStore,
-    services::AppServices,
+    i18n::tr,
+    services::{AppServices, topics::TopicRequestScope},
     state::Loadable,
-    theme::ActivePalette as _,
 };
-
-#[derive(Clone)]
-struct ProducerTopicOption(String);
-impl SelectItem for ProducerTopicOption {
-    type Value = String;
-    fn title(&self) -> gpui::SharedString {
-        self.0.clone().into()
-    }
-    fn value(&self) -> &String {
-        &self.0
-    }
-}
 
 pub struct ProducersView {
     services: AppServices,
@@ -62,8 +53,10 @@ pub struct ProducersView {
     keyword: Entity<InputState>,
     topic: Entity<InputState>,
     group: Entity<InputState>,
-    topic_picker: Entity<SelectState<SearchableVec<ProducerTopicOption>>>,
+    topic_picker: Entity<topic_picker::TopicPickerState>,
+    clients: Entity<TableState<ClientTableDelegate>>,
     _subscriptions: Vec<Subscription>,
+    _columns: [Subscription; 2],
     inventory_task: Option<Task<()>>,
     topics_task: Option<Task<()>>,
     connections_task: Option<Task<()>>,
@@ -76,53 +69,89 @@ impl DetailPage for ProducersView {
         &mut self.detail_host
     }
 
-    fn release_detail(&mut self, _: DetailClose, window: &mut Window, cx: &mut Context<Self>) {
+    fn release_detail(&mut self, close: DetailClose, window: &mut Window, cx: &mut Context<Self>) {
         self.store.close_client();
-        self.topic.update(cx, |input, cx| input.focus(window, cx));
+        if close == DetailClose::Dismissed {
+            self.clients.focus_handle(cx).focus(window);
+        }
         cx.notify();
     }
 }
 
 impl ProducersView {
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
-        let keyword = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(crate::i18n::placeholder("Search Producer group", window, cx))
-        });
-        let topic = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::placeholder("Topic", window, cx)));
-        let group = cx
-            .new(|cx| InputState::new(window, cx).placeholder(crate::i18n::placeholder("Producer group", window, cx)));
-        let topic_picker = cx.new(|cx| {
-            SelectState::new(SearchableVec::<ProducerTopicOption>::new(Vec::new()), None, window, cx).searchable(true)
+        let input = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .validate(form_dialog::single_line)
+                    .placeholder(crate::i18n::placeholder(placeholder, window, cx))
+            })
+        };
+        let keyword = input("Search Producer group", window, cx);
+        let topic = input("Topic", window, cx);
+        let group = input("Producer group", window, cx);
+        let topic_picker = topic_picker::state(window, cx);
+        let owner = cx.entity().downgrade();
+        let clients = cx.new(|cx| {
+            TableState::new(ClientTableDelegate::new(owner, cx), window, cx)
+                .col_resizable(true)
+                .sortable(false)
+                .col_selectable(false)
+                .row_selectable(true)
         });
         let subscriptions = vec![
             cx.subscribe_in(&topic_picker, window, |view, _, event, window, cx| {
-                if let SelectEvent::Confirm(Some(topic)) = event {
-                    view.use_topic(topic.clone(), window, cx);
+                let SelectEvent::Confirm(topic) = event;
+                if let Some(topic) = topic {
+                    view.topic
+                        .update(cx, |input, cx| input.set_value(topic.clone(), window, cx));
                 }
             }),
             cx.subscribe_in(&keyword, window, |view, input, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
-                    view.store.draft_filter.keyword = input.read(cx).value().to_string();
+                    view.store.search(input.read(cx).value().to_string());
                     cx.notify();
                 }
             }),
-            cx.subscribe_in(&topic, window, |view, input, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    view.store.draft_query.topic = input.read(cx).value().to_string();
-                    view.validation_error = None;
-                    cx.notify();
-                }
-            }),
-            cx.subscribe_in(&group, window, |view, input, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    view.store.draft_query.group = input.read(cx).value().to_string();
-                    view.validation_error = None;
-                    cx.notify();
+            cx.subscribe_in(
+                &topic,
+                window,
+                |view, input, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        let topic = input.read(cx).value().to_string();
+                        view.topic_picker.update(cx, |picker, cx| {
+                            // The picker must not keep the name of a Topic that is no longer entered.
+                            if picker.selected_value().is_some_and(|selected| *selected != topic) {
+                                picker.set_selected_index(None, window, cx);
+                            }
+                        });
+                        view.edit_query(|draft| draft.topic = topic, cx);
+                    }
+                    InputEvent::PressEnter { .. } => view.apply_query(window, cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &group,
+                window,
+                |view, input, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        let group = input.read(cx).value().to_string();
+                        view.edit_query(|draft| draft.group = group, cx);
+                    }
+                    InputEvent::PressEnter { .. } => view.apply_query(window, cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(&clients, window, |view, _, event: &TableEvent, window, cx| {
+                if let TableEvent::DoubleClickedRow(row) = event {
+                    view.open_client(*row, window, cx);
                 }
             }),
         ];
         let session_owner = services.current_session();
         Self {
+            _columns: TableColumns::observe(&clients, cx),
             services,
             session_owner,
             access_task: None,
@@ -132,6 +161,7 @@ impl ProducersView {
             topic,
             group,
             topic_picker,
+            clients,
             _subscriptions: subscriptions,
             inventory_task: None,
             topics_task: None,
@@ -146,14 +176,17 @@ impl ProducersView {
         (self.topic.clone(), self.group.clone())
     }
 
-    pub fn set_revision(&mut self, revision: u64, cx: &mut Context<Self>) {
+    pub fn set_revision(&mut self, revision: u64, window: &mut Window, cx: &mut Context<Self>) {
         let loaded = !matches!(self.store.inventory.state, Loadable::Idle);
         if revision != self.revision {
             self.revision = revision;
+            self.connections_task = None;
             self.store.clear_for_revision();
+            self.close_client(window, cx);
+            self.sync_clients(cx);
         }
         if loaded {
-            self.refresh(cx);
+            self.refresh(window, cx);
         }
     }
 
@@ -162,20 +195,17 @@ impl ProducersView {
         self.revision = revision;
         self.inventory_task = None;
         self.topics_task = None;
-        self.topic_picker.update(cx, |picker, cx| {
-            picker.set_items(SearchableVec::<ProducerTopicOption>::new(Vec::new()), window, cx)
-        });
         self.connections_task = None;
         self.store.clear_for_revision();
-        self.store.draft_filter = Default::default();
-        self.store.applied_filter = Default::default();
+        self.store.search(String::new());
         self.store.draft_query = Default::default();
-        self.store.page = 1;
         self.validation_error = None;
         self.detail_host.clear(window, cx);
+        topic_picker::set_topics(&self.topic_picker, Vec::new(), window, cx);
         for input in [&self.keyword, &self.topic, &self.group] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
+        self.sync_clients(cx);
         cx.notify();
     }
 
@@ -184,21 +214,16 @@ impl ProducersView {
             self.refresh_topics(window, cx);
         }
         if matches!(self.store.inventory.state, Loadable::Idle) {
-            let Some(request) = self.store.begin_inventory(self.revision) else {
-                return;
-            };
-            let services = self.services.clone();
-            self.inventory_task = Some(cx.spawn_in(window, async move |this, cx| {
-                let result = services.producer_inventory(request.scope).await;
-                let _ = this.update(cx, |view, cx| {
-                    view.store.finish_inventory(request, view.revision, result);
-                    cx.notify();
-                });
-            }));
+            self.refresh_groups(cx);
         }
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_groups(cx);
+        self.refresh_topics(window, cx);
+    }
+
+    fn refresh_groups(&mut self, cx: &mut Context<Self>) {
         let Some(request) = self.store.begin_inventory(self.revision) else {
             return;
         };
@@ -210,6 +235,7 @@ impl ProducersView {
                 cx.notify();
             });
         }));
+        cx.notify();
     }
 
     fn refresh_topics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -219,184 +245,133 @@ impl ProducersView {
         let services = self.services.clone();
         self.topics_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = services
-                .topic_inventory(crate::services::topics::TopicRequestScope {
+                .topic_inventory(TopicRequestScope {
                     revision: request.revision(),
                     epoch: request.epoch(),
                 })
                 .await;
             let _ = this.update_in(cx, |view, window, cx| {
-                let accepted = view.store.topics.finish(
-                    request,
-                    view.revision,
-                    result.map(|inventory| {
-                        let mut topics = inventory
+                let candidates = result.map(|inventory| {
+                    Some(ProducerTopicCandidates {
+                        topics: inventory
                             .items
                             .into_iter()
                             .map(|item| item.identity.as_str().to_owned())
-                            .collect::<Vec<_>>();
-                        topics.sort();
-                        topics.dedup();
-                        Some(rocketmq_dashboard_common::ProducerTopicCandidates {
-                            topics,
-                            observation: match inventory.completeness {
-                                rocketmq_dashboard_common::TopicCompleteness::Complete => {
-                                    ConsumerObservationState::Complete
-                                }
-                                rocketmq_dashboard_common::TopicCompleteness::Partial { .. } => {
-                                    ConsumerObservationState::Partial
-                                }
-                            },
-                            failed_targets: inventory.failures.len(),
-                        })
-                    }),
-                );
-                if accepted {
-                    let options: Vec<ProducerTopicOption> = view
-                        .store
-                        .topics
-                        .state
-                        .value()
-                        .map(|topics| topics.topics.iter().cloned().map(ProducerTopicOption).collect())
-                        .unwrap_or_default();
-                    view.topic_picker.update(cx, |picker, cx| {
-                        picker.set_items(SearchableVec::new(options), window, cx)
-                    });
+                            .collect(),
+                        observation: match inventory.completeness {
+                            TopicCompleteness::Complete => ConsumerObservationState::Complete,
+                            TopicCompleteness::Partial { .. } => ConsumerObservationState::Partial,
+                        },
+                        failed_targets: inventory.failures.len(),
+                    })
+                });
+                if view.store.topics.finish(request, view.revision, candidates) {
+                    let topics = view.store.topics.state.value();
+                    let topics = topics.map(|found| found.topics.clone()).unwrap_or_default();
+                    topic_picker::set_topics(&view.topic_picker, topics, window, cx);
                 }
                 cx.notify();
             });
         }));
     }
 
-    fn use_topic(&mut self, topic: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.store.draft_query.topic = topic.clone();
-        self.topic.update(cx, |input, cx| input.set_value(topic, window, cx));
+    fn edit_query(
+        &mut self,
+        edit: impl FnOnce(&mut rocketmq_dashboard_common::ProducerConnectionQueryDraft),
+        cx: &mut Context<Self>,
+    ) {
+        self.store.edit_query(edit);
         self.validation_error = None;
-        cx.notify();
-    }
-
-    fn apply_filter(&mut self, cx: &mut Context<Self>) {
-        self.store.apply_filter();
+        self.sync_clients(cx);
         cx.notify();
     }
 
     fn use_group(&mut self, group: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.store.draft_query.group = group.clone();
         self.group.update(cx, |input, cx| input.set_value(group, window, cx));
-        self.validation_error = None;
-        cx.notify();
     }
 
+    /// Enters the group only. The person still selects a Topic and starts the query.
     pub(crate) fn select_topology_group(&mut self, group: String, window: &mut Window, cx: &mut Context<Self>) {
         self.connections_task = None;
-        self.store.connections.clear();
-        self.store.applied_query = None;
+        self.store.clear_query();
         self.close_client(window, cx);
         self.use_group(group, window, cx);
+        self.sync_clients(cx);
+    }
+
+    /// Producer groups can be inspected only through the NameServers.
+    fn is_supported(&self) -> bool {
+        self.services.connection_state().config.scope == ConnectionScope::NameServer
     }
 
     fn apply_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_supported() {
+            return;
+        }
         let query = match self.store.apply_query() {
             Ok(query) => query,
-            Err(_) => {
-                self.validation_error = Some("Both a valid Topic and Producer group are required before Apply.");
+            Err(error) => {
+                self.validation_error = Some(match error {
+                    ProducerValidationError::InvalidTopic => {
+                        "Enter a Topic with 1 to 127 letters, digits, %, |, _ or -."
+                    }
+                    ProducerValidationError::InvalidGroup => {
+                        "Enter a producer group with 1 to 255 letters, digits, %, |, _ or -."
+                    }
+                });
                 cx.notify();
                 return;
             }
         };
+        self.validation_error = None;
         let Some(request) = self.store.begin_connections(self.revision) else {
             return;
         };
-        self.detail_host.clear(window, cx);
-        self.topic.update(cx, |input, cx| input.focus(window, cx));
+        self.close_client(window, cx);
+        self.sync_clients(cx);
         let services = self.services.clone();
         self.connections_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = services.producer_connections(request.scope, query).await;
             let _ = this.update(cx, |view, cx| {
                 view.store.finish_connections(request, view.revision, result);
+                view.sync_clients(cx);
                 cx.notify();
             });
         }));
+        cx.notify();
     }
 
-    fn open_client(&mut self, client: ConsumerClientObservation, window: &mut Window, cx: &mut Context<Self>) {
-        detail_host::close(self, DetailClose::Superseded, window, cx);
-        self.store.select_client(client.identity.clone());
-        let apply_owner = cx.entity().downgrade();
-        let copy_owner = apply_owner.clone();
-        let copy_session = self.session_owner.clone();
-        let copy_revision = self.revision;
-        let topic = self.topic.clone();
-        let group = self.group.clone();
-        let title = client.identity.as_str().to_owned();
-        let content = move |_: &mut Window, _: &mut App| {
-            let apply_owner = apply_owner.clone();
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(tr_format!("Client: %{client}", client = client.identity.as_str(),))
-                .child(tr_format!("Address: %{address}", address = client.address,))
-                .child(tr_format!("Language: %{language}", language = client.language,))
-                .child(tr_format!(
-                    "Version: %{description} (%{version})",
-                    description = client.version_description,
-                    version = client.version,
-                ))
-                .children(
-                    [
-                        (
-                            "producer-copy-client",
-                            tr("Copy client ID"),
-                            client.identity.as_str().to_owned(),
-                        ),
-                        ("producer-copy-address", tr("Copy address"), client.address.clone()),
-                        ("producer-copy-language", tr("Copy language"), client.language.clone()),
-                        (
-                            "producer-copy-version",
-                            tr("Copy version"),
-                            format!("{} ({})", client.version_description, client.version),
-                        ),
-                    ]
-                    .into_iter()
-                    .map(|(id, label, value)| {
-                        let copy_owner = copy_owner.clone();
-                        let copy_session = copy_session.clone();
-                        Button::new(id)
-                            .debug_selector(move || id.to_owned())
-                            .label(label)
-                            .on_click(move |_, window, cx| {
-                                let _ = copy_owner.update(cx, |view, cx| {
-                                    view.access_task = Some(crate::components::protected_action::copy(
-                                        view.services.clone(),
-                                        copy_session.clone(),
-                                        copy_revision,
-                                        value.clone(),
-                                        window,
-                                        cx,
-                                    ));
-                                });
-                            })
-                    }),
-                )
-                .child(div().h(px(1.)))
-                .child(tr("Apply a different Topic + Group identity"))
-                .child(Input::new(&topic))
-                .child(Input::new(&group))
-                .child(
-                    Button::new("producer-sheet-apply-query")
-                        .label(tr("Apply and close client"))
-                        .debug_selector(|| "producer-sheet-apply-query".to_owned())
-                        .on_click(move |_, window, cx| {
-                            let _ = apply_owner.update(cx, |view, cx| view.apply_query(window, cx));
-                        }),
-                )
-                .child(div().whitespace_normal().child(tr(
-                    "Read-only observation. No status, TPS, latency, or last-updated value is inferred.",
-                )))
+    fn loaded_clients(&self) -> &[ConsumerClientObservation] {
+        self.store
+            .connections
+            .state
+            .value()
+            .and_then(|observation| observation.value())
+            .map_or(&[], |connections| connections.clients.as_slice())
+    }
+
+    fn sync_clients(&mut self, cx: &mut Context<Self>) {
+        let rows = self.loaded_clients().to_vec();
+        let loading = matches!(self.store.connections.state, Loadable::InitialLoading);
+        table_columns::update_rows(&self.clients, cx, |table| table.set_rows(rows, loading));
+    }
+
+    fn open_client(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = self.clients.read(cx).delegate().row(row).cloned() else {
+            return;
         };
+        self.close_client(window, cx);
+        self.store.select_client(client.identity.clone());
+        table_columns::select(&self.clients, &clients::connection_key(&client), cx);
+        self.clients.focus_handle(cx).focus(window);
+        let owner: WeakEntity<Self> = cx.entity().downgrade();
         detail_host::open(
             self,
-            DetailView::new(move || title.clone().into(), px(520.), content),
+            DetailView::new(
+                || tr("Producer client").into(),
+                px(520.),
+                move |_, cx| clients::render_detail(&client, &owner, cx),
+            ),
             window,
             cx,
         );
@@ -406,238 +381,14 @@ impl ProducersView {
         detail_host::close(self, DetailClose::Superseded, window, cx);
     }
 
-    fn render_connections(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let Some(observation) = self.store.connections.state.value() else {
-            return match &self.store.connections.state {
-                Loadable::Failed { error, .. } => div().child(error.localized_summary().to_owned()),
-                Loadable::Idle => div().child(tr("Apply a Topic + Group query to load Producer clients.")),
-                _ => div().child(tr("Loading Producer clients…")),
-            };
-        };
-        let mut body = div().flex().flex_col().gap_2().child(match observation {
-            ConsumerObservation::Complete(_) => tr("Complete observation"),
-            ConsumerObservation::Partial { .. } => tr("Partial observation — missing targets are not assumed empty."),
-            ConsumerObservation::Unknown { .. } => tr("Unknown — no status or zero count is inferred."),
-        });
-        if let Some(connections) = observation.value() {
-            for (index, client) in connections.clients.iter().enumerate() {
-                let selected = client.clone();
-                body = body.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().min_w_0().truncate().child(format!(
-                            "{} · {} · {}",
-                            client.identity.as_str(),
-                            client.language,
-                            client.version_description
-                        )))
-                        .child(
-                            Button::new(("producer-open-client", index))
-                                .debug_selector(move || format!("producer-open-client-{index}"))
-                                .label(tr("Open client"))
-                                .small()
-                                .outline()
-                                .flex_none()
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    view.open_client(selected.clone(), window, cx);
-                                })),
-                        ),
-                );
-            }
-        }
-        body
-    }
-}
-
-impl Render for ProducersView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let page = self.store.page();
-        let partial = self
-            .store
-            .inventory
-            .state
-            .value()
-            .is_some_and(|inventory| inventory.observation == ConsumerObservationState::Partial);
-        let direct_scope =
-            self.services.connection_state().config.scope == rocketmq_dashboard_common::ConnectionScope::NameServer;
-        let apply_enabled = !self.store.draft_query.topic.trim().is_empty()
-            && !self.store.draft_query.group.trim().is_empty()
-            && direct_scope;
-        let mut list = div().flex().flex_col().gap_2();
-        for (index, item) in page.items.iter().enumerate() {
-            let group = item.identity.as_str().to_owned();
-            let selected = group == self.store.draft_query.group;
-            list = list.child(
-                div()
-                    .id(("producer-group-row", index))
-                    .debug_selector(move || format!("producer-group-row-{index}"))
-                    .on_click({
-                        let group = group.clone();
-                        cx.listener(move |view, _, window, cx| view.use_group(group.clone(), window, cx))
-                    })
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .p_2()
-                    .when(selected, |row| row.bg(cx.palette().selected_row))
-                    .child(div().min_w_0().truncate().child(group.clone()))
-                    .child(div().flex_none().child(tr_format!(
-                        "Observed clients: %{count}",
-                        count = crate::features::consumers::observed_value(&item.client_count),
-                    )))
-                    .child(
-                        Button::new(("producer-use-group", index))
-                            .label(tr("Select group"))
-                            .debug_selector(move || format!("producer-use-group-{index}"))
-                            .small()
-                            .outline()
-                            .flex_none()
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.use_group(group.clone(), window, cx);
-                            })),
-                    ),
-            );
-        }
-        let toolbar = list_panel::toolbar(
-            div().child(list_panel::search_field(&self.keyword, cx)).child(
-                Button::new("producer-search")
-                    .label(tr("Apply search"))
-                    .outline()
-                    .on_click(cx.listener(|view, _, _, cx| view.apply_filter(cx))),
-            ),
-            div().child(
-                Button::new("producer-refresh")
-                    .label(tr("Refresh"))
-                    .outline()
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.refresh(cx);
-                        view.refresh_topics(window, cx);
-                    })),
-            ),
-        );
-        let owner = cx.weak_entity();
-        let pager = Paging::Counted {
-            page: page.page,
-            pages: page.page_count,
-            matches: page.total,
-        }
-        .render(
-            ["producer-prev-page", "producer-next-page"],
-            false,
-            move |next, _, cx| {
-                let _ = owner.update(cx, |view, cx| {
-                    let page = view.store.page;
-                    view.store.set_page(if next {
-                        page.saturating_add(1)
-                    } else {
-                        page.saturating_sub(1)
-                    });
-                    cx.notify();
-                });
-            },
+    fn copy(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.access_task = Some(crate::components::protected_action::copy(
+            self.services.clone(),
+            self.session_owner.clone(),
+            self.revision,
+            value,
+            window,
             cx,
-        );
-        let content = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .when(!direct_scope, |body| {
-                body.child(tr(
-                    "Producer discovery and client inspection require NameServer Direct scope in connection settings.",
-                ))
-            })
-            .when(partial, |this| {
-                this.child(states::notice(
-                    states::NoticeTone::Warning,
-                    tr("Partial Producer discovery — unavailable targets are not inferred as empty."),
-                    cx,
-                ))
-            })
-            .child(list_panel::surface(Some(toolbar), list.p_2(), Some(pager), cx))
-            .child(div().h(px(1.)).bg(cx.theme().border))
-            .when_some(
-                match &self.store.inventory.state {
-                    Loadable::Failed { error, .. } => Some(error.localized_summary().to_owned()),
-                    _ => None,
-                },
-                |body, error| {
-                    body.child(tr_format!(
-                        "Producer discovery failed: %{error} Enter and validate a Topic + Group below.",
-                        error = error,
-                    ))
-                },
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(tr("Discovered Topics"))
-                    .child(
-                        div()
-                            .id("producer-topic-candidates")
-                            .debug_selector(|| "producer-topic-candidates".to_owned())
-                            .w(px(300.))
-                            .child(Select::new(&self.topic_picker).search_placeholder(tr("Search..."))),
-                    ),
-            )
-            .child(match &self.store.topics.state {
-                Loadable::Failed { .. } => {
-                    tr("Topic discovery unavailable. Manual Topic + Group entry is supported and validated.")
-                }
-                Loadable::InitialLoading => tr("Loading real Topic candidates… Manual entry is available."),
-                Loadable::Ready(topics) if topics.observation != ConsumerObservationState::Complete => {
-                    tr("Partial Topic discovery. Only returned candidates are shown; manual entry remains available.")
-                }
-                Loadable::Ready(topics) if topics.topics.is_empty() => {
-                    tr("No Topics discovered. Manual entry remains available.")
-                }
-                _ => tr("Choose a discovered Topic or enter a Topic manually, then Apply the Topic + Group together."),
-            })
-            .when_some(self.store.applied_query.as_ref(), |body, query| {
-                body.child(tr_format!(
-                    "Applied query: Topic=%{topic} · Group=%{group}",
-                    topic = query.topic(),
-                    group = query.group().as_str(),
-                ))
-            })
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(Input::new(&self.topic).w(px(240.)))
-                    .child(Input::new(&self.group).w(px(280.)))
-                    .child(
-                        Button::new("producer-apply-query")
-                            .label(tr("Apply"))
-                            .disabled(!apply_enabled)
-                            .debug_selector(|| "producer-apply-query".to_owned())
-                            .on_click(cx.listener(|view, _, window, cx| view.apply_query(window, cx))),
-                    ),
-            )
-            .when_some(self.validation_error, |this, error| this.child(div().child(tr(error))))
-            .child(self.render_connections(cx));
-        div()
-            .id("producers-page")
-            .size_full()
-            .px(crate::components::app_shell::page_gutter(window))
-            .pb_6()
-            .flex()
-            .flex_col()
-            .child(detail_host::split(
-                &self.detail_host,
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(div().size_full().overflow_y_scrollbar().child(content)),
-                window,
-                cx,
-            ))
+        ));
     }
 }

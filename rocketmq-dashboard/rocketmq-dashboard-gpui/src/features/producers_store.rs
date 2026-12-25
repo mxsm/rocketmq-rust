@@ -47,10 +47,10 @@ impl ProducerLoadRequest {
 pub struct ProducersStore {
     pub inventory: ResourceSlot<ProducerInventory>,
     pub topics: ResourceSlot<rocketmq_dashboard_common::ProducerTopicCandidates>,
-    pub draft_filter: ProducerFilterDraft,
-    pub applied_filter: ProducerFilterDraft,
+    pub filter: ProducerFilterDraft,
     pub page: usize,
     pub draft_query: ProducerConnectionQueryDraft,
+    /// The Topic and group that `connections` belongs to.
     pub applied_query: Option<ProducerConnectionQuery>,
     pub connections: ResourceSlot<ConsumerObservation<ProducerConnections>>,
     pub selected_client: Option<ConsumerClientIdentity>,
@@ -61,8 +61,7 @@ impl Default for ProducersStore {
         Self {
             inventory: ResourceSlot::default(),
             topics: ResourceSlot::default(),
-            draft_filter: ProducerFilterDraft::default(),
-            applied_filter: ProducerFilterDraft::default(),
+            filter: ProducerFilterDraft::default(),
             page: 1,
             draft_query: ProducerConnectionQueryDraft::default(),
             applied_query: None,
@@ -100,15 +99,16 @@ impl ProducersStore {
     }
 
     pub fn page(&self) -> ProducerPage {
-        let groups = match &self.inventory.state {
-            Loadable::Ready(inventory) => inventory.groups.as_slice(),
-            _ => &[],
-        };
-        filter_page_producers(groups, &self.applied_filter, self.page)
+        let groups = self
+            .inventory
+            .state
+            .value()
+            .map_or(&[][..], |inventory| inventory.groups.as_slice());
+        filter_page_producers(groups, &self.filter, self.page)
     }
 
-    pub fn apply_filter(&mut self) {
-        self.applied_filter = self.draft_filter.clone();
+    pub fn search(&mut self, keyword: String) {
+        self.filter.keyword = keyword;
         self.page = 1;
     }
 
@@ -117,14 +117,51 @@ impl ProducersStore {
         self.page = self.page().page;
     }
 
+    /// Freezes the entered Topic and group as one identity. A repeated query keeps its clients
+    /// until the new answer arrives.
     pub fn apply_query(
         &mut self,
     ) -> Result<ProducerConnectionQuery, rocketmq_dashboard_common::ProducerValidationError> {
         let query = ProducerConnectionQuery::try_from_draft(&self.draft_query)?;
+        if self.applied_query.as_ref() != Some(&query) {
+            self.connections.clear();
+        }
         self.applied_query = Some(query.clone());
-        self.connections.clear();
         self.selected_client = None;
         Ok(query)
+    }
+
+    /// Changes the entered pair and drops an answer that is still on its way to the previous one.
+    /// Clients that are already loaded stay with the pair that they belong to.
+    pub fn edit_query(&mut self, edit: impl FnOnce(&mut ProducerConnectionQueryDraft)) {
+        edit(&mut self.draft_query);
+        if !self.is_draft_changed() {
+            return;
+        }
+        match std::mem::replace(&mut self.connections.state, Loadable::Idle) {
+            Loadable::InitialLoading => {
+                self.connections.clear();
+                self.applied_query = None;
+            }
+            Loadable::Refreshing(clients) => {
+                self.connections.invalidate();
+                self.connections.state = Loadable::Ready(clients);
+            }
+            state => self.connections.state = state,
+        }
+    }
+
+    /// Returns whether the entered pair is not the one that was queried.
+    pub fn is_draft_changed(&self) -> bool {
+        self.applied_query.as_ref().is_some_and(|query| {
+            query.topic() != self.draft_query.topic.trim() || query.group().as_str() != self.draft_query.group.trim()
+        })
+    }
+
+    pub fn clear_query(&mut self) {
+        self.connections.clear();
+        self.applied_query = None;
+        self.selected_client = None;
     }
 
     pub fn begin_connections(&mut self, revision: u64) -> Option<ProducerLoadRequest> {
@@ -151,9 +188,7 @@ impl ProducersStore {
     pub fn clear_for_revision(&mut self) {
         self.inventory.clear();
         self.topics.clear();
-        self.connections.clear();
-        self.applied_query = None;
-        self.selected_client = None;
+        self.clear_query();
     }
 }
 
@@ -171,5 +206,64 @@ mod tests {
         let query = store.apply_query().expect("query");
         assert_eq!(query.topic(), "orders");
         assert_eq!(query.group().as_str(), "orders-producer");
+    }
+
+    #[test]
+    fn a_changed_pair_drops_the_pending_answer_and_keeps_loaded_clients() {
+        let mut store = ProducersStore::default();
+        store.edit_query(|draft| {
+            draft.topic = "orders".into();
+            draft.group = "orders-producer".into();
+        });
+        let query = store.apply_query().expect("query");
+        let clients = || {
+            ConsumerObservation::Complete(ProducerConnections {
+                query: query.clone(),
+                clients: Vec::new(),
+            })
+        };
+        let first = store.begin_connections(1).expect("request");
+        store.edit_query(|draft| draft.topic = "payments".into());
+        assert!(!store.finish_connections(first, 1, Ok(clients())));
+        assert!(matches!(store.connections.state, Loadable::Idle) && store.applied_query.is_none());
+
+        store.edit_query(|draft| draft.topic = "orders".into());
+        store.apply_query().expect("query");
+        let request = store.begin_connections(1).expect("request");
+        assert!(store.finish_connections(request, 1, Ok(clients())));
+        store.apply_query().expect("same query");
+        let refresh = store.begin_connections(1).expect("request");
+        assert!(matches!(store.connections.state, Loadable::Refreshing(_)));
+        // Spaces around the name do not make another pair.
+        store.edit_query(|draft| draft.topic = " orders ".into());
+        assert!(matches!(store.connections.state, Loadable::Refreshing(_)));
+        store.edit_query(|draft| draft.group = "other".into());
+        assert!(!store.finish_connections(refresh, 1, Ok(clients())));
+        assert!(matches!(store.connections.state, Loadable::Ready(_)));
+        assert!(store.is_draft_changed());
+        assert_eq!(store.applied_query, Some(query.clone()));
+    }
+
+    #[test]
+    fn groups_stay_listed_while_they_are_loaded_again() {
+        let mut store = ProducersStore::default();
+        let inventory = ProducerInventory {
+            groups: vec![rocketmq_dashboard_common::ProducerGroupObservation {
+                identity: rocketmq_dashboard_common::ProducerIdentity::parse("orders-producer").expect("group"),
+                client_count: ConsumerObservation::Complete(1),
+            }],
+            observation: rocketmq_dashboard_common::ConsumerObservationState::Complete,
+            failures: Vec::new(),
+            capabilities: rocketmq_dashboard_common::ProducerCapabilities::for_scope(
+                rocketmq_dashboard_common::ConnectionScope::NameServer,
+            ),
+        };
+        let request = store.begin_inventory(1).expect("request");
+        assert!(store.finish_inventory(request, 1, Ok(inventory)));
+        let request = store.begin_inventory(1).expect("request");
+        assert_eq!(store.page().total, 1);
+        let failure = UiError::new("Unavailable", crate::state::UiErrorCode::Connection, true);
+        assert!(store.finish_inventory(request, 1, Err(failure)));
+        assert_eq!(store.page().total, 1);
     }
 }

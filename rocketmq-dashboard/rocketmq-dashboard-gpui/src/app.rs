@@ -432,9 +432,9 @@ impl RocketmqDashboard {
                 self.legacy_pages
                     .consumers
                     .update(cx, |view, cx| view.set_revision(snapshot.configuration_revision, cx));
-                self.legacy_pages
-                    .producers
-                    .update(cx, |view, cx| view.set_revision(snapshot.configuration_revision, cx));
+                self.legacy_pages.producers.update(cx, |view, cx| {
+                    view.set_revision(snapshot.configuration_revision, window, cx)
+                });
                 self.legacy_pages.messages.update(cx, |view, cx| {
                     view.set_revision(snapshot.configuration_revision, window, cx)
                 });
@@ -737,7 +737,7 @@ impl RocketmqDashboard {
                 .update(cx, |view, cx| view.set_revision(event.revision, cx));
             self.legacy_pages
                 .producers
-                .update(cx, |view, cx| view.set_revision(event.revision, cx));
+                .update(cx, |view, cx| view.set_revision(event.revision, window, cx));
             self.legacy_pages
                 .messages
                 .update(cx, |view, cx| view.set_revision(event.revision, window, cx));

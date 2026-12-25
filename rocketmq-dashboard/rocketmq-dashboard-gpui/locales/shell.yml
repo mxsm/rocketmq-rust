@@ -30,7 +30,7 @@ _version: 2
 "Health unknown": {zh-CN: "健康状态未知"}
 "Inspect cluster metrics and collected history for the active connection.": {zh-CN: "查看当前连接的集群指标和已采集的历史数据。"}
 "Inspect dead-letter pages, review recovery outcomes, and export one applied page.": {zh-CN: "分页查看死信消息，检查恢复结果，并导出当前查询结果页。"}
-"Inspect discovered Producer groups and apply an explicit Topic + Group client query.": {zh-CN: "查看已发现的生产者组，指定主题和组以查询客户端。"}
+"Find a producer group and query its client connections for one Topic.": {zh-CN: "查找生产者组，并按主题查询它的客户端连接。"}
 "Language": {zh-CN: "语言"}
 "Loading local dashboard settings…": {zh-CN: "正在加载本地控制台设置…"}
 "Manage NameServers, transport security, sessions, and local storage.": {zh-CN: "管理 NameServer、传输安全、会话和本地存储。"}
