@@ -12,139 +12,283 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! One native presentation of returned Trace records, with no inferred causal graph.
+//! The Trace records that clients reported for one message. The order is only the reported time.
 
-use crate::i18n::{tr, tr_format};
-use crate::state::Loadable;
-use gpui::{App, InteractiveElement as _, ParentElement as _, Styled as _, div};
-use gpui_component::ActiveTheme as _;
-use rocketmq_dashboard_common::{MessageTextPreview, MessageTrace};
+use crate::{
+    components::{
+        figures::{fact, grouped, section},
+        states::{self, NoAction, NoticeTone},
+        status_badge::{self, BadgeTone},
+    },
+    i18n::{tr, tr_format},
+    state::{Loadable, UiErrorCode},
+    theme::{ActivePalette as _, NumericText as _},
+};
+use gpui::{
+    App, ClickEvent, Div, InteractiveElement as _, ParentElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+use gpui_component::{StyledExt as _, spinner::Spinner};
+use rocketmq_dashboard_common::{MessageTextPreview, MessageTrace, MessageTraceNode, MessageTraceStep};
 
-pub(crate) fn render(state: &Loadable<MessageTrace>, cx: &App) -> gpui::Div {
-    let body = div().w_full().min_w_0().flex().flex_col().gap_3().text_sm();
-    let trace = match state {
+/// `idle` is the title and the text shown before a read.
+pub(crate) fn render(
+    state: &Loadable<MessageTrace>,
+    idle: (&str, &str),
+    retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    match state {
         Loadable::Failed { error, .. } => {
-            return body.child(text(error.localized_summary().to_owned()).debug_selector(|| "trace-error".into()));
+            let title = if error.code() == UiErrorCode::Validation {
+                "The Trace read was rejected"
+            } else {
+                "The Trace could not be loaded"
+            };
+            states::error_state(tr(title), error.localized_summary(), Some(retry), None::<NoAction>, cx)
+                .debug_selector(|| "trace-error".into())
         }
-        Loadable::InitialLoading | Loadable::Refreshing(_) => {
-            return body.child(text(tr("Loading Trace records…").into()).debug_selector(|| "trace-loading".into()));
-        }
-        Loadable::Idle | Loadable::Empty => return body.child(tr("Select a candidate message to load its Trace.")),
-        Loadable::Ready(trace) => trace,
-    };
-    let mut body = body
-        .child(text(tr_format!(
-            "Topic: %{topic} · Message ID: %{id}",
-            topic = trace.identity.topic,
-            id = trace.identity.message_id
-        )))
-        .child(text(tr_format!("Trace Topic: %{topic}", topic = trace.trace_topic)));
+        Loadable::InitialLoading | Loadable::Refreshing(_) => div()
+            .debug_selector(|| "trace-loading".into())
+            .py_4()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_sm()
+            .text_color(cx.palette().secondary_text)
+            .child(Spinner::new())
+            .child(tr("Loading Trace records…")),
+        Loadable::Idle | Loadable::Empty => states::empty_state(tr(idle.0), tr(idle.1), cx),
+        Loadable::Ready(trace) => render_trace(trace, cx),
+    }
+}
+
+fn render_trace(trace: &MessageTrace, cx: &App) -> Div {
+    let body = div().w_full().min_w_0().flex().flex_col().gap_3();
     let Some(producer_id) = &trace.producer_message_id else {
         return body.child(
-            text(
-                tr("The verified message has no producer ID. A physical offset alone cannot identify its Trace records.")
-                    .into(),
+            states::empty_state(
+                tr("No producer ID"),
+                tr("The message has no ID from its producer. Trace records are indexed by this ID, so they cannot be found."),
+                cx,
             )
             .debug_selector(|| "trace-no-producer-id".into()),
         );
     };
-    body = body
-        .child(text(tr_format!("Producer ID: %{id}", id = producer_id.display())))
-        .child(text(tr("Client-reported records indexed by this producer ID. Reused IDs can cover several sends; no edges or end-to-end latency are inferred.").into()));
+    let body = body
+        .child(fact(tr("Producer ID"), producer_id.display(), cx))
+        .child(fact(tr("Trace Topic"), trace.trace_topic.clone(), cx));
     if !trace.trace_topic_found {
         return body.child(
-            text(tr("No route was returned for this Trace Topic.").into())
-                .debug_selector(|| "trace-topic-absent".into()),
+            states::empty_state(
+                tr("The Trace Topic does not exist"),
+                tr("The NameServer has no route for it. Check its name and whether the Brokers have Trace turned on."),
+                cx,
+            )
+            .debug_selector(|| "trace-topic-absent".into()),
         );
     }
-    if trace.limit_reached {
-        body = body.child(
-            text(tr("Trace preview limit reached. Additional records may exist.").into())
+    let sends = trace
+        .nodes
+        .iter()
+        .filter(|node| node.step == MessageTraceStep::Publish)
+        .count();
+    let body = body
+        .when(!trace.unanswered_brokers.is_empty(), |body| {
+            let brokers: Vec<_> = trace.unanswered_brokers.iter().map(MessageTextPreview::display).collect();
+            body.child(
+                states::notice(
+                    NoticeTone::Warning,
+                    tr_format!(
+                        "Records can be missing, because these Brokers did not answer: %{brokers}",
+                        brokers = brokers.join(", ")
+                    ),
+                    cx,
+                )
+                .debug_selector(|| "trace-partial".into()),
+            )
+        })
+        .when(trace.limit_reached, |body| {
+            body.child(
+                states::notice(
+                    NoticeTone::Warning,
+                    tr("A read limit was reached: 32 Brokers, 64 Trace messages of each Broker or 128 records. There can be more records."),
+                    cx,
+                )
                 .debug_selector(|| "trace-truncated".into()),
-        );
-    }
-    if !trace.unanswered_brokers.is_empty() {
-        body = body.child(
-            text(tr_format!(
-                "Partial read; unanswered Brokers: %{brokers}",
-                brokers = trace
-                    .unanswered_brokers
-                    .iter()
-                    .map(MessageTextPreview::display)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))
-            .debug_selector(|| "trace-partial".into()),
-        );
-    }
+            )
+        })
+        .when(sends > 1, |body| {
+            body.child(
+                states::notice(
+                    NoticeTone::Info,
+                    tr_format!(
+                        "%{count} sends were reported with this producer ID. A consumer record can belong to each of them.",
+                        count = sends
+                    ),
+                    cx,
+                )
+                .debug_selector(|| "trace-reused-id".into()),
+            )
+        });
     if trace.nodes.is_empty() {
         return body.child(
-            text(tr("No Trace records returned for this producer ID.").into()).debug_selector(|| "trace-empty".into()),
+            states::empty_state(
+                tr("No Trace records"),
+                tr("No client reported a record with this producer ID, or the records have expired."),
+                cx,
+            )
+            .debug_selector(|| "trace-empty".into()),
         );
     }
-    body.children(trace.nodes.iter().enumerate().map(|(index, node)| {
-        let status = match node.success {
-            Some(true) => tr("Succeeded"),
-            Some(false) => tr("Failed"),
-            None => tr("Unknown"),
-        };
-        let mut card = div()
-            .id(("trace-node", index))
-            .debug_selector(move || format!("trace-node-{index}"))
+    // The nodes without a time are at the end. They have no place in the order.
+    let timed = trace.nodes.iter().take_while(|node| node.timestamp.is_some()).count();
+    let nodes = |range: std::ops::Range<usize>| {
+        div()
             .w_full()
             .min_w_0()
-            .p_3()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded_md()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(text(format!("{} · {}", tr(node.step.label()), label(&node.group))))
-            .child(text(tr_format!(
-                "Timestamp (UTC): %{time} · Status: %{status}",
-                time = node.timestamp.map_or_else(|| tr("Unknown").into(), format_time),
-                status = status
-            )))
-            .child(text(tr_format!(
-                "Reported duration: %{duration}",
-                duration = node
-                    .cost_time_ms
-                    .map_or_else(|| tr("Unknown").into(), |value| format!("{value} ms"))
-            )));
-        for (name, value) in [
-            (tr("Client host"), &node.client_host),
-            (tr("Store host"), &node.store_host),
-            (tr("Offset Message ID"), &node.offset_message_id),
-            (tr("Transaction state"), &node.transaction_state),
-        ] {
-            if let Some(value) = value {
-                card = card.child(text(tr_format!(
-                    "%{name}: %{value}",
-                    name = name,
-                    value = value.display()
-                )));
-            }
-        }
-        if let Some(retries) = node.retry_times {
-            card = card.child(text(tr_format!("Reported retry count: %{retries}", retries = retries)));
-        }
-        card
-    }))
+            .children(range.clone().map(|index| {
+                let joined = index + 1 < range.end && index < timed;
+                render_node(index, &trace.nodes[index], &trace.identity.message_id, joined, cx)
+            }))
+    };
+    body.child(
+        div()
+            .w_full()
+            .whitespace_normal()
+            .text_xs()
+            .text_color(cx.palette().auxiliary_text)
+            .child(tr("Records as the clients reported them, sorted by their time (UTC). The line shows no cause and no latency.")),
+    )
+    .when(timed > 0, |body| body.child(nodes(0..timed)))
+    .when(timed < trace.nodes.len(), |body| {
+        body.child(
+            div()
+                .debug_selector(|| "trace-untimed".into())
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(section(tr("Records without a time"), None::<Div>, cx))
+                .child(nodes(timed..trace.nodes.len())),
+        )
+    })
 }
 
-fn label(value: &Option<MessageTextPreview>) -> String {
-    value
+fn render_node(index: usize, node: &MessageTraceNode, message_id: &str, joined: bool, cx: &App) -> Div {
+    let palette = cx.palette();
+    let (color, status) = match node.success {
+        Some(true) => (palette.success.base, tr("Succeeded")),
+        Some(false) => (palette.danger.base, tr("Failed")),
+        None => (palette.auxiliary_text, tr("Unknown")),
+    };
+    let detail = |name: &str, value: String| tr_format!("%{name}: %{value}", name = name, value = value);
+    let duration = node
+        .cost_time_ms
+        .map_or_else(|| tr("Unknown").to_owned(), |value| format!("{} ms", grouped(value)));
+    let mut details = vec![
+        detail(tr("Status"), status.to_owned()),
+        detail(tr("Reported duration"), duration),
+    ];
+    details.extend(
+        node.retry_times
+            .map(|retries| detail(tr("Reported retry count"), grouped(retries))),
+    );
+    for (name, value) in [
+        ("Transaction state", &node.transaction_state),
+        ("Client host", &node.client_host),
+        ("Store host", &node.store_host),
+        ("Offset Message ID", &node.offset_message_id),
+    ] {
+        details.extend(value.as_ref().map(|value| detail(tr(name), value.display())));
+    }
+    let selected = node
+        .offset_message_id
         .as_ref()
-        .map_or_else(|| tr("Unknown group").into(), MessageTextPreview::display)
-}
-fn text(value: String) -> gpui::Div {
+        .is_some_and(|id| !id.truncated && id.text == message_id);
+    let rail = div()
+        .flex_none()
+        .w(px(10.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(div().flex_none().mt(px(6.)).size(px(8.)).rounded_full().bg(color))
+        .when(joined, |rail| {
+            rail.child(
+                div()
+                    .flex_1()
+                    .mt_1()
+                    .w(px(6.))
+                    .ml(px(5.))
+                    .border_l_1()
+                    .border_dashed()
+                    .border_color(palette.dim),
+            )
+        });
+    let title = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x_2()
+        .child(
+            div()
+                .font_semibold()
+                .text_color(palette.heading)
+                .child(tr(node.step.label())),
+        )
+        .when(node.success == Some(false), |title| {
+            title.child(status_badge::render(tr("Failed"), BadgeTone::Danger, cx))
+        })
+        .when(selected, |title| {
+            title.child(
+                status_badge::render(tr("This message"), BadgeTone::Accent, cx)
+                    .debug_selector(|| "trace-this-message".into()),
+            )
+        })
+        .child(div().flex_1())
+        .child(
+            div().text_xs().numeric().text_color(palette.secondary_text).child(
+                node.timestamp
+                    .map_or_else(|| tr("Time unknown").to_owned(), precise_time),
+            ),
+        );
     div()
+        .debug_selector(move || format!("trace-node-{index}"))
         .w_full()
         .min_w_0()
-        .overflow_hidden()
-        .whitespace_normal()
-        .child(value)
+        .flex()
+        .gap_3()
+        .child(rail)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .pb_4()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .text_sm()
+                .child(title)
+                .child(
+                    div().w_full().whitespace_normal().text_color(palette.text).child(
+                        node.group
+                            .as_ref()
+                            .map_or_else(|| tr("Unknown group").to_owned(), MessageTextPreview::display),
+                    ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .whitespace_normal()
+                        .text_xs()
+                        .text_color(palette.auxiliary_text)
+                        // One text, because values that wrap collapse in a row of several elements.
+                        .child(details.join(" · ")),
+                ),
+        )
 }
 
 pub(crate) fn format_time(value: i64) -> String {

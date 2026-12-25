@@ -15,6 +15,7 @@
 //! Four-tab Message inspector with one lazy, bounded sensitive payload.
 
 use crate::{
+    components::form_dialog::single_line,
     features::dashboard_store::ResourceSlot,
     features::message_trace_store::SelectedTrace,
     services::{AppServices, messages::MessageRequestScope},
@@ -162,13 +163,19 @@ impl MessageDetail {
         }
         if tab == MessageTab::Trace {
             if self.trace_topic.is_none() {
-                let topic = cx.new(|cx| InputState::new(window, cx).default_value(DEFAULT_TRACE_TOPIC));
-                self.trace_subscription = Some(cx.subscribe(&topic, |detail, _, event, cx| {
-                    if matches!(event, InputEvent::Change) {
+                let topic = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .validate(single_line)
+                        .default_value(DEFAULT_TRACE_TOPIC)
+                });
+                self.trace_subscription = Some(cx.subscribe(&topic, |detail, _, event, cx| match event {
+                    InputEvent::Change => {
                         detail.trace_task = None;
                         detail.trace.clear();
                         cx.notify();
                     }
+                    InputEvent::PressEnter { .. } => detail.load_trace(cx),
+                    _ => {}
                 }));
                 self.trace_topic = Some(topic);
             }

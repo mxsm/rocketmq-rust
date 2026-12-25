@@ -17,9 +17,9 @@ use crate::{
     features::message_detail::MessageDetail,
     services::messages::test_support::{FakeMessageBackend, row, trace},
 };
-use gpui::{Modifiers, point, size};
+use gpui::{Modifiers, Render, Styled as _, point, px, size};
 use gpui_component::Root;
-use rocketmq_dashboard_common::MessageSearchPage;
+use rocketmq_dashboard_common::{MessagePageExtent, MessageSearchPage, MessageTextPreview, MessageTraceStep};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 struct Harness {
@@ -286,4 +286,115 @@ fn trace_query_fields_and_actions_remain_readable_in_compact_windows(cx: &mut gp
         let find = cx.debug_bounds("trace-find").unwrap();
         assert!(find.bottom() <= px(height) && find.right() <= workspace.right());
     }
+}
+
+#[gpui::test]
+fn trace_states_name_missing_records_limits_and_reused_producer_ids_separately(cx: &mut gpui::TestAppContext) {
+    let backend = Arc::new(FakeMessageBackend::default());
+    let (f, cx) = open(cx, backend.clone());
+    inputs(&f, cx, "orders", "producer-id");
+    backend.queue_query(Ok(MessageSearchPage {
+        rows: vec![row()],
+        extent: MessagePageExtent::End,
+    }));
+    draw(&f, cx, 1440., 900.);
+    click(cx, "trace-find");
+    draw(&f, cx, 1440., 900.);
+
+    let complete = trace(row().identity);
+    let mut no_producer = complete.clone();
+    no_producer.producer_message_id = None;
+    let mut no_topic = complete.clone();
+    no_topic.trace_topic_found = false;
+    let mut partial = complete.clone();
+    partial.unanswered_brokers = vec![MessageTextPreview::bounded("broker-b")];
+    let mut limited = complete.clone();
+    limited.limit_reached = true;
+    // The second send stored the selected message. The consumer record has no time.
+    let mut reused = complete.clone();
+    let mut send = reused.nodes[0].clone();
+    send.offset_message_id = Some(MessageTextPreview::bounded(&row().identity.message_id));
+    send.timestamp = Some(200);
+    let mut consumed = reused.nodes[0].clone();
+    consumed.step = MessageTraceStep::ConsumeEnd;
+    consumed.timestamp = None;
+    reused.nodes.extend([consumed, send]);
+
+    // Bounds of earlier frames stay, so each state must add its own parts.
+    for (trace, parts) in [
+        (complete, vec!["trace-node-0"]),
+        (no_producer, vec!["trace-no-producer-id"]),
+        (no_topic, vec!["trace-topic-absent"]),
+        (partial, vec!["trace-partial"]),
+        (limited, vec!["trace-truncated"]),
+        (
+            reused,
+            vec!["trace-reused-id", "trace-this-message", "trace-untimed", "trace-node-2"],
+        ),
+    ] {
+        for part in &parts {
+            assert!(cx.debug_bounds(part).is_none(), "early {part}");
+        }
+        backend.queue_trace(Ok(trace));
+        click(cx, "trace-select-row-0");
+        draw(&f, cx, 1440., 900.);
+        for part in &parts {
+            assert!(cx.debug_bounds(part).is_some(), "missing {part}");
+        }
+    }
+    let [first, untimed] = ["trace-node-1", "trace-untimed"].map(|part| cx.debug_bounds(part).unwrap());
+    assert!(
+        first.bottom() <= untimed.top(),
+        "a record without a time has no place in the order"
+    );
+    assert_eq!(backend.calls().query.len(), 1);
+    assert!(backend.calls().payload.is_empty() && backend.calls().consume.is_empty());
+}
+
+#[gpui::test]
+fn enter_searches_or_reads_the_changed_trace_topic_and_adds_no_line_break(cx: &mut gpui::TestAppContext) {
+    let backend = Arc::new(FakeMessageBackend::default());
+    let (f, cx) = open(cx, backend.clone());
+    inputs(&f, cx, "orders", "producer-id");
+    backend.queue_query(Ok(MessageSearchPage {
+        rows: vec![row()],
+        extent: MessagePageExtent::End,
+    }));
+    draw(&f, cx, 960., 640.);
+    let focus = |field: fn(&MessageTraceView) -> &Entity<InputState>, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, app| {
+            let input = field(f.view.read(app)).clone();
+            input.update(app, |input, cx| input.focus(window, cx));
+        });
+    };
+    focus(|view| &view.identifier, cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(backend.calls().query.len(), 1);
+    draw(&f, cx, 960., 640.);
+    backend.queue_trace(Ok(trace(row().identity)));
+    click(cx, "trace-select-row-0");
+    let mut other = trace(row().identity);
+    other.trace_topic = "custom-trace".into();
+    backend.queue_trace(Ok(other));
+    cx.update(|window, app| {
+        let input = f.view.read(app).trace_topic.clone();
+        input.update(app, |input, cx| input.set_value("custom-trace", window, cx));
+    });
+    draw(&f, cx, 960., 640.);
+    focus(|view| &view.trace_topic, cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        backend.calls().query.len(),
+        1,
+        "the messages do not depend on the Trace Topic"
+    );
+    assert_eq!(backend.calls().trace[1].1.trace_topic, "custom-trace");
+    cx.read(|app| {
+        let view = f.view.read(app);
+        assert_eq!(view.identifier.read(app).value().as_ref(), "producer-id");
+        assert_eq!(view.trace_topic.read(app).value().as_ref(), "custom-trace");
+        assert!(view.store.trace.state.value().is_some());
+    });
 }

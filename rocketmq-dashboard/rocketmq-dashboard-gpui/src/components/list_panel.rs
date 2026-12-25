@@ -16,6 +16,7 @@
 
 use crate::{
     i18n::{tr, tr_format},
+    state::UiError,
     theme::{ActivePalette as _, metrics},
 };
 use gpui::{
@@ -156,6 +157,57 @@ pub(crate) fn field(label: &'static str, control: impl IntoElement, cx: &App) ->
         .gap_1()
         .child(div().text_xs().text_color(cx.palette().secondary_text).child(tr(label)))
         .child(control)
+}
+
+/// The query of a page: its modes, the scope that it reads and its fields with a line below them.
+pub(crate) fn query_card(modes: impl IntoElement, fields: Div, footer: Div, cx: &App) -> Div {
+    let palette = cx.palette();
+    let header = div()
+        .w_full()
+        .px_4()
+        .pt_1()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .border_b_1()
+        .border_color(palette.rule)
+        .child(modes)
+        .child(
+            div()
+                .text_sm()
+                .text_color(palette.auxiliary_text)
+                .child(tr("NameServer Direct")),
+        );
+    let content = div()
+        .w_full()
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(fields.w_full().flex().flex_wrap().items_end().gap_3())
+        .child(footer.w_full().flex().flex_wrap().items_center().gap_2());
+    surface(
+        None,
+        div().w_full().flex().flex_col().child(header).child(content),
+        None,
+        cx,
+    )
+}
+
+/// The error of a query, or what the query needs or limits.
+pub(crate) fn query_hint(name: &'static str, error: Option<&UiError>, hint: &'static str, cx: &App) -> Div {
+    let palette = cx.palette();
+    let line = div().flex_1().min_w(px(260.));
+    match error {
+        Some(error) => line
+            .debug_selector(move || format!("{name}-query-error"))
+            .text_sm()
+            .text_color(palette.danger.base)
+            .child(error.localized_summary()),
+        None => line.text_xs().text_color(palette.auxiliary_text).child(tr(hint)),
+    }
 }
 
 /// One entry of a short list that selects what the rest of a detail shows. It can be reached with

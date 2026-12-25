@@ -14,10 +14,18 @@
 
 //! Searchable Topic candidates shared by resource workspaces; manual input stays caller-owned.
 
-use gpui::{App, AppContext as _, Entity, Window};
-use gpui_component::select::{SearchableVec, Select, SelectState};
+use gpui::{
+    App, AppContext as _, ClickEvent, Div, Entity, InteractiveElement as _, ParentElement as _, Styled as _, Window,
+    div,
+};
+use gpui_component::{
+    Disableable as _, IconName,
+    button::{Button, ButtonVariants as _},
+    select::{SearchableVec, Select, SelectState},
+};
+use rocketmq_dashboard_common::TopicInventory;
 
-use crate::i18n::tr;
+use crate::{i18n::tr, state::Loadable};
 
 pub(crate) type TopicPickerState = SelectState<SearchableVec<String>>;
 pub(crate) fn state(window: &mut Window, cx: &mut App) -> Entity<TopicPickerState> {
@@ -40,4 +48,51 @@ pub(crate) fn render(state: &Entity<TopicPickerState>) -> Select<SearchableVec<S
     Select::new(state)
         .search_placeholder(tr("Search..."))
         .placeholder(tr("Choose a discovered Topic"))
+}
+
+/// The picker with a button that reads the Topics again.
+///
+/// The parts are named `<name>-topic-picker` and `<name>-topics-refresh`.
+pub(crate) fn with_refresh(
+    name: &'static str,
+    state: &Entity<TopicPickerState>,
+    topics: &Loadable<TopicInventory>,
+    enabled: bool,
+    refresh: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap_1()
+        .child(
+            div()
+                .id((name, 1_usize))
+                .debug_selector(move || format!("{name}-topic-picker"))
+                .flex_1()
+                .min_w_0()
+                .child(render(state)),
+        )
+        .child(
+            Button::new((name, 2_usize))
+                .debug_selector(move || format!("{name}-topics-refresh"))
+                .icon(IconName::Redo)
+                .tooltip(tr("Refresh Topics"))
+                .ghost()
+                .disabled(!enabled)
+                .loading(matches!(topics, Loadable::InitialLoading | Loadable::Refreshing(_)))
+                .on_click(refresh),
+        )
+}
+
+/// Says why a Topic can be missing from the picker.
+pub(crate) fn hint(topics: &Loadable<TopicInventory>) -> Option<&'static str> {
+    match topics {
+        Loadable::InitialLoading => Some("Loading the Topics. You can already enter one."),
+        Loadable::Failed { previous: None, .. } => Some("Topics could not be listed. Enter the Topic."),
+        state => state
+            .value()
+            .is_some_and(|inventory| !inventory.completeness.is_complete())
+            .then_some("Some Topics could not be listed. Enter a Topic that is missing."),
+    }
 }
