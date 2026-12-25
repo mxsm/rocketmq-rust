@@ -589,9 +589,12 @@ fn audit_compact_detail_copies_trusted_request_and_separates_cleanup_and_broker_
     click(cx, "audit-open-1");
     draw(&root, &view, &fixture, cx);
     let detail = cx.read(|app| view.read(app).detail.clone().unwrap());
-    let body = cx.debug_bounds("audit-detail").unwrap();
-    assert!(body.left() >= px(0.) && body.right() <= px(960.));
     settle_sheet(&root, cx);
+    let body = cx.debug_bounds("audit-detail").unwrap();
+    assert!(
+        body.left() >= px(0.) && body.right() <= px(960.),
+        "the settled audit detail must fit the window: {body:?}"
+    );
     click(cx, "audit-copy-request-id");
     draw(&root, &view, &fixture, cx);
     assert_eq!(
