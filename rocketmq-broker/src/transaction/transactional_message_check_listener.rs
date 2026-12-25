@@ -17,7 +17,7 @@ use rocketmq_model::message::StoredMessage;
 /// Trait defining the listener for transactional message checks.
 #[trait_variant::make(Send)]
 pub trait TransactionalMessageCheckListener: 'static {
-    /// Sends a check message to verify the state of a transactional message.
+    /// Attempts to send a transaction check to the producer.
     ///
     /// # Arguments
     ///
@@ -26,13 +26,13 @@ pub trait TransactionalMessageCheckListener: 'static {
     ///
     /// # Returns
     ///
-    /// A `Result<()>` indicating the success or failure of the operation.
+    /// With the default listener, `Ok(())` does not confirm delivery.
     ///
     /// # Errors
     ///
-    /// Returns an error if:
-    /// - The message cannot be sent
-    /// - The broker encounters an issue during processing
+    /// Implementations may return a dispatch error. The default listener logs
+    /// missing producer groups or sessions and frame encoding or send failures
+    /// without returning an error.
     async fn send_check_message(&self, msg_ext: StoredMessage) -> crate::broker_error::BrokerResult<()>;
 
     /// Resolves a half message, typically used for transactional messages

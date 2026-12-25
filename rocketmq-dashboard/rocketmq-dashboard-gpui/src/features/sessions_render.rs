@@ -20,7 +20,7 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     table::{Column, TableDelegate, TableState},
 };
 
@@ -31,6 +31,7 @@ use super::{
 use crate::{
     components::{
         app_shell::page_gutter,
+        focus_button::focus_button,
         list_panel::{self, Paging},
         states::{self, NoAction, NoticeTone},
         status_badge::{self, BadgeTone},
@@ -127,7 +128,7 @@ impl TableDelegate for SessionTable {
             _ => {
                 let owner = self.owner.clone();
                 let username = session.username.clone();
-                let revoke = Button::new(("session-revoke", row))
+                let revoke = focus_button(("session-revoke", row))
                     .debug_selector(move || format!("session-revoke-{row}"))
                     .small()
                     .outline()
@@ -186,7 +187,7 @@ impl SessionsView {
         let filters = div()
             .child(list_panel::search_field(&self.username, cx).debug_selector(|| "sessions-username-filter".into()))
             .child(
-                Button::new("sessions-apply")
+                focus_button("sessions-apply")
                     .debug_selector(|| "sessions-apply".into())
                     .label(tr("Search"))
                     .outline()
@@ -194,7 +195,7 @@ impl SessionsView {
                     .on_click(cx.listener(|view, _, window, cx| view.apply(window, cx))),
             )
             .children(username.map(|_| {
-                Button::new("sessions-all")
+                focus_button("sessions-all")
                     .debug_selector(|| "sessions-all".into())
                     .label(tr("Show all users"))
                     .ghost()
@@ -202,7 +203,7 @@ impl SessionsView {
                     .on_click(cx.listener(|view, _, window, cx| view.show_all(window, cx)))
             }));
         let actions = div().child(
-            Button::new("sessions-refresh")
+            focus_button("sessions-refresh")
                 .debug_selector(|| "sessions-refresh".into())
                 .label(tr("Refresh"))
                 .outline()
@@ -293,7 +294,7 @@ impl SessionsView {
                 )
                 .debug_selector(|| "sessions-error".into())
                 .child(
-                    Button::new("sessions-restart")
+                    focus_button("sessions-restart")
                         .debug_selector(|| "sessions-restart".into())
                         .label(tr("Start again"))
                         .small()
@@ -340,7 +341,7 @@ impl SessionsView {
             ),
             cx,
         );
-        let open = Button::new("sessions-open-security")
+        let open = focus_button("sessions-open-security")
             .debug_selector(|| "sessions-open-security".into())
             .label(tr("Open security settings"))
             .outline()

@@ -23,6 +23,7 @@ use super::*;
 use crate::{
     components::{
         figures::{fact, grouped, section},
+        focus_button::{FocusBorder as _, MainAction as _, focus_button},
         list_panel::card,
         states::NoticeTone,
         status_badge,
@@ -53,7 +54,7 @@ impl OpsView {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        Button::new("refresh-storage-status")
+                        focus_button("refresh-storage-status")
                             .debug_selector(|| "refresh-storage-status".into())
                             .label(tr("Refresh status"))
                             .small()
@@ -63,7 +64,7 @@ impl OpsView {
                             .on_click(cx.listener(|view, _, window, cx| view.refresh_storage(window, cx))),
                     )
                     .child(
-                        Button::new("ops-open-config-directory")
+                        focus_button("ops-open-config-directory")
                             .debug_selector(|| "ops-open-config-directory".into())
                             .label(tr("Open config directory"))
                             .small()
@@ -147,7 +148,7 @@ impl OpsView {
             )
             .debug_selector(|| "ops-history-conflict".into())
             .child(
-                Button::new("ops-history-use-current-revision")
+                focus_button("ops-history-use-current-revision")
                     .debug_selector(|| "ops-history-use-current-revision".into())
                     .label(tr("Keep my values"))
                     .small()
@@ -170,6 +171,7 @@ impl OpsView {
             )
             .child(
                 Checkbox::new("ops-history-enabled")
+                    .focus_border()
                     .debug_selector(|| "ops-history-enabled".into())
                     .text_sm()
                     .label(tr("Collect history"))
@@ -197,15 +199,15 @@ impl OpsView {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        Button::new("ops-save-history")
+                        focus_button("ops-save-history")
                             .debug_selector(|| "ops-save-history".into())
                             .label(tr("Save"))
-                            .primary()
+                            .main_action()
                             .disabled(self.busy || !self.storage.dirty)
                             .on_click(cx.listener(|view, _, window, cx| view.save_history_settings(window, cx))),
                     )
                     .child(
-                        Button::new("ops-discard-history")
+                        focus_button("ops-discard-history")
                             .debug_selector(|| "ops-discard-history".into())
                             .label(tr("Discard changes"))
                             .ghost()

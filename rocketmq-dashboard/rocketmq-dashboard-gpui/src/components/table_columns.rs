@@ -15,10 +15,14 @@
 
 use std::rc::Rc;
 
-use crate::i18n::{Language, tr};
+use crate::{
+    components::focus_button::focus_button,
+    i18n::{Language, tr},
+    theme::NumericText as _,
+};
 use gpui::{
     AnyElement, App, Div, ElementId, Entity, Focusable as _, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, Pixels, ScrollStrategy, SharedString, Styled as _, Subscription, Window, div,
+    ParentElement as _, Pixels, ScrollStrategy, SharedString, Styled as _, Subscription, Window, canvas, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
@@ -42,6 +46,7 @@ pub(crate) struct ColumnSpec {
     fixed: bool,
     wide: bool,
     sortable: bool,
+    optional: u8,
 }
 
 pub(crate) const fn text(key: &'static str, title: &'static str, width: f32) -> ColumnSpec {
@@ -53,6 +58,7 @@ pub(crate) const fn text(key: &'static str, title: &'static str, width: f32) -> 
         fixed: false,
         wide: false,
         sortable: false,
+        optional: 0,
     }
 }
 
@@ -73,6 +79,12 @@ impl ColumnSpec {
     /// The header is a button that sorts the list. See [`TableColumns::on_sort`].
     pub const fn sortable(mut self) -> Self {
         self.sortable = true;
+        self
+    }
+
+    /// A column that a narrow list leaves out, because the detail shows it too. The lowest number goes first.
+    pub const fn optional(mut self, order: u8) -> Self {
+        self.optional = order;
         self
     }
 
@@ -97,6 +109,9 @@ struct ColumnState {
     title: &'static str,
     number: bool,
     sortable: bool,
+    /// The smallest useful width. A wide table adds to it.
+    base: Pixels,
+    optional: u8,
     column: Column,
 }
 
@@ -107,6 +122,8 @@ impl ColumnState {
             title: spec.title,
             number: spec.number,
             sortable: spec.sortable,
+            base: px(spec.width),
+            optional: spec.optional,
             // Another column dropped before a fixed one would take its place.
             column: if spec.fixed {
                 column.fixed_left().movable(false)
@@ -127,6 +144,12 @@ pub(crate) struct TableColumns {
     compact: Option<(CompactList, Vec<ColumnState>)>,
     on_sort: Option<OnSort>,
     sort: Option<(&'static str, SortOrder)>,
+    /// Optional columns that the narrow table left out, with the place that each one had.
+    dropped: Vec<(usize, ColumnState)>,
+    /// The table width that the full columns fill.
+    filled: Option<Pixels>,
+    /// Widths that the operator chose stay as they are.
+    resized: bool,
 }
 
 type OnSort = Rc<dyn Fn(&str, &mut Window, &mut App)>;
@@ -149,6 +172,9 @@ impl TableColumns {
             compact: None,
             on_sort: None,
             sort: None,
+            dropped: Vec::new(),
+            filled: None,
+            resized: false,
         }
     }
 
@@ -206,6 +232,48 @@ impl TableColumns {
         true
     }
 
+    /// Fits the full columns to the table. A narrow table leaves out its optional columns, the lowest
+    /// number first. A wide table shares its rest among the columns in proportion to their widths.
+    /// Returns whether a column changed.
+    fn fill(&mut self, width: Pixels) -> bool {
+        if !self.needs_fill(width) {
+            return false;
+        }
+        self.filled = Some(width);
+        let before: Vec<_> = self
+            .full
+            .iter()
+            .map(|state| (state.title, state.column.width))
+            .collect();
+        while let Some((index, state)) = self.dropped.pop() {
+            self.full.insert(index.min(self.full.len()), state);
+        }
+        let total = |states: &[ColumnState]| states.iter().fold(px(0.), |sum, state| sum + state.base);
+        while total(&self.full) > width {
+            let next = self.full.iter().enumerate().filter(|(_, state)| state.optional > 0);
+            let Some((index, _)) = next.min_by_key(|(_, state)| state.optional) else {
+                break;
+            };
+            self.dropped.push((index, self.full.remove(index)));
+        }
+        let grows = |state: &&mut ColumnState| !matches!(state.column.key.as_ref(), "select" | "actions");
+        let rest = (width - total(&self.full)).max(px(0.));
+        let growing = self
+            .full
+            .iter_mut()
+            .filter(grows)
+            .fold(px(0.), |sum, state| sum + state.base);
+        for state in self.full.iter_mut().filter(grows) {
+            state.column.width = state.base + (rest * (state.base / growing)).floor();
+        }
+        let after = self.full.iter().map(|state| (state.title, state.column.width));
+        !after.eq(before)
+    }
+
+    fn needs_fill(&self, width: Pixels) -> bool {
+        self.compact.is_none() && !self.resized && self.filled != Some(width)
+    }
+
     pub fn len(&self) -> usize {
         self.shown().len()
     }
@@ -237,11 +305,18 @@ impl TableColumns {
             Some((_, SortOrder::Descending)) => (IconName::ArrowDown, "Sorted from high to low"),
             None => (IconName::ChevronsUpDown, "Sort by this column"),
         };
-        self.aligned(index)
+        // The name has its own width. Rounding would cut it if it could end with an ellipsis.
+        div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            // Room for the focus ring.
+            .py(px(2.))
             .flex()
             .when(state.number, |header| header.justify_end())
             .child(
-                Button::new(SharedString::from(selector.clone()))
+                focus_button(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .xsmall()
                     .ghost()
@@ -272,7 +347,7 @@ impl TableColumns {
     }
 
     fn aligned(&self, index: usize) -> Div {
-        let cell = div().w_full().min_w_0().truncate().text_sm();
+        let cell = div().w_full().min_w_0().one_line().text_sm();
         if self.shown()[index].number {
             cell.text_right()
         } else {
@@ -286,7 +361,9 @@ impl TableColumns {
         table.update(cx, |_, cx| {
             let widths = cx.subscribe(&cx.entity(), |table, _, event, _| {
                 if let TableEvent::ColumnWidthsChanged(widths) = event {
-                    for (state, width) in table.delegate_mut().columns_mut().shown_mut().iter_mut().zip(widths) {
+                    let columns = table.delegate_mut().columns_mut();
+                    columns.resized |= columns.compact.is_none();
+                    for (state, width) in columns.shown_mut().iter_mut().zip(widths) {
                         state.column.width = *width;
                     }
                 }
@@ -295,7 +372,8 @@ impl TableColumns {
                 let language = *cx.global::<Language>();
                 let columns = table.delegate_mut().columns_mut();
                 let compact = columns.compact.iter_mut().flat_map(|(_, columns)| columns);
-                for state in columns.full.iter_mut().chain(compact) {
+                let dropped = columns.dropped.iter_mut().map(|(_, state)| state);
+                for state in columns.full.iter_mut().chain(dropped).chain(compact) {
                     state.column.name = language.translate(state.title).into();
                 }
                 table.refresh(cx);
@@ -345,7 +423,7 @@ pub(crate) fn select<D: ResourceTable>(table: &Entity<TableState<D>>, key: &D::K
 
 /// The button that opens a row. A compact list has room for an icon only.
 pub(crate) fn open_button(columns: &TableColumns, id: impl Into<ElementId>) -> Button {
-    let button = Button::new(id).small();
+    let button = focus_button(id).small();
     if columns.is_compact() {
         button.icon(IconName::ChevronRight).ghost().tooltip(tr("Open"))
     } else {
@@ -379,7 +457,9 @@ pub(crate) fn frame<D: ResourceTable>(
     open: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> Div {
     let state = table.clone();
+    let measured = table.clone();
     div()
+        .relative()
         .size_full()
         .min_h_0()
         .min_w_0()
@@ -392,6 +472,28 @@ pub(crate) fn frame<D: ResourceTable>(
                 _ => cx.propagate(),
             }
         })
+        .child(
+            canvas(
+                move |bounds, _, cx| {
+                    let width = bounds.size.width;
+                    if !measured.update(cx, |table, _| table.delegate_mut().columns_mut().needs_fill(width)) {
+                        return;
+                    }
+                    // The table keeps its own copy of the columns. Both change together after this frame.
+                    cx.defer(move |cx| {
+                        measured.update(cx, |table, cx| {
+                            if table.delegate_mut().columns_mut().fill(width) {
+                                table.refresh(cx);
+                                cx.notify();
+                            }
+                        });
+                    });
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
         .child(
             Table::new(table)
                 .bordered(false)
@@ -450,9 +552,9 @@ pub(crate) fn shortened(
         .items_center()
         .gap_1()
         .text_sm()
-        .child(div().flex_1().min_w_0().truncate().child(shown))
+        .child(div().flex_1().min_w_0().one_line().child(shown))
         .child(
-            Button::new(id)
+            focus_button(id)
                 .icon(IconName::Copy)
                 .xsmall()
                 .ghost()
@@ -465,7 +567,48 @@ pub(crate) fn shortened(
 
 #[cfg(test)]
 mod tests {
-    use super::short_id;
+    use gpui::px;
+
+    use super::{CompactList, TableColumns, short_id, text};
+    use crate::i18n::Language;
+
+    #[gpui::test]
+    fn a_wide_table_shares_its_rest_until_the_operator_chooses_a_width(cx: &mut gpui::TestAppContext) {
+        let columns = || {
+            [
+                text("select", "", 40.),
+                text("name", "Name", 300.),
+                text("role", "Role", 100.).optional(1),
+                text("actions", "", 60.),
+            ]
+        };
+        let mut table = cx.update(|cx| TableColumns::new(columns(), cx).with_compact([text("name", "Name", 100.)]));
+        let widths = |table: &TableColumns| {
+            (0..table.len())
+                .map(|index| table.column(index).width)
+                .collect::<Vec<_>>()
+        };
+        assert!(table.fill(px(900.)));
+        assert_eq!(widths(&table), [px(40.), px(600.), px(200.), px(60.)]);
+        assert!(!table.fill(px(900.)), "the same width needs no refresh");
+        // A narrow table leaves out its optional column, then it scrolls.
+        assert!(table.fill(px(460.)));
+        assert_eq!(widths(&table), [px(40.), px(360.), px(60.)]);
+        assert!(table.fill(px(300.)));
+        assert_eq!(widths(&table), [px(40.), px(300.), px(60.)]);
+        assert!(table.fill(px(500.)));
+        assert_eq!(widths(&table), [px(40.), px(300.), px(100.), px(60.)]);
+        assert_eq!(table.key(2), "role", "a returned column has its old place");
+        let compact = CompactList {
+            width: px(500.),
+            wide: false,
+        };
+        assert!(table.set_compact(Some(compact), Language::English));
+        assert!(!table.fill(px(900.)), "compact columns have their own rule");
+        assert!(table.set_compact(None, Language::English));
+        table.resized = true;
+        assert!(!table.fill(px(900.)));
+    }
 
     #[test]
     fn a_short_id_keeps_both_ends_and_a_shorter_one_stays_complete() {

@@ -18,10 +18,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    Disableable as _, IconName, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    input::Input,
-    tab::{Tab, TabBar},
+    Disableable as _, IconName, Sizable as _, StyledExt as _, button::ButtonVariants as _, input::Input, tab::TabBar,
 };
 use rocketmq_dashboard_common::{MessagePageExtent, MessageSearchQuery};
 
@@ -30,6 +27,7 @@ use crate::{
     components::{
         app_shell::page_gutter,
         detail_host,
+        focus_button::{MainAction as _, focus_button, focus_tab},
         list_panel::{self, Paging, field},
         states::{self, NoAction, NoticeTone},
         table_columns, topic_picker,
@@ -82,7 +80,7 @@ impl MessagesView {
         let tabs = TabBar::new("message-modes")
             .underline()
             .selected_index(selected.unwrap_or_default())
-            .children(MODES.map(|(_, label, id)| Tab::new().label(tr(label)).debug_selector(move || id.into())))
+            .children(MODES.map(|(_, label, id)| focus_tab().label(tr(label)).debug_selector(move || id.into())))
             .on_click(cx.listener(|view, index: &usize, window, cx| {
                 if let Some((mode, ..)) = MODES.get(*index) {
                     view.set_mode(*mode, window, cx);
@@ -131,11 +129,11 @@ impl MessagesView {
                 ),
             })
             .child(
-                Button::new("message-search")
+                focus_button("message-search")
                     .debug_selector(|| "message-search".into())
                     .label(tr("Search"))
                     .icon(IconName::Search)
-                    .primary()
+                    .main_action()
                     .disabled(!direct)
                     .loading(matches!(self.store.rows, Loadable::InitialLoading))
                     .on_click(cx.listener(|view, _, window, cx| view.search(window, cx))),
@@ -149,7 +147,7 @@ impl MessagesView {
             ))
             .when(range, |footer| {
                 footer.children(RANGES.map(|(minutes, label)| {
-                    Button::new(("message-range", minutes as usize))
+                    focus_button(("message-range", minutes as usize))
                         .debug_selector(move || format!("message-range-{minutes}"))
                         .label(tr(label))
                         .xsmall()
@@ -269,7 +267,7 @@ impl MessagesView {
                     })),
             )
             .child(
-                Button::new("message-refresh")
+                focus_button("message-refresh")
                     .debug_selector(|| "message-refresh".into())
                     .label(tr("Refresh"))
                     .small()
@@ -357,7 +355,7 @@ impl MessagesView {
                 .child(div().flex_none().text_xs().child(tr_format!("Message %{id}", id = id)))
                 .when(!running, |notice| {
                     notice.child(
-                        Button::new("message-consume-dismiss")
+                        focus_button("message-consume-dismiss")
                             .debug_selector(|| "message-consume-dismiss".to_owned())
                             .icon(IconName::Close)
                             .tooltip(tr("Close"))

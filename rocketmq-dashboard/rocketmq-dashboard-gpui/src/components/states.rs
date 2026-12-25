@@ -23,13 +23,10 @@ use gpui::{
     App, ClickEvent, Div, InteractiveElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::{
-    Icon, IconName, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    skeleton::Skeleton,
-};
+use gpui_component::{Icon, IconName, Sizable as _, StyledExt as _, skeleton::Skeleton};
 
 use crate::{
+    components::focus_button::{MainAction as _, focus_button},
     i18n::{tr, tr_format},
     state::Loadable,
     theme::{ActivePalette as _, Palette, Tone, metrics},
@@ -99,15 +96,15 @@ pub(crate) fn error_state(
                     .gap_2()
                     .when_some(retry, |this, retry| {
                         this.child(
-                            Button::new("retry-startup")
+                            focus_button("retry-startup")
                                 .label(tr("Retry"))
-                                .primary()
+                                .main_action()
                                 .on_click(retry),
                         )
                     })
                     .when_some(open_config, |this, open_config| {
                         this.child(
-                            Button::new("open-config-location")
+                            focus_button("open-config-location")
                                 .label(tr("Open configuration"))
                                 .outline()
                                 .on_click(open_config),
@@ -275,7 +272,7 @@ pub(crate) fn resource_status<T>(
                 let selector = retry_id.clone();
                 this.child(
                     div().debug_selector(move || selector.clone()).child(
-                        Button::new(SharedString::from(retry_id))
+                        focus_button(SharedString::from(retry_id))
                             .label(tr("Retry"))
                             .outline()
                             .small()

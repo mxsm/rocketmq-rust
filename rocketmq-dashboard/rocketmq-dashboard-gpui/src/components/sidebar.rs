@@ -27,7 +27,7 @@ use crate::{
     components::app_shell::ShellLayout,
     i18n::{LiveTooltip as _, tr},
     route::AppRoute,
-    theme::{ActivePalette as _, metrics},
+    theme::{ActivePalette as _, NumericText as _, metrics},
 };
 
 /// A typed navigation item, avoiding label or path comparisons in UI event handling.
@@ -112,6 +112,8 @@ pub(crate) fn navigation(
     let palette = cx.palette();
     let on_select = Rc::new(on_select);
     let mut list = div().flex().flex_col();
+    // A narrow sidebar needs the room for the names.
+    let inset = px(if layout.nav_text < px(14.) { 9. } else { 12. });
     let mut index = 0_usize;
     for (position, group) in navigation_groups().into_iter().enumerate() {
         let mut section = div()
@@ -145,10 +147,10 @@ pub(crate) fn navigation(
                     .w_full()
                     .h(layout.nav_row)
                     .flex_shrink_0()
-                    .px(px(12.))
+                    .px(inset)
                     .flex()
                     .items_center()
-                    .gap(px(12.))
+                    .gap(inset)
                     .when(folded, |row| row.justify_center().px_0())
                     .rounded(metrics::CONTROL_RADIUS)
                     .border_1()
@@ -169,7 +171,7 @@ pub(crate) fn navigation(
                             .when(!active, |icon| icon.text_color(palette.auxiliary_text)),
                     )
                     .when(!folded, |row| {
-                        row.child(div().flex_1().min_w_0().truncate().child(tr(label)))
+                        row.child(div().flex_1().min_w_0().one_line().child(tr(label)))
                     })
                     .when(folded, |row| row.live_tooltip(move |_| tr(label)))
                     .on_click(move |_, window, cx| on_select(route.clone(), window, cx)),

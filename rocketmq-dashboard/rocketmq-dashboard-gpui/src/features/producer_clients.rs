@@ -19,13 +19,14 @@ use gpui::{
 };
 use gpui_component::{
     IconName, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     table::{Column, TableDelegate, TableState},
 };
 use rocketmq_dashboard_common::{ConsumerClientIdentity, ConsumerClientObservation};
 
 use super::ProducersView;
 use crate::{
+    components::focus_button::focus_button,
     components::table_columns::{self, OPEN, ResourceTable, TableColumns, text},
     i18n::tr,
     theme::ActivePalette as _,
@@ -210,7 +211,7 @@ pub(super) fn render_detail(
                         .child(value.clone()),
                 )
                 .child(
-                    Button::new(id)
+                    focus_button(id)
                         .debug_selector(move || id.to_owned())
                         .icon(IconName::Copy)
                         .tooltip(tr(copy))

@@ -244,6 +244,7 @@ fn run() -> Result<(), AppError> {
         i18n::initialize(language, preference, cx);
         components::table_columns::init(cx);
         components::detail_host::init(cx);
+        components::key_press::init(cx);
         app::quick_search::init(cx);
         theme::initialize(theme_mode, theme_preference, cx);
 

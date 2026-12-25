@@ -20,12 +20,13 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _,
-    button::{Button, ButtonVariant},
+    button::ButtonVariant,
     dialog::{Dialog, DialogButtonProps},
     input::InputState,
 };
 
 use crate::{
+    components::focus_button::{focus_button, focus_frame},
     i18n::{editable_dialog_title, tr},
     theme::ActivePalette as _,
 };
@@ -95,7 +96,7 @@ pub(crate) fn form_dialog<F: CommandForm>(
             // The disabled button keeps its place. A second click must not reach the Close button.
             let form = footer_form.read(cx);
             let ok = if form.is_submitted() || !form.can_submit() {
-                Button::new((name, 1_usize))
+                focus_button((name, 1_usize))
                     .label(tr(confirm))
                     .disabled(true)
                     .into_any_element()
@@ -103,10 +104,12 @@ pub(crate) fn form_dialog<F: CommandForm>(
                 ok(window, cx)
             };
             vec![
-                div()
+                focus_frame((name, 2_usize), window, cx)
                     .debug_selector(move || format!("{name}-close"))
                     .child(cancel(window, cx)),
-                div().debug_selector(move || format!("{name}-confirm")).child(ok),
+                focus_frame((name, 3_usize), window, cx)
+                    .debug_selector(move || format!("{name}-confirm"))
+                    .child(ok),
             ]
         })
         .on_ok(move |event, window, cx| {

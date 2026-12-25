@@ -14,15 +14,14 @@
 
 //! Typed Consumer clients, queue progress and per-Broker configuration presentation.
 use super::{ConsumerDetail, ConsumerDetailIntent, loading_or_empty, observation_notice};
-use crate::components::{figures, states};
+use crate::components::{figures, focus_button::focus_button, states};
 use crate::features::consumers::{failure_code_label, failure_stage_label};
 use crate::i18n::{tr, tr_format};
 use crate::{route::AppRoute, state::Loadable, theme::ActivePalette as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{Context, InteractiveElement as _, ParentElement as _, Styled as _, Window, div, px};
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, button::ButtonVariants as _,
     scroll::ScrollableElement as _,
 };
 use rocketmq_dashboard_common::{
@@ -91,7 +90,7 @@ impl ConsumerDetail {
                 ConsumerDiagnosticKind::Jstack => ("jstack", "consumer-jstack", "JStack · Direct"),
             };
             let client = client.identity.clone();
-            Button::new((id, index))
+            focus_button((id, index))
                 .debug_selector(move || format!("{selector}-{index}"))
                 .label(tr(label))
                 .disabled(self.capabilities.diagnostics != rocketmq_dashboard_common::CapabilityAvailability::Available)
@@ -190,7 +189,7 @@ impl ConsumerDetail {
             ConsumerDiagnosticKind::RunningInfo => tr("Running Info · Direct"),
             ConsumerDiagnosticKind::Jstack => tr("JStack · Direct"),
         };
-        let clear = Button::new("consumer-diagnostic-clear")
+        let clear = focus_button("consumer-diagnostic-clear")
             .debug_selector(|| "consumer-diagnostic-clear".to_owned())
             .label(tr("Clear"))
             .small()
@@ -228,7 +227,7 @@ impl ConsumerDetail {
                         retryable,
                         |notice| {
                             notice.child(
-                                Button::new("retry-consumer-diagnostic")
+                                focus_button("retry-consumer-diagnostic")
                                     .debug_selector(|| "retry-consumer-diagnostic".to_owned())
                                     .label(tr("Retry"))
                                     .small()
@@ -328,7 +327,7 @@ impl ConsumerDetail {
                                     ("consumer-reset-offset", "Reset offset")
                                 };
                                 let (topic, cluster) = (target.topic.clone(), cluster.clone());
-                                Button::new((id, index))
+                                focus_button((id, index))
                                     .debug_selector(move || format!("{id}-{index}"))
                                     .label(tr(label))
                                     .small()
@@ -440,7 +439,7 @@ impl ConsumerDetail {
             .child(figures::section(
                 format!("{} / {}", target.cluster_name(), target.broker_name()),
                 (editable && versioned).then(|| {
-                    Button::new(("consumer-edit-config", index))
+                    focus_button(("consumer-edit-config", index))
                         .debug_selector(move || format!("consumer-edit-config-{index}"))
                         .label(tr("Edit this Broker"))
                         .small()
@@ -522,7 +521,7 @@ fn read_only_notice(cx: &mut Context<ConsumerDetail>) -> gpui::Div {
     )
     .debug_selector(|| "consumer-read-only".to_owned())
     .child(
-        Button::new("consumer-read-only-open")
+        focus_button("consumer-read-only-open")
             .debug_selector(|| "consumer-read-only-open".to_owned())
             .label(tr("Proxy settings"))
             .small()

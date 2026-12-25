@@ -16,6 +16,7 @@
 
 use crate::{
     components::figures,
+    components::focus_button::focus_button,
     i18n::{tr, tr_format},
     state::UiError,
     theme::{ActivePalette as _, metrics},
@@ -26,7 +27,6 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, Icon, IconName, Sizable as _,
-    button::Button,
     input::{Input, InputState},
 };
 
@@ -95,7 +95,7 @@ impl Paging {
             } else {
                 (ids[0], IconName::ChevronLeft, tr("Previous"), self.previous())
             };
-            Button::new(id)
+            focus_button(id)
                 .debug_selector(move || id.to_owned())
                 .icon(icon)
                 .tooltip(label)

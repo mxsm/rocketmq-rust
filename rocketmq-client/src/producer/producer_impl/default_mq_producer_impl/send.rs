@@ -1365,7 +1365,7 @@ impl DefaultMQProducerImpl {
         let send_callback = move |result: Option<&SendResult>, err: Option<&ClientError>| {
             if result.is_some() {
                 request_response_future.set_send_request_ok(true);
-                request_response_future.execute_request_callback();
+                request_response_future.notify_send_ack();
                 return;
             }
             if let Some(error) = err {

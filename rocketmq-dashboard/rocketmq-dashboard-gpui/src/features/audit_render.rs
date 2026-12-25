@@ -20,11 +20,11 @@ use gpui::{
 };
 use gpui_component::{
     Disableable as _, IconName, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     input::Input,
     scroll::ScrollableElement as _,
     select::Select,
-    tab::{Tab, TabBar},
+    tab::TabBar,
     table::{Column, TableDelegate, TableState},
 };
 
@@ -32,6 +32,7 @@ use super::{super::audit_presentation::*, *};
 use crate::{
     components::{
         app_shell::{ShellLayout, page_gutter},
+        focus_button::{MainAction as _, focus_button, focus_tab},
         list_panel::{self, Paging, field},
         states::{self, NoAction, NoticeTone},
         status_badge::{self, BadgeTone},
@@ -247,7 +248,7 @@ impl AuditView {
             .flex()
             .gap_2()
             .child(
-                Button::new("audit-reset")
+                focus_button("audit-reset")
                     .debug_selector(|| "audit-reset".into())
                     .label(tr("Reset filters"))
                     .small()
@@ -259,7 +260,7 @@ impl AuditView {
                     })),
             )
             .child(
-                Button::new("audit-recent")
+                focus_button("audit-recent")
                     .debug_selector(|| "audit-recent".into())
                     .label(tr("Last 24 hours"))
                     .small()
@@ -271,12 +272,12 @@ impl AuditView {
                     })),
             )
             .child(
-                Button::new("audit-apply")
+                focus_button("audit-apply")
                     .debug_selector(|| "audit-apply".into())
                     .label(tr("Search"))
                     .icon(IconName::Search)
                     .small()
-                    .primary()
+                    .main_action()
                     .disabled(busy)
                     .on_click(cx.listener(|view, _, window, cx| view.apply(window, cx))),
             );
@@ -311,12 +312,12 @@ impl AuditView {
             .small()
             .selected_index(usize::from(self.pending_shown))
             .child(
-                Tab::new()
+                focus_tab()
                     .label(tr_format!("Records (%{count})", count = records))
                     .debug_selector(|| "audit-view-records".into()),
             )
             .child(
-                Tab::new()
+                focus_tab()
                     .label(tr_format!("Unconfirmed (%{count})", count = pending))
                     .debug_selector(|| "audit-view-pending".into()),
             )
@@ -329,7 +330,7 @@ impl AuditView {
                 }
             }));
         let actions = div().child(
-            Button::new("audit-restart")
+            focus_button("audit-restart")
                 .debug_selector(|| "audit-restart".into())
                 .label(tr("Refresh"))
                 .tooltip(tr("Repeats the last search. The last 24 hours then end now."))
@@ -445,7 +446,7 @@ impl AuditView {
                 )
                 .debug_selector(|| "audit-query-error".into())
                 .child(
-                    Button::new("audit-restart-expired")
+                    focus_button("audit-restart-expired")
                         .debug_selector(|| "audit-restart-expired".into())
                         .label(tr("Start again"))
                         .small()

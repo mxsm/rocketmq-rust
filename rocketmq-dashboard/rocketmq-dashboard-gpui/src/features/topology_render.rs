@@ -21,17 +21,17 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    Disableable as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    scroll::ScrollableElement as _,
-    select::Select,
-    tab::{Tab, TabBar},
+    Disableable as _, Icon, IconName, Selectable as _, Sizable as _, StyledExt as _, button::ButtonVariants as _,
+    scroll::ScrollableElement as _, select::Select, tab::TabBar,
 };
 use rocketmq_dashboard_common::*;
 
 use crate::{
     assets::DashboardIcon,
-    components::{topology_map, topology_panels, topology_sphere},
+    components::{
+        focus_button::{focus_button, focus_tab},
+        topology_map, topology_panels, topology_sphere,
+    },
     i18n::{LiveTooltip as _, tr, tr_format},
     theme::{ActivePalette as _, metrics},
 };
@@ -122,7 +122,7 @@ impl TopologyView {
                 ),
             )
             .child(
-                Button::new("topology-all-clusters")
+                focus_button("topology-all-clusters")
                     .label(tr("All clusters"))
                     .outline()
                     .selected(self.store.cluster.is_none())
@@ -154,7 +154,7 @@ impl TopologyView {
                             .unwrap_or_default(),
                     )
                     .children(
-                        MODES.map(|(_, label, id)| Tab::new().label(tr(label)).debug_selector(move || id.to_owned())),
+                        MODES.map(|(_, label, id)| focus_tab().label(tr(label)).debug_selector(move || id.to_owned())),
                     )
                     .on_click(cx.listener(|view, index: &usize, window, cx| {
                         if let Some((mode, ..)) = MODES.get(*index) {
@@ -164,7 +164,7 @@ impl TopologyView {
                     })),
             )
             .child(
-                Button::new("topology-refresh")
+                focus_button("topology-refresh")
                     .label(tr("Refresh"))
                     .icon(IconName::Redo)
                     .loading(self.loading)
@@ -207,7 +207,7 @@ impl TopologyView {
                     .child(tr_format!("%{count} Broker nodes", count = brokers)),
             );
         let zoom = |id: &'static str, icon: IconName, label: &'static str, increase: bool| {
-            Button::new(id)
+            focus_button(id)
                 .icon(icon)
                 .outline()
                 .tooltip(tr(label))
@@ -253,7 +253,7 @@ impl TopologyView {
                             .unwrap_or_default(),
                     )
                     .children(
-                        VIEWS.map(|(_, label, id)| Tab::new().label(tr(label)).debug_selector(move || id.to_owned())),
+                        VIEWS.map(|(_, label, id)| focus_tab().label(tr(label)).debug_selector(move || id.to_owned())),
                     )
                     .on_click(cx.listener(|view, index: &usize, window, cx| {
                         if let Some((next, ..)) = VIEWS.get(*index) {
@@ -379,7 +379,7 @@ impl TopologyView {
         let Some(detail) = &self.store.detail else {
             return topology_panels::no_selection(cx);
         };
-        let open = Button::new("topology-open-entity")
+        let open = focus_button("topology-open-entity")
             .label(tr("Open entity"))
             .icon(Icon::from(DashboardIcon::Route))
             .link()
@@ -391,7 +391,7 @@ impl TopologyView {
 
     pub(super) fn render_traffic(&self, cx: &mut Context<Self>) -> gpui::Div {
         let toggle = (self.store.traffic.len() > topology_panels::TRAFFIC_ROWS).then(|| {
-            Button::new("topology-traffic-all")
+            focus_button("topology-traffic-all")
                 .debug_selector(|| "topology-traffic-all".to_owned())
                 .label(if self.show_all_traffic {
                     tr("Show fewer").to_owned()

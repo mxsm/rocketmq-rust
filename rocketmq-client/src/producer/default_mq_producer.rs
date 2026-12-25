@@ -2374,23 +2374,12 @@ mod facade_tests {
     use rocketmq_model::message::Message;
 
     use super::DefaultMQProducer;
-    use super::ProducerConfig;
     use super::StableConfig;
-    use crate::base::client_config::ClientConfig;
     use crate::producer::message_producer::MessageProducer;
     use crate::producer::send_result::SendResult;
 
     fn test_runtime() -> Arc<crate::runtime::ClientRuntime> {
         crate::runtime::test_client_runtime("default-producer-facade-test")
-    }
-
-    fn unstarted_producer() -> DefaultMQProducer {
-        DefaultMQProducer {
-            session: None,
-            client_config: StableConfig::new(ClientConfig::default()),
-            producer_config: StableConfig::new(ProducerConfig::default()),
-            default_mqproducer_impl: None,
-        }
     }
 
     #[test]
@@ -2505,6 +2494,7 @@ mod facade_tests {
         None
     }
 
+    #[track_caller]
     fn assert_not_initialized<T>(result: ClientResult<T>) {
         match result {
             Err(error) => assert!(
@@ -2524,33 +2514,45 @@ mod facade_tests {
 
     #[tokio::test]
     async fn default_mq_producer_exposes_modern_java_send_facade_methods_without_trait_import() {
-        assert_not_initialized(unstarted_producer().send(message()).await);
-        assert_not_initialized(unstarted_producer().send_with_timeout(message(), 1000).await);
+        let producer = DefaultMQProducer::unbound();
+        assert_not_initialized(producer.send(message()).await);
+        assert_not_initialized(producer.send_with_timeout(message(), 1000).await);
+        assert_not_initialized(producer.send_to_queue_with_timeout(message(), queue(), 1000).await);
+        assert_not_initialized(producer.send_oneway_to_queue(message(), queue()).await);
         assert_not_initialized(
-            unstarted_producer()
-                .send_to_queue_with_timeout(message(), queue(), 1000)
-                .await,
-        );
-        assert_not_initialized(unstarted_producer().send_oneway_to_queue(message(), queue()).await);
-
-        let selector = |_queues: &[MessageQueue], _msg: &Message, _arg: &i32| -> Option<MessageQueue> { None };
-        assert_not_initialized(
-            unstarted_producer()
-                .send_with_selector_timeout(message(), selector, 1, 1000)
+            producer
+                .send_with_selector_timeout(message(), test_selector, 1, 1000)
                 .await,
         );
 
-        let callback = |_result: Option<&SendResult>, _err: Option<&ClientError>| {};
-        assert_not_initialized(
-            unstarted_producer()
-                .send_batch_to_queue_with_callback_timeout(vec![message()], queue(), callback, 1000)
+        let batch = || {
+            vec![Message::builder()
+                .topic("test-topic")
+                .body(Bytes::from_static(b"Hello world"))
+                .build_unchecked()]
+        };
+        assert_not_initialized::<()>(producer.send_batch_with_callback(batch(), test_send_callback).await);
+        assert_not_initialized::<()>(
+            producer
+                .send_batch_with_callback_timeout(batch(), test_send_callback, 1000)
                 .await,
         );
+        assert_not_initialized::<()>(
+            producer
+                .send_batch_to_queue_with_callback(batch(), MessageQueue::new(), test_send_callback)
+                .await,
+        );
+        assert_not_initialized(
+            producer
+                .send_batch_to_queue_with_callback_timeout(vec![message()], queue(), test_send_callback, 1000)
+                .await,
+        );
+        assert_not_initialized(producer.recall_message("test-topic", "recall-handle-123").await);
     }
 
     #[tokio::test]
     async fn default_mq_producer_satisfies_shared_borrow_message_producer_send_contract() {
-        let producer = unstarted_producer();
+        let producer = DefaultMQProducer::unbound();
 
         assert_shared_borrow_contract_rejects(MessageProducer::send(&producer, message()).await);
         assert_shared_borrow_contract_rejects(MessageProducer::send_with_timeout(&producer, message(), 1000).await);
@@ -2643,7 +2645,7 @@ mod facade_tests {
 
     #[tokio::test]
     async fn default_mq_producer_satisfies_shared_borrow_message_producer_request_contract() {
-        let producer = unstarted_producer();
+        let producer = DefaultMQProducer::unbound();
 
         assert_shared_borrow_contract_rejects(MessageProducer::request(&producer, message(), 1000).await);
         assert_shared_borrow_contract_rejects(
@@ -2674,26 +2676,30 @@ mod facade_tests {
 
     #[tokio::test]
     async fn default_mq_producer_exposes_modern_java_request_facade_methods_without_trait_import() {
-        let request_callback = |_msg: Option<&StoredMessage>, _err: Option<&crate::ClientError>| {};
+        let producer = DefaultMQProducer::unbound();
         assert_not_initialized(
-            unstarted_producer()
-                .request_with_callback(message(), request_callback, 1000)
+            producer
+                .request_with_callback(message(), test_request_callback, 1000)
+                .await,
+        );
+        assert_not_initialized(producer.request_with_selector(message(), test_selector, 1, 1000).await);
+        assert_not_initialized(producer.request_to_queue(message(), queue(), 1000).await);
+        assert_not_initialized(
+            producer
+                .request_to_queue_with_callback(message(), queue(), test_request_callback, 1000)
                 .await,
         );
 
-        let selector = |_queues: &[MessageQueue], _msg: &Message, _arg: &i32| -> Option<MessageQueue> { None };
+        let empty = || Message::builder().topic("test-topic").empty_body().build_unchecked();
         assert_not_initialized(
-            unstarted_producer()
-                .request_with_selector(message(), selector, 1, 1000)
+            producer
+                .request_with_callback(empty(), test_request_callback, 1000)
                 .await,
         );
-
-        assert_not_initialized(unstarted_producer().request_to_queue(message(), queue(), 1000).await);
-
-        let request_callback = |_msg: Option<&StoredMessage>, _err: Option<&crate::ClientError>| {};
+        assert_not_initialized(producer.request_with_selector(empty(), test_selector, 1, 1000).await);
         assert_not_initialized(
-            unstarted_producer()
-                .request_to_queue_with_callback(message(), queue(), request_callback, 1000)
+            producer
+                .request_with_selector_callback(empty(), test_selector, 1, test_request_callback, 1000)
                 .await,
         );
     }
@@ -2704,91 +2710,11 @@ mod tests {
     use super::*;
     use crate::test_support::error_assertions::assert_invalid_argument;
     use crate::test_support::error_assertions::client_exception;
-    use crate::ClientResult;
     use bytes::Bytes;
     use rocketmq_model::message::Message;
 
     fn test_runtime() -> Arc<ClientRuntime> {
         crate::runtime::test_client_runtime("default-producer-test")
-    }
-    #[tokio::test]
-    async fn request_with_callback_not_initialized() {
-        // Arrange
-        let producer = DefaultMQProducer {
-            session: None,
-            client_config: Default::default(),
-            producer_config: Default::default(),
-            default_mqproducer_impl: None,
-        };
-        let msg = Message::builder().topic("test-topic").empty_body().build_unchecked();
-        let callback = |_msg: Option<&StoredMessage>, _err: Option<&crate::ClientError>| {
-            // no-op
-        };
-        let result = producer.request_with_callback(msg, callback, 1000).await;
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.is(&rocketmq_error::CORE_LIFECYCLE_NOT_INITIALIZED));
-    }
-
-    #[tokio::test]
-    async fn request_with_selector_not_initialized() {
-        // Arrange
-        let producer = DefaultMQProducer {
-            session: None,
-            client_config: Default::default(),
-            producer_config: Default::default(),
-            default_mqproducer_impl: None,
-        };
-        let msg = Message::builder().topic("test-topic").empty_body().build_unchecked();
-        let selector = |_queues: &[MessageQueue], _msg: &Message, _arg: &i32| -> Option<MessageQueue> { None };
-        let result = producer.request_with_selector(msg, selector, 1, 1000).await;
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.is(&rocketmq_error::CORE_LIFECYCLE_NOT_INITIALIZED));
-    }
-
-    #[tokio::test]
-    async fn request_with_selector_callback_not_initialized() {
-        // Arrange
-        let producer = DefaultMQProducer {
-            session: None,
-            client_config: Default::default(),
-            producer_config: Default::default(),
-            default_mqproducer_impl: None,
-        };
-        let msg = Message::builder().topic("test-topic").empty_body().build_unchecked();
-        let selector = |_queues: &[MessageQueue], _msg: &Message, _arg: &i32| -> Option<MessageQueue> { None };
-        let callback = |_msg: Option<&StoredMessage>, _err: Option<&crate::ClientError>| {
-            // no-op
-        };
-        let result = producer
-            .request_with_selector_callback(msg, selector, 1, callback, 1000)
-            .await;
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.is(&rocketmq_error::CORE_LIFECYCLE_NOT_INITIALIZED));
-    }
-
-    #[tokio::test]
-    async fn send_batch_with_callback_not_initialized() {
-        // Arrange
-        let producer = DefaultMQProducer {
-            session: None,
-            client_config: Default::default(),
-            producer_config: Default::default(),
-            default_mqproducer_impl: None,
-        };
-        let msg = Message::builder()
-            .topic("test-topic")
-            .body(Bytes::from_static(b"Hello world"))
-            .build_unchecked();
-        let callback = |_msg: Option<&SendResult>, _err: Option<&ClientError>| {
-            // no-op
-        };
-        let result: ClientResult<()> = producer.send_batch_with_callback(vec![msg], callback).await;
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.is(&rocketmq_error::CORE_LIFECYCLE_NOT_INITIALIZED));
     }
 
     #[tokio::test]
@@ -2837,74 +2763,6 @@ mod tests {
                 .contains("sendMessageInTransaction not implement, please use TransactionMQProducer class"),
             "unexpected error message: {err}"
         );
-    }
-
-    #[tokio::test]
-    async fn send_batch_with_callback_timeout_not_initialized() {
-        // Arrange
-        let producer = DefaultMQProducer {
-            session: None,
-            client_config: Default::default(),
-            producer_config: Default::default(),
-            default_mqproducer_impl: None,
-        };
-        let msg = Message::builder()
-            .topic("test-topic")
-            .body(Bytes::from_static(b"Hello world"))
-            .build_unchecked();
-        let callback = |_msg: Option<&SendResult>, _err: Option<&ClientError>| {
-            // no-op
-        };
-        let result: ClientResult<()> = producer
-            .send_batch_with_callback_timeout(vec![msg], callback, 1000)
-            .await;
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.is(&rocketmq_error::CORE_LIFECYCLE_NOT_INITIALIZED));
-    }
-
-    #[tokio::test]
-    async fn send_batch_to_queue_with_callback_not_initialized() {
-        // Arrange
-        let producer = DefaultMQProducer {
-            session: None,
-            client_config: Default::default(),
-            producer_config: Default::default(),
-            default_mqproducer_impl: None,
-        };
-        let msg = Message::builder()
-            .topic("test-topic")
-            .body(Bytes::from_static(b"Hello world"))
-            .build_unchecked();
-        let callback = |_msg: Option<&SendResult>, _err: Option<&ClientError>| {
-            // no-op
-        };
-        let mq = MessageQueue::new();
-        let result: ClientResult<()> = producer
-            .send_batch_to_queue_with_callback(vec![msg], mq, callback)
-            .await;
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.is(&rocketmq_error::CORE_LIFECYCLE_NOT_INITIALIZED));
-    }
-
-    #[tokio::test]
-    async fn recall_message_not_initialized() {
-        // Arrange
-        let producer = DefaultMQProducer {
-            session: None,
-            client_config: Default::default(),
-            producer_config: Default::default(),
-            default_mqproducer_impl: None,
-        };
-
-        // Act
-        let result = producer.recall_message("test-topic", "recall-handle-123").await;
-
-        // Assert
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.is(&rocketmq_error::CORE_LIFECYCLE_NOT_INITIALIZED));
     }
 
     #[test]

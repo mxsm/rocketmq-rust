@@ -16,6 +16,7 @@
 
 use crate::{
     components::{
+        focus_button::focus_button,
         form_dialog::single_line,
         table_columns::{self, ResourceTable, TableColumns, text},
         topic_picker,
@@ -36,7 +37,7 @@ use gpui::{
 };
 use gpui_component::{
     IconName, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     input::{InputEvent, InputState},
     select::SelectEvent,
     table::{Column, TableDelegate, TableState},
@@ -116,7 +117,7 @@ impl TableDelegate for CandidateTable {
                 .map_or_else(|| tr("None").into(), |key| key.display()),
             _ => {
                 let owner = self.owner.clone();
-                let button = Button::new(("trace-select-row", row)).small();
+                let button = focus_button(("trace-select-row", row)).small();
                 let button = if self.columns.is_compact() {
                     button.icon(IconName::ChevronRight).ghost().tooltip(tr("Load Trace"))
                 } else {
