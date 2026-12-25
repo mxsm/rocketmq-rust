@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use rocketmq_dashboard_common::{MonitorRuleView, MonitorRulesSnapshot};
+use rocketmq_dashboard_common::{MonitorRuleStatus, MonitorRuleView, MonitorRulesSnapshot};
 
 use super::dashboard_store::ResourceSlot;
 
@@ -27,6 +27,22 @@ impl MonitorsStore {
     pub fn search(&mut self, keyword: &str) {
         self.filter = keyword.trim().to_lowercase();
         self.rebuild();
+    }
+
+    pub fn is_filtered(&self) -> bool {
+        !self.filter.is_empty()
+    }
+
+    /// Rules of earlier versions that a person has to complete.
+    pub fn incomplete(&self) -> usize {
+        self.rules.state.value().map_or(0, |snapshot| {
+            snapshot
+                .rules
+                .iter()
+                .chain(&snapshot.unassigned)
+                .filter(|rule| rule.status != MonitorRuleStatus::Ready)
+                .count()
+        })
     }
 
     pub fn rebuild(&mut self) {
