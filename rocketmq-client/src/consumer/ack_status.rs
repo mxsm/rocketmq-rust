@@ -28,6 +28,21 @@ pub enum AckStatus {
 }
 
 impl AckStatus {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "OK" => Some(Self::Ok),
+            "NO_EXIST" => Some(Self::NotExist),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "OK",
+            Self::NotExist => "NO_EXIST",
+        }
+    }
+
     pub fn from_i32(value: i32) -> Option<Self> {
         match value {
             0 => Some(AckStatus::Ok),
@@ -46,68 +61,43 @@ impl AckStatus {
 
 impl Display for AckStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            AckStatus::Ok => write!(f, "OK"),
-            AckStatus::NotExist => write!(f, "NO_EXIST"),
-        }
+        f.write_str(self.as_str())
     }
 }
 
 impl From<String> for AckStatus {
     fn from(s: String) -> Self {
-        match s.as_str() {
-            "OK" => AckStatus::Ok,
-            "NO_EXIST" => AckStatus::NotExist,
-            _ => AckStatus::default(),
-        }
+        Self::from(s.as_str())
     }
 }
 
 impl From<&str> for AckStatus {
     fn from(s: &str) -> Self {
-        match s {
-            "OK" => AckStatus::Ok,
-            "NO_EXIST" => AckStatus::NotExist,
-            _ => AckStatus::default(),
-        }
+        Self::from_name(s).unwrap_or_default()
     }
 }
 
 impl From<AckStatus> for String {
     fn from(status: AckStatus) -> Self {
-        match status {
-            AckStatus::Ok => "OK".to_string(),
-            AckStatus::NotExist => "NO_EXIST".to_string(),
-        }
+        status.as_str().to_owned()
     }
 }
 
 impl From<AckStatus> for i32 {
     fn from(status: AckStatus) -> Self {
-        match status {
-            AckStatus::Ok => 0,
-            AckStatus::NotExist => 1,
-        }
+        status.to_i32()
     }
 }
 
 impl From<i32> for AckStatus {
     fn from(value: i32) -> Self {
-        match value {
-            0 => AckStatus::Ok,
-            1 => AckStatus::NotExist,
-            _ => AckStatus::default(),
-        }
+        Self::from_i32(value).unwrap_or_default()
     }
 }
 
 impl From<CheetahString> for AckStatus {
     fn from(s: CheetahString) -> Self {
-        match s.as_str() {
-            "OK" => AckStatus::Ok,
-            "NO_EXIST" => AckStatus::NotExist,
-            _ => AckStatus::default(),
-        }
+        Self::from(s.as_str())
     }
 }
 
@@ -116,11 +106,7 @@ impl Serialize for AckStatus {
     where
         S: Serializer,
     {
-        let s = match *self {
-            AckStatus::Ok => "OK",
-            AckStatus::NotExist => "NO_EXIST",
-        };
-        serializer.serialize_str(s)
+        serializer.serialize_str(self.as_str())
     }
 }
 
@@ -130,99 +116,42 @@ impl<'de> Deserialize<'de> for AckStatus {
         D: Deserializer<'de>,
     {
         let s = String::deserialize(deserializer)?;
-        match s.as_str() {
-            "OK" => Ok(AckStatus::Ok),
-            "NO_EXIST" => Ok(AckStatus::NotExist),
-            _ => Err(serde::de::Error::custom("unknown value")),
-        }
+        Self::from_name(&s).ok_or_else(|| serde::de::Error::custom("unknown value"))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use cheetah_string::CheetahString;
-    use serde_json;
-
     use super::*;
 
     #[test]
-    fn ack_status_from_i32_valid_values() {
-        assert_eq!(AckStatus::from_i32(0), Some(AckStatus::Ok));
-        assert_eq!(AckStatus::from_i32(1), Some(AckStatus::NotExist));
+    fn known_codes_and_names_agree_across_conversions() {
+        for (status, code, name) in [(AckStatus::Ok, 0, "OK"), (AckStatus::NotExist, 1, "NO_EXIST")] {
+            assert_eq!(AckStatus::from_i32(code), Some(status));
+            assert_eq!(AckStatus::from(code), status);
+            assert_eq!(status.to_i32(), code);
+            assert_eq!(i32::from(status), code);
+
+            assert_eq!(AckStatus::from(name), status);
+            assert_eq!(AckStatus::from(name.to_owned()), status);
+            assert_eq!(AckStatus::from(CheetahString::from(name)), status);
+            assert_eq!(status.to_string(), name);
+            assert_eq!(String::from(status), name);
+
+            let json = format!(r#""{name}""#);
+            assert_eq!(serde_json::to_string(&status).unwrap(), json);
+            assert_eq!(serde_json::from_str::<AckStatus>(&json).unwrap(), status);
+        }
     }
 
     #[test]
-    fn ack_status_from_i32_invalid_value() {
+    fn unknown_values_distinguish_fallible_and_defaulting_conversions() {
         assert_eq!(AckStatus::from_i32(2), None);
-    }
+        assert!(serde_json::from_str::<AckStatus>(r#""UNKNOWN""#).is_err());
 
-    #[test]
-    fn ack_status_to_i32() {
-        assert_eq!(AckStatus::Ok.to_i32(), 0);
-        assert_eq!(AckStatus::NotExist.to_i32(), 1);
-    }
-
-    #[test]
-    fn ack_status_display() {
-        assert_eq!(format!("{}", AckStatus::Ok), "OK");
-        assert_eq!(format!("{}", AckStatus::NotExist), "NO_EXIST");
-    }
-
-    #[test]
-    fn ack_status_from_string() {
-        assert_eq!(AckStatus::from("OK".to_string()), AckStatus::Ok);
-        assert_eq!(AckStatus::from("NO_EXIST".to_string()), AckStatus::NotExist);
-        assert_eq!(AckStatus::from("UNKNOWN".to_string()), AckStatus::default());
-    }
-
-    #[test]
-    fn ack_status_from_str() {
-        assert_eq!(AckStatus::from("OK"), AckStatus::Ok);
-        assert_eq!(AckStatus::from("NO_EXIST"), AckStatus::NotExist);
-        assert_eq!(AckStatus::from("UNKNOWN"), AckStatus::default());
-    }
-
-    #[test]
-    fn ack_status_from_cheetah_string() {
-        assert_eq!(AckStatus::from(CheetahString::from("OK")), AckStatus::Ok);
-        assert_eq!(AckStatus::from(CheetahString::from("NO_EXIST")), AckStatus::NotExist);
-        assert_eq!(AckStatus::from(CheetahString::from("UNKNOWN")), AckStatus::default());
-    }
-
-    #[test]
-    fn ack_status_to_string() {
-        assert_eq!(String::from(AckStatus::Ok), "OK".to_string());
-        assert_eq!(String::from(AckStatus::NotExist), "NO_EXIST".to_string());
-    }
-
-    #[test]
-    fn ack_status_from_i32_conversion() {
-        assert_eq!(i32::from(AckStatus::Ok), 0);
-        assert_eq!(i32::from(AckStatus::NotExist), 1);
-    }
-
-    #[test]
-    fn ack_status_from_i32_default() {
-        assert_eq!(AckStatus::from(2), AckStatus::default());
-    }
-
-    #[test]
-    fn ack_status_serialize() {
-        let ok_status = AckStatus::Ok;
-        let serialized = serde_json::to_string(&ok_status).unwrap();
-        assert_eq!(serialized, "\"OK\"");
-
-        let not_exist_status = AckStatus::NotExist;
-        let serialized = serde_json::to_string(&not_exist_status).unwrap();
-        assert_eq!(serialized, "\"NO_EXIST\"");
-    }
-
-    #[test]
-    fn ack_status_deserialize() {
-        let ok_status: AckStatus = serde_json::from_str("\"OK\"").unwrap();
-        assert_eq!(ok_status, AckStatus::Ok);
-
-        let not_exist_status: AckStatus = serde_json::from_str("\"NO_EXIST\"").unwrap();
-        assert_eq!(not_exist_status, AckStatus::NotExist);
+        assert_eq!(AckStatus::from(2), AckStatus::Ok);
+        assert_eq!(AckStatus::from("UNKNOWN"), AckStatus::Ok);
+        assert_eq!(AckStatus::from("UNKNOWN".to_owned()), AckStatus::Ok);
+        assert_eq!(AckStatus::from(CheetahString::from("UNKNOWN")), AckStatus::Ok);
     }
 }
