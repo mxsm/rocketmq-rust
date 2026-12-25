@@ -18,7 +18,7 @@ mod receipts;
 mod repository;
 mod service;
 
-pub(crate) use model::AlertIngestionOutcome;
+pub(crate) use model::AlertIngestionReceipt;
 pub(crate) use model::AlertmanagerWebhook;
 pub(crate) use model::IncidentNoteRequest;
 pub(crate) use model::IncidentTopologyView;

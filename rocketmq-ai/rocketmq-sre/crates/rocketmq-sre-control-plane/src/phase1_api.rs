@@ -56,7 +56,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
 use crate::ControlPlaneRequestFailure;
-use crate::alerting::AlertIngestionOutcome;
+use crate::alerting::AlertIngestionReceipt;
 use crate::alerting::AlertmanagerWebhook;
 use crate::alerting::IncidentNoteRequest;
 use crate::alerting::IncidentTopologyView;
@@ -786,7 +786,7 @@ async fn ingest_alertmanager(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(request): Json<AlertmanagerWebhook>,
-) -> Result<Json<Vec<AlertIngestionOutcome>>, ControlPlaneRequestFailure> {
+) -> Result<Json<Vec<AlertIngestionReceipt>>, ControlPlaneRequestFailure> {
     let auth = state.auth.authorize(&headers, Some(request.cluster_id)).await?;
     state
         .alerting
@@ -799,7 +799,7 @@ async fn ingest_integration_event(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(request): Json<IntegrationEventRequest>,
-) -> Result<Json<AlertIngestionOutcome>, ControlPlaneRequestFailure> {
+) -> Result<Json<AlertIngestionReceipt>, ControlPlaneRequestFailure> {
     let auth = state.auth.authorize(&headers, Some(request.cluster_id)).await?;
     state
         .alerting
