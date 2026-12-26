@@ -206,7 +206,8 @@ impl fmt::Debug for BrokerLiveInfo {
     }
 }
 
-/// Broker live table: BrokerAddr -> BrokerLiveInfo
+/// Maps each (cluster name, broker address) pair to its live broker information.
+/// Brokers in different clusters can share an address.
 ///
 /// This table maintains the live status of brokers including heartbeat
 /// timestamps and data versions. Uses DashMap for concurrent access.
