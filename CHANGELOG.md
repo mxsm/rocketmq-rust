@@ -208,6 +208,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(client):** Keep the LitePull consume offset at the next undelivered message when the poll queue rejects a batch ([#15814](https://github.com/mxsm/rocketmq-rust/issues/15814)).
 - **fix(client):** Return a reply that arrives before the producer starts waiting for it instead of timing out ([#15915](https://github.com/mxsm/rocketmq-rust/issues/15915)).
 - **fix(client):** Prevent a late send acknowledgement from delivering the same producer reply twice ([#15957](https://github.com/mxsm/rocketmq-rust/issues/15957)).
+- **fix(client):** Flush buffered trace data before appending a record that would exceed the trace producer message size limit ([#16042](https://github.com/mxsm/rocketmq-rust/issues/16042)).
 - **fix(client):** Reject unassigned LitePull queues before looking up the earliest or latest broker offset ([#16005](https://github.com/mxsm/rocketmq-rust/issues/16005)).
 - **fix(client):** Keep endpoint-derived namespace prefixes on topics when clients clone or reset their configuration ([#15427](https://github.com/mxsm/rocketmq-rust/issues/15427)).
 - **fix(model):** `KeyBuilder::parse_group` returns a topic without the retry prefix unchanged instead of panicking on short input or dropping its first seven bytes.

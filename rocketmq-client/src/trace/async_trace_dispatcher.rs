@@ -204,9 +204,9 @@ pub struct TraceWorkerLifecycleProbe {
 /// background tasks for batch processing.
 ///
 /// The dispatcher groups encoded trace records by source topic and trace topic.
-/// It appends each record in full, then attempts to send the entire buffer
-/// when its byte length reaches or exceeds `max_msg_size`. It also attempts
-/// to send any remaining bytes at the end of the group.
+/// It flushes the buffer before adding a transfer bean that would exceed
+/// `max_msg_size`. A single oversized bean is passed to the producer on its own
+/// without splitting it.
 ///
 /// # Implementation
 ///
@@ -931,8 +931,23 @@ async fn send_trace_data(
     Ok(())
 }
 
-// Aggregates trace transfer beans and sends them as messages.
-// Splits large payloads into multiple messages based on max_msg_size.
+// Keep a single oversized bean intact so the producer can report the size error.
+fn fill_trace_batch(
+    beans: &mut std::iter::Peekable<impl Iterator<Item = TraceTransferBean>>,
+    max_msg_size: usize,
+    buffer: &mut String,
+    keys: &mut HashSet<CheetahString>,
+) {
+    buffer.clear();
+    keys.clear();
+    while let Some(bean) =
+        beans.next_if(|bean| buffer.is_empty() || buffer.len() + bean.trans_data().len() <= max_msg_size)
+    {
+        keys.extend(bean.trans_key);
+        buffer.push_str(&bean.trans_data);
+    }
+}
+
 async fn flush_data(
     beans: Vec<TraceTransferBean>,
     _topic: &str,
@@ -948,24 +963,12 @@ async fn flush_data(
     let mut buffer = String::with_capacity(1024);
     let mut key_set = HashSet::new();
 
-    for bean in beans {
-        // Collect keys
-        key_set.extend(bean.trans_key().iter().cloned());
-
-        // Append data
-        buffer.push_str(bean.trans_data());
-
-        // Send if buffer is full
-        if buffer.len() >= config.max_msg_size {
+    let mut beans = beans.into_iter().peekable();
+    while beans.peek().is_some() {
+        fill_trace_batch(&mut beans, config.max_msg_size, &mut buffer, &mut key_set);
+        if !buffer.is_empty() {
             send_trace_message(&key_set, &buffer, trace_topic, producer, state).await?;
-            buffer.clear();
-            key_set.clear();
         }
-    }
-
-    // Send remaining data
-    if !buffer.is_empty() {
-        send_trace_message(&key_set, &buffer, trace_topic, producer, state).await?;
     }
 
     Ok(())
@@ -1500,6 +1503,24 @@ mod tests {
         // Should return error since not started
         let result = dispatcher.flush();
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn trace_batches_keep_whole_records_and_their_keys_together() {
+        let mut beans = ["ab", "cde", "f"]
+            .into_iter()
+            .map(|data| TraceTransferBean::with_data(data.into(), HashSet::from([data.into()])))
+            .peekable();
+        let mut buffer = String::new();
+        let mut keys = HashSet::new();
+
+        fill_trace_batch(&mut beans, 4, &mut buffer, &mut keys);
+        assert_eq!(buffer, "ab");
+        assert_eq!(keys, HashSet::from(["ab".into()]));
+
+        fill_trace_batch(&mut beans, 4, &mut buffer, &mut keys);
+        assert_eq!(buffer, "cdef");
+        assert_eq!(keys, HashSet::from(["cde".into(), "f".into()]));
     }
 
     #[tokio::test]
