@@ -264,11 +264,14 @@ async fn owner_only_deadline_rejects_claim_without_protocol_expiry_or_response()
     assert_eq!(fixture.admission.snapshot().waiting_count(), 1);
 
     tokio::time::advance(Duration::from_secs(5)).await;
-    let outcome = registry
+    let claim_result_after_owner_deadline = registry
         .claim(id, crate::dispatch::DeferredWakeReason::Timeout)
         .await
         .expect("expired owner-only request should converge to a normal outcome");
-    assert!(matches!(outcome, DeferredClaimResult::DeadlineExpired));
+    assert!(matches!(
+        claim_result_after_owner_deadline,
+        DeferredClaimResult::DeadlineExpired
+    ));
     assert_eq!(fixture.admission.snapshot().waiting_count(), 0);
     assert_eq!(
         fixture.terminals.lock().as_slice(),
