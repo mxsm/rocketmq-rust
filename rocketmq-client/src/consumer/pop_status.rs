@@ -66,71 +66,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pop_status_display_found() {
-        assert_eq!(PopStatus::Found.to_string(), "FOUND");
-    }
-
-    #[test]
-    fn pop_status_display_no_new_msg() {
-        assert_eq!(PopStatus::NoNewMsg.to_string(), "NO_NEW_MSG");
-    }
-
-    #[test]
-    fn pop_status_display_polling_full() {
-        assert_eq!(PopStatus::PollingFull.to_string(), "POLLING_FULL");
-    }
-
-    #[test]
-    fn pop_status_display_polling_not_found() {
-        assert_eq!(PopStatus::PollingNotFound.to_string(), "POLLING_NOT_FOUND");
-    }
-
-    #[test]
-    fn pop_status_from_i32_found() {
-        assert_eq!(PopStatus::from(0), PopStatus::Found);
-    }
-
-    #[test]
-    fn pop_status_from_i32_no_new_msg() {
-        assert_eq!(PopStatus::from(1), PopStatus::NoNewMsg);
-    }
-
-    #[test]
-    fn pop_status_from_i32_polling_full() {
-        assert_eq!(PopStatus::from(2), PopStatus::PollingFull);
-    }
-
-    #[test]
-    fn pop_status_from_i32_polling_not_found() {
-        assert_eq!(PopStatus::from(3), PopStatus::PollingNotFound);
+    fn pop_status_codes_and_display_names() {
+        for (status, code, name) in [
+            (PopStatus::Found, 0, "FOUND"),
+            (PopStatus::NoNewMsg, 1, "NO_NEW_MSG"),
+            (PopStatus::PollingFull, 2, "POLLING_FULL"),
+            (PopStatus::PollingNotFound, 3, "POLLING_NOT_FOUND"),
+        ] {
+            assert_eq!(i32::from(status), code);
+            assert_eq!(PopStatus::from(code), status);
+            assert_eq!(status.to_string(), name);
+        }
     }
 
     #[test]
     fn pop_status_from_i32_default() {
         assert_eq!(PopStatus::from(999), PopStatus::Found);
-    }
-
-    #[test]
-    fn pop_status_into_i32_found() {
-        let status: i32 = PopStatus::Found.into();
-        assert_eq!(status, 0);
-    }
-
-    #[test]
-    fn pop_status_into_i32_no_new_msg() {
-        let status: i32 = PopStatus::NoNewMsg.into();
-        assert_eq!(status, 1);
-    }
-
-    #[test]
-    fn pop_status_into_i32_polling_full() {
-        let status: i32 = PopStatus::PollingFull.into();
-        assert_eq!(status, 2);
-    }
-
-    #[test]
-    fn pop_status_into_i32_polling_not_found() {
-        let status: i32 = PopStatus::PollingNotFound.into();
-        assert_eq!(status, 3);
     }
 }
