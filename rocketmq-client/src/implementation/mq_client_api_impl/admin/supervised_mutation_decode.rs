@@ -185,28 +185,32 @@ pub(super) fn metadata_cas_report_from_response(
     let body = response.get_body().ok_or_else(|| {
         ClientError::response_process_failed("replace_config_if_state", "state CAS response body is missing")
     })?;
-    let outcome = StateCasResultBody::decode(body.as_ref())?;
+    let state_cas_body = StateCasResultBody::decode(body.as_ref())?;
     let matrix_valid = match response_code {
         ResponseCode::Success => {
-            outcome.applied
-                && ((outcome.changed && outcome.persistence == MutationPersistenceState::Persisted)
-                    || (!outcome.changed && outcome.persistence == MutationPersistenceState::NotRequired))
+            state_cas_body.applied
+                && ((state_cas_body.changed && state_cas_body.persistence == MutationPersistenceState::Persisted)
+                    || (!state_cas_body.changed && state_cas_body.persistence == MutationPersistenceState::NotRequired))
         }
         ResponseCode::InvalidParameter => {
-            !outcome.applied && !outcome.changed && outcome.persistence == MutationPersistenceState::NotRequired
+            !state_cas_body.applied
+                && !state_cas_body.changed
+                && state_cas_body.persistence == MutationPersistenceState::NotRequired
         }
         ResponseCode::SystemError => {
-            (outcome.applied
-                && outcome.changed
+            (state_cas_body.applied
+                && state_cas_body.changed
                 && matches!(
-                    outcome.persistence,
+                    state_cas_body.persistence,
                     MutationPersistenceState::Failed | MutationPersistenceState::Unconfirmed
                 ))
-                || (!outcome.applied && !outcome.changed && outcome.persistence == MutationPersistenceState::Failed)
+                || (!state_cas_body.applied
+                    && !state_cas_body.changed
+                    && state_cas_body.persistence == MutationPersistenceState::Failed)
         }
         _ => false,
     };
-    let state_valid = match (response_code, outcome.changed, expected, outcome.state) {
+    let state_valid = match (response_code, state_cas_body.changed, expected, state_cas_body.state) {
         (
             ResponseCode::Success,
             false,
@@ -254,10 +258,10 @@ pub(super) fn metadata_cas_report_from_response(
         ));
     }
     Ok(MetadataCasReport {
-        applied: outcome.applied,
-        changed: outcome.changed,
-        state: client_expected_state(outcome.state),
-        persistence: match outcome.persistence {
+        applied: state_cas_body.applied,
+        changed: state_cas_body.changed,
+        state: client_expected_state(state_cas_body.state),
+        persistence: match state_cas_body.persistence {
             MutationPersistenceState::NotRequired => ClientMutationPersistenceState::NotRequired,
             MutationPersistenceState::Persisted => ClientMutationPersistenceState::Persisted,
             MutationPersistenceState::Failed => ClientMutationPersistenceState::Failed,
