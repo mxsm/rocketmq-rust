@@ -778,14 +778,15 @@ impl NameServerRuntime {
         Ok(shutdown_report)
     }
 
-    /// Perform graceful shutdown of all components
+    /// Signals shutdown when a sender is available, then drains in-flight requests
+    /// for up to 30 seconds or the remaining deadline, whichever is shorter.
     ///
-    /// Shutdown sequence:
-    /// 1. Wait for in-flight requests to complete (with timeout)
-    /// 2. Cancel all scheduled tasks
-    /// 3. Shutdown route info manager (broker unregistration)
-    /// 4. Wait for server task to complete (with timeout)
-    /// 5. Release all resources
+    /// Stops scheduled work, handles authentication and KV metadata, and shuts down
+    /// controller and route services where applicable. Collects server, client and
+    /// root task group reports.
+    ///
+    /// Returns a `NameServerShutdownReport` with component health, elapsed time
+    /// and whether the deadline expired.
     #[instrument(skip(self, deadline), name = "runtime_shutdown")]
     async fn shutdown_until(&mut self, deadline: ShutdownDeadline) -> NameServerShutdownReport {
         let started_at = Instant::now();
