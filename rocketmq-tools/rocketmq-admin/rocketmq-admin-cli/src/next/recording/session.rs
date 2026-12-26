@@ -46,7 +46,7 @@ pub(in crate::next) enum Verb {
 /// A successful optional query can be JSON null. Retain the discriminator.
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Outcome {
+enum RecordedQueryResult {
     Ok(Value),
     Err(&'static str),
 }
@@ -57,7 +57,7 @@ pub(in crate::next) struct Call {
     q: &'static str,
     req: Value,
     #[serde(flatten)]
-    result: Outcome,
+    result: RecordedQueryResult,
     // A closed admin session and a promoted client error share one code.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     promoted: bool,
@@ -74,7 +74,7 @@ impl Call {
     /// The Broker registrations that a health diagnosis observed, if any.
     pub(in crate::next) fn inventory(&self) -> Option<Vec<broker::HealthBroker>> {
         match &self.result {
-            Outcome::Ok(rows) if self.q == "query_health_inventory" => Vec::deserialize(rows).ok(),
+            RecordedQueryResult::Ok(rows) if self.q == "query_health_inventory" => Vec::deserialize(rows).ok(),
             _ => None,
         }
     }
@@ -137,9 +137,9 @@ impl<'r, R: Reads + ?Sized> Recording<'r, R> {
             err.code() == rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED.code() && !err.is_session_closed()
         });
         let response = match result {
-            Ok(value) => encode(value).map(Outcome::Ok),
+            Ok(value) => encode(value).map(RecordedQueryResult::Ok),
             // Never serialize the error, private detail or upstream message.
-            Err(error) => Ok(Outcome::Err(error.code().as_str())),
+            Err(error) => Ok(RecordedQueryResult::Err(error.code().as_str())),
         };
         match (request, response) {
             (Ok(req), Ok(result)) => calls.push(Call {
