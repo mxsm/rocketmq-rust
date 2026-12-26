@@ -1047,11 +1047,10 @@ impl DefaultLitePullConsumerImpl {
             return Err(crate::mq_client_err!("Topic cannot be empty"));
         }
 
-        self.set_subscription_type(SubscriptionType::Subscribe).await?;
-
         let subscription_data = FilterAPI::build_subscription_data(&topic, &sub_expression)
             .map_err(crate::ClientError::illegal_argument)?;
 
+        self.set_subscription_type(SubscriptionType::Subscribe).await?;
         self.rebalance_impl.put_subscription_data(topic, subscription_data);
         if let Some(listener) = message_queue_listener {
             self.set_message_queue_listener(Some(listener));
@@ -1662,12 +1661,11 @@ impl DefaultLitePullConsumerImpl {
                     return Err(crate::mq_client_err!("Topic cannot be empty"));
                 }
 
-                self.set_subscription_type(SubscriptionType::Subscribe).await?;
-
                 let subscription_data =
                     FilterAPI::build(&topic, sel.get_expression(), Some(sel.get_expression_type().clone()))
                         .map_err(crate::ClientError::illegal_argument)?;
 
+                self.set_subscription_type(SubscriptionType::Subscribe).await?;
                 self.rebalance_impl.put_subscription_data(topic, subscription_data);
 
                 if self.service_state() == ServiceState::Running {

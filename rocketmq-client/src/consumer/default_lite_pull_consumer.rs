@@ -2167,7 +2167,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn assign_surfaces_impl_errors_like_java() {
+    async fn rejected_assignments_and_filters_leave_manual_assignment_available() {
         let (consumer, _impl_) = new_namespaced_consumer_with_impl();
 
         let error = consumer
@@ -2178,6 +2178,19 @@ mod tests {
         assert!(client_exception(&error)
             .to_string()
             .contains("Message queues can not be null or empty."));
+
+        for result in [
+            consumer.subscribe_with_expression("TopicA", "||").await,
+            consumer
+                .subscribe_with_selector("TopicA", Some(MessageSelector::by_sql("")))
+                .await,
+        ] {
+            assert!(result.unwrap_err().is(&rocketmq_error::CORE_ARGUMENT_INVALID));
+        }
+        consumer
+            .assign(vec![MessageQueue::from_parts("TopicA", "broker-a", 0)])
+            .await
+            .expect("invalid filters must not select subscribe mode");
     }
 
     #[tokio::test]
