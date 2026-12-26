@@ -698,7 +698,7 @@ impl ScheduledTaskMetrics {
 struct ScheduledRunGuard {
     metrics: Arc<ScheduledTaskMetrics>,
     started_at: Option<Instant>,
-    outcome: ScheduledRunExitReason,
+    exit_reason: ScheduledRunExitReason,
 }
 
 #[derive(Clone, Copy)]
@@ -715,17 +715,17 @@ impl ScheduledRunGuard {
         Self {
             metrics,
             started_at: None,
-            outcome: ScheduledRunExitReason::RejectedBeforeStart,
+            exit_reason: ScheduledRunExitReason::RejectedBeforeStart,
         }
     }
 
     fn start(&mut self) {
         self.started_at = Some(Instant::now());
-        self.outcome = ScheduledRunExitReason::Cancelled;
+        self.exit_reason = ScheduledRunExitReason::Cancelled;
     }
 
     fn finish(mut self, timed_out: bool) {
-        self.outcome = if timed_out {
+        self.exit_reason = if timed_out {
             ScheduledRunExitReason::TimedOut
         } else {
             ScheduledRunExitReason::Completed
@@ -740,12 +740,12 @@ impl Drop for ScheduledRunGuard {
             self.metrics.last_elapsed_ms.store(elapsed_ms, Ordering::Relaxed);
             self.metrics.max_elapsed_ms.fetch_max(elapsed_ms, Ordering::Relaxed);
         }
-        let outcome = if std::thread::panicking() {
+        let effective_exit_reason = if std::thread::panicking() {
             ScheduledRunExitReason::Panicked
         } else {
-            self.outcome
+            self.exit_reason
         };
-        match outcome {
+        match effective_exit_reason {
             ScheduledRunExitReason::Completed => {
                 self.metrics.runs.fetch_add(1, Ordering::Relaxed);
             }
