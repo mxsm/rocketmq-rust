@@ -2168,7 +2168,8 @@ impl DefaultLitePullConsumerImpl {
     async fn compute_initial_pull_offset(&self, mq: &MessageQueue) -> ClientResult<i64> {
         if let Some(offset_store) = self.offset_store() {
             let stored_offset = offset_store.read_offset(mq, ReadOffsetType::MemoryFirstThenStore).await;
-            if stored_offset >= 0 {
+            // Only -1 means missing. Propagate -2 so pull_inner delays the next attempt.
+            if stored_offset != -1 {
                 return Ok(stored_offset);
             }
         }
@@ -4664,6 +4665,8 @@ mod tests {
                 ..Default::default()
             }),
         );
+        let store = Arc::new(OffsetStore::new_test());
+        impl_.set_offset_store(Some(store.clone())).unwrap();
         let client_instance = test_instance("lite-pull-consume-timestamp-test");
         client_instance.insert_broker_addrs_for_test(
             CheetahString::from_static_str("broker-a"),
@@ -4674,6 +4677,15 @@ mod tests {
         let mq = MessageQueue::from_parts("topic-consume-timestamp", "broker-a", 0);
         impl_.assigned_message_queue.put(mq.clone()).await;
 
+        store.update_offset(&mq, -2, false).await;
+        let queue = impl_.assigned_message_queue.get_process_queue(&mq).await.unwrap();
+        let delay = impl_.pull_inner(&mq, &queue, None).await.unwrap();
+        assert_eq!(
+            delay,
+            impl_.consumer_config_snapshot().pull_time_delay_millis_when_exception
+        );
+
+        store.remove_offset(&mq).await;
         let offset = impl_.next_pull_offset(&mq).await.expect("search offset by timestamp");
         let sent = broker.await.expect("broker task");
 
