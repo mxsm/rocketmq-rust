@@ -2540,12 +2540,14 @@ impl DefaultLitePullConsumerImpl {
     /// Seeks to the specified offset for the given message queue.
     pub async fn seek(&self, message_queue: &MessageQueue, offset: i64) -> ClientResult<()> {
         self.make_sure_state_ok()?;
+        self.ensure_message_queue_assigned(message_queue).await?;
         self.seek_internal(message_queue, offset, true).await
     }
 
     /// Seeks to the beginning of the message queue.
     pub async fn seek_to_begin(&self, message_queue: &MessageQueue) -> ClientResult<()> {
         self.make_sure_state_ok()?;
+        self.ensure_message_queue_assigned(message_queue).await?;
         let begin = self.min_offset(message_queue).await?;
         self.seek_internal(message_queue, begin, false).await
     }
@@ -2553,6 +2555,7 @@ impl DefaultLitePullConsumerImpl {
     /// Seeks to the end of the message queue.
     pub async fn seek_to_end(&self, message_queue: &MessageQueue) -> ClientResult<()> {
         self.make_sure_state_ok()?;
+        self.ensure_message_queue_assigned(message_queue).await?;
         let end = self.max_offset(message_queue).await?;
         self.seek_internal(message_queue, end, false).await
     }
@@ -2564,8 +2567,6 @@ impl DefaultLitePullConsumerImpl {
         offset: i64,
         validate_offset: bool,
     ) -> ClientResult<()> {
-        self.ensure_message_queue_assigned(message_queue).await?;
-
         // Validate offset range if requested (skip for seek_to_begin/end to avoid duplicate queries)
         if validate_offset {
             let min_offset = self.min_offset(message_queue).await?;
@@ -4685,7 +4686,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn seek_rejects_unassigned_queue_before_broker_offset_lookup_like_java() {
+    async fn seek_rejects_unassigned_queue_before_broker_offset_lookup() {
         let impl_ = DefaultLitePullConsumerImpl::new(
             crate::runtime::test_client_runtime("lite-pull-impl-test"),
             Arc::new(ClientConfig::default()),
@@ -4697,14 +4698,18 @@ mod tests {
         impl_.set_service_state(ServiceState::Running);
 
         let mq = MessageQueue::from_parts("topic-seek-unassigned", "broker-a", 0);
-        let error = impl_
-            .seek(&mq, 10)
-            .await
-            .expect_err("Java LitePull rejects unassigned queues before querying offsets");
-
-        let message = client_exception(&error).to_string();
-        assert!(message.contains("The message queue is not in assigned list"));
-        assert!(!message.contains("Client instance not initialized"));
+        for (operation, result) in [
+            ("seek", impl_.seek(&mq, 10).await),
+            ("seek_to_begin", impl_.seek_to_begin(&mq).await),
+            ("seek_to_end", impl_.seek_to_end(&mq).await),
+        ] {
+            let error = result.expect_err(operation);
+            let message = client_exception(&error).to_string();
+            assert!(
+                message.contains("The message queue is not in assigned list"),
+                "{operation}: {message}"
+            );
+        }
     }
 
     #[tokio::test]
