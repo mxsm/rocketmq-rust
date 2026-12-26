@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use chrono::NaiveDateTime;
 use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
 use rocketmq_model::message::StoredMessage;
@@ -80,8 +79,8 @@ impl ConsumeMessageSubCommand {
         }
 
         let date_str = value.trim().replace('#', " ");
-        if let Ok(dt) = NaiveDateTime::parse_from_str(&date_str, "%Y-%m-%d %H:%M:%S") {
-            return Ok(dt.and_utc().timestamp_millis());
+        if let Some(millis) = parse_date_to_millis(&date_str, "%Y-%m-%d %H:%M:%S") {
+            return Ok(millis);
         }
 
         Err(crate::errors::argument_invalid(format!(
@@ -176,6 +175,19 @@ mod tests {
             + 123;
         assert_eq!(
             ConsumeMessageSubCommand::timestamp_format("2025-01-02#03:04:05:123").unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn consumes_from_the_seconds_timestamp_as_local_time() {
+        let expected = Local
+            .with_ymd_and_hms(2025, 1, 2, 3, 4, 5)
+            .single()
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(
+            ConsumeMessageSubCommand::timestamp_format("2025-01-02#03:04:05").unwrap(),
             expected
         );
     }
