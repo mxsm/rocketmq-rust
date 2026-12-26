@@ -2573,11 +2573,15 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         advise_memory(memory, advice)
     }
 
-    /// Applies an operating-system memory-access hint while excluding mapped-file mutation.
+    /// Requests a memory-access hint while excluding mapped-file mutation.
+    ///
+    /// Returns `Ok(false)` if maintenance admission is rejected, no read generation
+    /// is available, or a mapping contract check fails. `Ok(true)` means the advice
+    /// helper succeeded, including a no-op for empty slices or non-Unix targets.
     ///
     /// # Errors
     ///
-    /// Returns the platform error reported by the advice operation.
+    /// Returns an I/O error for other mapping failures or if Unix rejects the hint.
     pub fn apply_memory_advice(&self, advice: MemoryAdvice) -> io::Result<bool> {
         let admission = match self.acquire_borrowed(MappedFileOperation::Maintenance) {
             MappedFileAdmissionResult::Acquired(admission) => admission,
