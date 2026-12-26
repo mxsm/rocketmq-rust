@@ -500,7 +500,8 @@ const fn default_request_ordering() -> RequestOrdering {
 /// ```
 #[trait_variant::make(RequestProcessor: Send)]
 pub trait LocalRequestProcessor {
-    /// Asynchronously processes one owned mutable request aggregate.
+    /// Asynchronously processes a mutably borrowed remoting request.
+    /// The caller retains ownership of the request.
     ///
     /// This method does not block the calling thread. The returned
     /// [`ResponseAction`] is the only handler response contract.
