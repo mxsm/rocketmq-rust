@@ -386,7 +386,8 @@ impl NameServerService {
     /// * `broker_name` - Broker name
     ///
     /// # Returns
-    /// Number of affected brokers
+    /// The number of topics the NameServer processed when clearing write permission
+    /// for the specified broker.
     pub async fn wipe_write_perm_of_broker(
         admin: &mut DefaultMQAdminExt,
         namesrv_addr: impl Into<CheetahString>,
