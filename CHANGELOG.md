@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store):** Correct the `MessageEncoderPool::generate_topic_queue_key` Rustdoc: the reusable scratch buffer does not avoid allocations, because formatting the queue ID creates a temporary string and the caller receives a clone of the completed key ([#16100](https://github.com/mxsm/rocketmq-rust/issues/16100)).
 - **docs(broker):** Correct the `ConsumerManager::scan_inactive_sessions` Rustdoc: the scan rechecks each candidate's last-update timestamp under its session transition lock before removal, and returns pending session retirements for the housekeeping service to process ([#16069](https://github.com/mxsm/rocketmq-rust/issues/16069)).
 - **docs(runtime):** Clarify that `RuntimeTaskKindSummaryV1::long_running` and `RuntimeTaskSectionV2::long_running` count active tasks whose elapsed time is at least the configured long-running threshold ([#16014](https://github.com/mxsm/rocketmq-rust/issues/16014)).
 - **docs(namesrv):** Distinguish the O(1) average cluster lookup in `ClusterAddrTable` from `contains_broker`, which scans that cluster's brokers, and `get_brokers`, which visits every broker in the selected cluster ([#16015](https://github.com/mxsm/rocketmq-rust/issues/16015)).
