@@ -2390,9 +2390,7 @@ impl DefaultLitePullConsumerImpl {
 
         if persist && updated {
             if let Some(offset_store) = self.offset_store() {
-                let mut mqs = HashSet::new();
-                mqs.insert(mq.clone());
-                offset_store.persist_all(&mqs).await;
+                offset_store.persist(mq).await;
             }
         }
 
@@ -2435,7 +2433,7 @@ impl DefaultLitePullConsumerImpl {
 
         if persist {
             if let Some(offset_store) = self.offset_store() {
-                offset_store.persist_all(message_queues).await;
+                offset_store.persist_selected(message_queues).await;
             }
         }
 
@@ -2472,7 +2470,7 @@ impl DefaultLitePullConsumerImpl {
 
         if persist {
             if let Some(offset_store) = self.offset_store() {
-                offset_store.persist_all(&mqs_to_persist).await;
+                offset_store.persist_selected(&mqs_to_persist).await;
             }
         }
 
@@ -4765,35 +4763,42 @@ mod tests {
 
         assert_eq!(offset_store.read_offset(&mq, ReadOffsetType::ReadFromMemory).await, 100);
         assert_eq!(offset_store.test_persist_all_count(), 0);
+
+        impl_.assigned_message_queue.update_consume_offset(&mq, 101).await;
+        impl_.commit_message_queues(&queues, true).await.unwrap();
+        assert_eq!(offset_store.test_persist_all_count(), 1);
+        assert_eq!(offset_store.test_persisted_offset(&mq), Some(101));
     }
 
     #[tokio::test]
-    async fn commit_message_queues_with_persist_calls_persist_all_like_java() {
-        let group = CheetahString::from_static_str("lite_pull_commit_set_persist_group");
+    async fn partial_commit_keeps_pending_offsets_for_other_assigned_queues() {
         let impl_ = DefaultLitePullConsumerImpl::new(
             crate::runtime::test_client_runtime("lite-pull-impl-test"),
             Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: group,
-                ..Default::default()
-            }),
+            Arc::new(LitePullConsumerConfig::default()),
         );
         impl_.set_service_state(ServiceState::Running);
+        let store = Arc::new(OffsetStore::new_with_remote(RemoteBrokerOffsetStore::new(
+            test_instance("lite-pull-partial-commit"),
+            "lite_pull_partial_commit_group".into(),
+        )));
+        *impl_.offset_store.write().unwrap() = Some(store.clone());
 
-        let mq = MessageQueue::from_parts("topic-commit-set-persist", "broker-a", 0);
-        impl_.assigned_message_queue.put(mq.clone()).await;
-        impl_.assigned_message_queue.update_consume_offset(&mq, 100).await;
-
-        let offset_store = Arc::new(OffsetStore::new_test());
-        *impl_.offset_store.write().expect("offset store lock") = Some(offset_store.clone());
-
-        let queues = HashSet::from([mq]);
+        let selected = MessageQueue::from_parts("topic-commit", "broker-a", 0);
+        let pending = MessageQueue::from_parts("topic-commit", "broker-a", 1);
+        impl_.assigned_message_queue.put(selected.clone()).await;
+        impl_.assigned_message_queue.put(pending.clone()).await;
         impl_
-            .commit_message_queues(&queues, true)
+            .commit(HashMap::from([(pending.clone(), 42)]), false)
             .await
-            .expect("commit set should explicitly persist when requested");
+            .unwrap();
 
-        assert_eq!(offset_store.test_persist_all_count(), 1);
+        // The selected queue has no offset yet, so this exercises the remote store without a broker.
+        impl_
+            .commit_message_queues(&HashSet::from([selected]), true)
+            .await
+            .unwrap();
+        assert_eq!(store.read_offset(&pending, ReadOffsetType::ReadFromMemory).await, 42);
     }
 
     #[tokio::test]
