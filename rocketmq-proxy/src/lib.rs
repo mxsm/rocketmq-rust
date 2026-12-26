@@ -252,26 +252,17 @@ pub mod bench_support {
         let (housekeeping_report, (task_count_before_shutdown, shutdown_started_at)) =
             tokio::join!(housekeeping, shutdown_trigger);
         let shutdown_elapsed_us = shutdown_started_at.elapsed().as_micros();
-        let report = housekeeping_report.shutdown_report.clone();
+        let report = housekeeping_report.shutdown_report;
         let schedule_snapshot = housekeeping_report.schedule_snapshot.as_slice();
         let scheduled_runs = schedule_snapshot.iter().map(|snapshot| snapshot.runs).sum();
         let scheduled_skips = schedule_snapshot.iter().map(|snapshot| snapshot.skips).sum();
         let scheduled_overlaps = schedule_snapshot.iter().map(|snapshot| snapshot.overlaps).sum();
         let scheduled_failures = schedule_snapshot.iter().map(|snapshot| snapshot.failures).sum();
-        let housekeeping_shutdown_report = Some(housekeeping_report.shutdown_report);
         let task_count_after_shutdown = task_group.task_count();
-        let finished_tasks = report.completed + report.cancelled;
-        let housekeeping_healthy = housekeeping_shutdown_report
-            .as_ref()
-            .map(ShutdownReport::is_healthy)
-            .unwrap_or(false);
-        let healthy = report.is_healthy()
-            && task_count_before_shutdown == 1
-            && task_count_after_shutdown == 0
-            && finished_tasks >= task_count_before_shutdown
+        let healthy = schedule_snapshot.len() == 1
+            && housekeeping_tasks_drained(task_count_before_shutdown, task_count_after_shutdown, &report)
             && scheduled_overlaps == 0
-            && scheduled_failures == 0
-            && housekeeping_healthy;
+            && scheduled_failures == 0;
 
         ProxyHousekeepingLifecycleProbe {
             task_count_before_shutdown,
@@ -281,10 +272,15 @@ pub mod bench_support {
             scheduled_skips,
             scheduled_overlaps,
             scheduled_failures,
+            housekeeping_report: Some(report.clone()),
             report,
-            housekeeping_report: housekeeping_shutdown_report,
             healthy,
         }
+    }
+
+    pub(super) fn housekeeping_tasks_drained(before: usize, after: usize, report: &ShutdownReport) -> bool {
+        // The fixed-rate driver and at most one in-flight run share this task group.
+        matches!(before, 1 | 2) && after == 0 && report.completed + report.cancelled >= before && report.is_healthy()
     }
 
     fn housekeeping_service() -> ProxyGrpcService<DefaultMessagingProcessor> {
@@ -298,9 +294,32 @@ pub mod bench_support {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "local-mode"))]
 mod bench_support_tests {
     use std::time::Duration;
+
+    use rocketmq_runtime::ShutdownReport;
+
+    use super::bench_support::housekeeping_tasks_drained;
+
+    #[test]
+    fn housekeeping_shutdown_accounts_for_the_driver_and_an_optional_run() {
+        let mut report = ShutdownReport::new("proxy-housekeeping", Duration::ZERO);
+        report.cancelled = 1;
+        assert!(housekeeping_tasks_drained(1, 0, &report));
+        assert!(!housekeeping_tasks_drained(2, 0, &report));
+
+        report.completed = 1;
+        assert!(housekeeping_tasks_drained(1, 0, &report));
+        assert!(housekeeping_tasks_drained(2, 0, &report));
+        assert!(!housekeeping_tasks_drained(2, 1, &report));
+        assert!(!housekeeping_tasks_drained(0, 0, &report));
+
+        report.completed = 2;
+        assert!(!housekeeping_tasks_drained(3, 0, &report));
+        report.leaked = 1;
+        assert!(!housekeeping_tasks_drained(2, 0, &report));
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn proxy_housekeeping_probe_reports_clean_shutdown() {
