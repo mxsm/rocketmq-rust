@@ -38,7 +38,9 @@ use crate::route::types::RouteClusterName;
 /// concurrent set operations.
 ///
 /// # Performance
-/// - Read operations: O(1) average with sharded locking
+/// - Looking up a cluster by name takes O(1) on average. `contains_broker`
+///   scans that cluster until it finds a match or exhausts the set.
+///   `get_brokers` visits every broker in the selected cluster.
 /// - Write operations: O(1) average, per-entry lock
 ///
 /// # Example
