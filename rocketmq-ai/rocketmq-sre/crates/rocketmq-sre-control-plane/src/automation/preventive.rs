@@ -244,27 +244,27 @@ impl PreventiveAutomationService {
             self.execute_and_assess(&automation_auth, request, inspection_run_id),
         )
         .await;
-        let outcome = match execution {
-            Ok(outcome) => outcome,
-            Err(_) => PreventiveDispatchOutcome::failed(
+        let report = match execution {
+            Ok(report) => report,
+            Err(_) => PreventiveInspectionReport::failed(
                 inspection_run_id,
                 "preventive_timeout",
                 "Preventive inspection exceeded its configured timeout; no mutation was attempted",
             ),
         };
-        let outcome = bounded_outcome(outcome, request.budget.max_output_bytes);
+        let report = bound_report_size(report, request.budget.max_output_bytes);
         self.repository
             .complete_preventive_run(
                 request.tenant_id,
                 request.id,
                 &CompletePreventiveRunRequest {
-                    status: outcome.status,
-                    inspection_run_id: Some(outcome.inspection_run_id),
-                    recommendation_ids: outcome.recommendation_ids,
-                    freeze_id: outcome.freeze_id,
-                    kill_switch_suggested: outcome.kill_switch_suggested,
-                    result_code: outcome.result_code,
-                    sanitized_summary: outcome.sanitized_summary,
+                    status: report.status,
+                    inspection_run_id: Some(report.inspection_run_id),
+                    recommendation_ids: report.recommendation_ids,
+                    freeze_id: report.freeze_id,
+                    kill_switch_suggested: report.kill_switch_suggested,
+                    result_code: report.result_code,
+                    sanitized_summary: report.sanitized_summary,
                     completed_at: Utc::now(),
                 },
             )
@@ -276,7 +276,7 @@ impl PreventiveAutomationService {
         auth: &AuthContext,
         request: &PreventiveAutomationRequest,
         inspection_run_id: InspectionRunId,
-    ) -> PreventiveDispatchOutcome {
+    ) -> PreventiveInspectionReport {
         let view = match self
             .inspections
             .execute(auth, inspection_run_id, request.correlation_id)
@@ -284,7 +284,7 @@ impl PreventiveAutomationService {
         {
             Ok(view) => view,
             Err(error) => {
-                return PreventiveDispatchOutcome::failed(
+                return PreventiveInspectionReport::failed(
                     inspection_run_id,
                     automation_failure_code(&error),
                     "Preventive inspection failed without changing RocketMQ resources",
@@ -308,7 +308,7 @@ impl PreventiveAutomationService {
             } else {
                 "preventive_inspection_completed"
             };
-            return PreventiveDispatchOutcome {
+            return PreventiveInspectionReport {
                 status: AutomationRunStatus::Succeeded,
                 inspection_run_id,
                 recommendation_ids,
@@ -331,7 +331,7 @@ impl PreventiveAutomationService {
             .set_preventive_freeze(auth, request.cluster_id, &reason)
             .await
         {
-            Ok(freeze) => PreventiveDispatchOutcome {
+            Ok(freeze) => PreventiveInspectionReport {
                 status: AutomationRunStatus::Succeeded,
                 inspection_run_id,
                 recommendation_ids,
@@ -344,7 +344,7 @@ impl PreventiveAutomationService {
                     request.risk_family, critical_count
                 ),
             },
-            Err(_) => PreventiveDispatchOutcome {
+            Err(_) => PreventiveInspectionReport {
                 status: AutomationRunStatus::Failed,
                 inspection_run_id,
                 recommendation_ids,
@@ -419,7 +419,7 @@ impl PreventiveAutomationService {
 }
 
 #[derive(Clone, Debug)]
-struct PreventiveDispatchOutcome {
+struct PreventiveInspectionReport {
     status: AutomationRunStatus,
     inspection_run_id: InspectionRunId,
     recommendation_ids: Vec<RecommendationId>,
@@ -429,7 +429,7 @@ struct PreventiveDispatchOutcome {
     sanitized_summary: String,
 }
 
-impl PreventiveDispatchOutcome {
+impl PreventiveInspectionReport {
     fn failed(inspection_run_id: InspectionRunId, result_code: &str, summary: &str) -> Self {
         Self {
             status: AutomationRunStatus::Failed,
@@ -443,28 +443,28 @@ impl PreventiveDispatchOutcome {
     }
 }
 
-fn bounded_outcome(mut outcome: PreventiveDispatchOutcome, maximum_bytes: u32) -> PreventiveDispatchOutcome {
-    while outcome_size(&outcome) > maximum_bytes as usize && outcome.recommendation_ids.pop().is_some() {}
-    if outcome_size(&outcome) <= maximum_bytes as usize {
-        return outcome;
+fn bound_report_size(mut report: PreventiveInspectionReport, maximum_bytes: u32) -> PreventiveInspectionReport {
+    while report_size(&report) > maximum_bytes as usize && report.recommendation_ids.pop().is_some() {}
+    if report_size(&report) <= maximum_bytes as usize {
+        return report;
     }
-    outcome.status = AutomationRunStatus::Failed;
-    outcome.result_code = "output_too_large".to_owned();
-    outcome.sanitized_summary =
+    report.status = AutomationRunStatus::Failed;
+    report.result_code = "output_too_large".to_owned();
+    report.sanitized_summary =
         "Preventive output exceeded its byte budget; inspect the persisted Inspection directly".to_owned();
-    outcome.recommendation_ids.clear();
-    outcome
+    report.recommendation_ids.clear();
+    report
 }
 
-fn outcome_size(outcome: &PreventiveDispatchOutcome) -> usize {
+fn report_size(report: &PreventiveInspectionReport) -> usize {
     serde_json::to_vec(&(
-        outcome.status,
-        outcome.inspection_run_id,
-        &outcome.recommendation_ids,
-        outcome.freeze_id,
-        outcome.kill_switch_suggested,
-        &outcome.result_code,
-        &outcome.sanitized_summary,
+        report.status,
+        report.inspection_run_id,
+        &report.recommendation_ids,
+        report.freeze_id,
+        report.kill_switch_suggested,
+        &report.result_code,
+        &report.sanitized_summary,
     ))
     .map_or(usize::MAX, |encoded| encoded.len())
 }
