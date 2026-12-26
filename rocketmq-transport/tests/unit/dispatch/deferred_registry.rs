@@ -1497,8 +1497,11 @@ async fn cleanup_detaches_building_entry_and_notifies_ticket_before_builder_retu
     assert_eq!(drops.load(Ordering::SeqCst), 0);
 
     release.wait();
-    let outcome = builder.join().expect("building registration thread");
-    assert!(matches!(outcome, DeferredRegistrationResult::SessionClosed));
+    let registration_result_after_cleanup = builder.join().expect("building registration thread");
+    assert!(matches!(
+        registration_result_after_cleanup,
+        DeferredRegistrationResult::SessionClosed
+    ));
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert_eq!(harness.admission.snapshot().waiting_count(), 0);
 }
