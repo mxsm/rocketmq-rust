@@ -480,7 +480,8 @@ impl TopicService {
     /// # Arguments
     /// * `admin` - Admin client instance
     /// * `topic` - Topic name
-    /// * `cluster_name` - Cluster name (optional)
+    /// * `cluster_name` - Required cluster name used to look up brokers and passed
+    ///   to the NameServers when deleting the topic.
     ///
     /// # Returns
     /// Result indicating success or failure
