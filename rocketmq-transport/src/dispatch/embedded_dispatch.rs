@@ -34,8 +34,8 @@ use crate::contract::TransportContractViolation;
 /// ```compile_fail
 /// use rocketmq_transport::api::EmbeddedDispatchResult;
 ///
-/// fn outcomes_are_affine(outcome: &EmbeddedDispatchResult) {
-///     let _: EmbeddedDispatchResult = outcome.clone();
+/// fn embedded_dispatch_result_cannot_be_cloned(dispatch_result: &EmbeddedDispatchResult) {
+///     let _: EmbeddedDispatchResult = dispatch_result.clone();
 /// }
 /// ```
 #[must_use]
