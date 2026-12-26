@@ -135,8 +135,7 @@ impl TraceDataEncoder {
             transfer_bean.add_key(bean.msg_id.clone());
 
             if !bean.keys.is_empty() {
-                let keys: Vec<&str> = bean.keys.split_str(MessageConst::KEY_SEPARATOR).collect();
-                for key in keys {
+                for key in bean.keys.split_str(MessageConst::KEY_SEPARATOR) {
                     if !key.is_empty() {
                         transfer_bean.add_key(CheetahString::from_slice(key));
                     }
