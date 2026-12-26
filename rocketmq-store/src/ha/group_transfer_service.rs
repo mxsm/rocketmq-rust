@@ -55,7 +55,8 @@ pub struct GroupTransferService {
 
 impl GroupTransferService {
     /// Builds the HA acknowledgement queue from the process memory limit and
-    /// runs the transfer loop under `parent_task_group`.
+    /// associates the service with `parent_task_group`.
+    /// Call `start().await` to launch the transfer loop.
     ///
     /// # Errors
     ///

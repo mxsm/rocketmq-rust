@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store):** Distinguish construction from startup in `GroupTransferService::try_new`: the constructor builds the acknowledgement queue and associates the service with its task group, and `start().await` launches the transfer loop ([#16105](https://github.com/mxsm/rocketmq-rust/issues/16105)).
 - **docs(broker):** Correct the `ConsumerManager::scan_inactive_sessions` Rustdoc: the scan rechecks each candidate's last-update timestamp under its session transition lock before removal, and returns pending session retirements for the housekeeping service to process ([#16069](https://github.com/mxsm/rocketmq-rust/issues/16069)).
 - **docs(runtime):** Clarify that `RuntimeTaskKindSummaryV1::long_running` and `RuntimeTaskSectionV2::long_running` count active tasks whose elapsed time is at least the configured long-running threshold ([#16014](https://github.com/mxsm/rocketmq-rust/issues/16014)).
 - **docs(namesrv):** Distinguish the O(1) average cluster lookup in `ClusterAddrTable` from `contains_broker`, which scans that cluster's brokers, and `get_brokers`, which visits every broker in the selected cluster ([#16015](https://github.com/mxsm/rocketmq-rust/issues/16015)).
