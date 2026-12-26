@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store):** Clarify that the default `MessageStoreEngine::scoped_health_snapshot` ignores the scope and returns the full health snapshot, and that a store can override it to skip unrequested reads and leave the corresponding fields at their defaults ([#16064](https://github.com/mxsm/rocketmq-rust/issues/16064)).
 - **docs(runtime):** Clarify that `RuntimeTaskKindSummaryV1::long_running` and `RuntimeTaskSectionV2::long_running` count active tasks whose elapsed time is at least the configured long-running threshold ([#16014](https://github.com/mxsm/rocketmq-rust/issues/16014)).
 - **docs(protocol):** Clarify that `ReleaseCheckpointSetManifest::validate` checks set-level fields and member manifests separately from the three cross-artifact binding fields: checkpoint set ID, generation and barrier ID ([#15986](https://github.com/mxsm/rocketmq-rust/issues/15986)).
 - **docs(broker):** Distinguish the broker IP copied at construction from the shared permission state read for each polling request in `PollingInfoProcessor::new` ([#15853](https://github.com/mxsm/rocketmq-rust/issues/15853)).
