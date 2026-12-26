@@ -19,7 +19,7 @@ use rocketmq_filter::filter::StrictMatch::{Match, NoMatch, Unknown};
 
 const STEP: Duration = Duration::from_secs(2);
 
-async fn sequence(answers: &[StrictMatch], hold: u64, timeout: u64) -> Outcome {
+async fn sequence(answers: &[StrictMatch], hold: u64, timeout: u64) -> PollCompletion {
     let start = Instant::now();
     let stop = wait_for_stop(pending(), start + Duration::from_secs(timeout));
     let mut rounds = answers.iter();
@@ -174,9 +174,9 @@ async fn an_interrupt_also_stops_a_stalled_output_stream() {
         async || Ok(Reading::default()),
         async |_| pending().await,
     );
-    let outcome = tokio::time::timeout(STEP * 2, job).await.unwrap().unwrap();
-    assert_eq!(outcome.end, End::Cancelled);
-    assert_eq!(outcome.frame.sample, 1);
+    let completion = tokio::time::timeout(STEP * 2, job).await.unwrap().unwrap();
+    assert_eq!(completion.end, End::Cancelled);
+    assert_eq!(completion.frame.sample, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -190,7 +190,7 @@ async fn deadline_during_the_final_read_poll_does_not_confirm_recovery() {
             std::task::Poll::Pending
         }
     });
-    let outcome = drive(
+    let completion = drive(
         start,
         STEP,
         Some(Duration::ZERO),
@@ -206,8 +206,8 @@ async fn deadline_during_the_final_read_poll_does_not_confirm_recovery() {
     )
     .await
     .unwrap();
-    assert_eq!(outcome.end, End::Unknown);
-    assert_eq!(outcome.frame.sample, 0);
+    assert_eq!(completion.end, End::Unknown);
+    assert_eq!(completion.frame.sample, 0);
 }
 
 #[test]
