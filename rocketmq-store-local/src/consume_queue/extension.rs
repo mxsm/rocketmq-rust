@@ -250,7 +250,8 @@ pub fn scan_cq_ext_recovery(bytes: &[u8]) -> usize {
     offset
 }
 
-/// Returns whether a mapped file lies completely before the minimum real offset.
+/// Returns `true` if the exclusive end offset of the file is strictly less than
+/// `min_real_offset`. A file ending exactly at the minimum is retained.
 pub fn cq_ext_file_before_min(file_from_offset: i64, mapped_file_size: i32, min_real_offset: i64) -> bool {
     file_from_offset + i64::from(mapped_file_size) < min_real_offset
 }
