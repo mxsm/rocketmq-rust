@@ -43,14 +43,14 @@ pub(super) fn parse_generation<'a>(
         let suffix = bytes.log.get(offset..).ok_or(ReplayViolation::BrokenSealChain {
             generation: bytes.generation,
         })?;
-        let outcome = decode_next_frame(suffix, expected_sequence, bytes.generation).map_err(|source| {
+        let frame_decode_result = decode_next_frame(suffix, expected_sequence, bytes.generation).map_err(|source| {
             ReplayViolation::InvalidLog {
                 generation: bytes.generation,
                 offset: offset as u64,
                 source,
             }
         })?;
-        let frame = match outcome {
+        let frame = match frame_decode_result {
             LedgerFrameDecodeResult::EndOfInput => break,
             LedgerFrameDecodeResult::TrailingPartial(_) => {
                 validate_unacknowledged_suffix_length(suffix.len())?;
