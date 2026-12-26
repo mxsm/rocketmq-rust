@@ -392,7 +392,8 @@ impl EmbeddedResponse {
         self.head.code()
     }
 
-    /// Returns the owned body without flattening segments or reading files.
+    /// Borrows the response body without flattening segments or reading files.
+    /// Use `into_parts()` to take ownership of the response head and body.
     pub const fn body(&self) -> &EmbeddedResponseBody {
         &self.body
     }
