@@ -85,23 +85,26 @@ fn preemption_and_completion_are_each_final_and_ignore_late_events() {
     assert_eq!(progress.result_seq, 0);
 
     let reason = CancellationReason::PreemptedByUser;
-    let stopped = ledger.finish(1, Outcome::Cancelled(reason), now).unwrap();
+    let stopped = ledger.finish(1, QueryTerminalEvent::Cancelled(reason), now).unwrap();
     assert_eq!(stopped.status, ExecutionStatus::Cancelled);
     assert_eq!(stopped.reason, Some(reason));
     assert_eq!(stopped.seq, progress.seq + 1);
     assert_eq!(ledger.start(request(2, "east", 0), 1, now), Err(ErrorCode::KeyConflict));
     let second = ledger.start(request(2, "east", 0), 2, now).unwrap();
     ledger.progress(1);
-    assert_eq!(ledger.finish(1, Outcome::Succeeded(COUNTS), now).unwrap(), stopped);
+    assert_eq!(
+        ledger.finish(1, QueryTerminalEvent::Succeeded(COUNTS), now).unwrap(),
+        stopped
+    );
     assert_eq!(ledger.get(&by_key(2), now).unwrap(), second);
 
-    let done = ledger.finish(2, Outcome::Succeeded(COUNTS), now).unwrap();
+    let done = ledger.finish(2, QueryTerminalEvent::Succeeded(COUNTS), now).unwrap();
     assert_eq!(done.status, ExecutionStatus::Succeeded);
     assert_eq!(done.result_seq, 1);
     assert_eq!(done.summary, Some(COUNTS));
     assert!(!done.is_rendered());
     ledger.progress(2);
-    let cancel = Outcome::Cancelled(CancellationReason::CancelledByAgent);
+    let cancel = QueryTerminalEvent::Cancelled(CancellationReason::CancelledByAgent);
     assert_eq!(ledger.finish(2, cancel, now).unwrap(), done);
     assert_eq!(ledger.by_id(&done.execution_id, now).unwrap(), done);
     for (local_id, result_seq) in [(1, 1), (2, 0), (2, 2)] {
@@ -123,12 +126,14 @@ fn failures_and_timeouts_keep_their_original_ids_and_typed_codes() {
     let mut ledger = Ledger::default();
     let now = Instant::now();
     let first = ledger.start(request(1, "east", 0), 1, now).unwrap();
-    let failed = ledger.finish(1, Outcome::Failed(ErrorCode::RpcFailed), now).unwrap();
+    let failed = ledger
+        .finish(1, QueryTerminalEvent::Failed(ErrorCode::RpcFailed), now)
+        .unwrap();
     assert_eq!(failed.execution_id, first.execution_id);
     assert_eq!(failed.status, ExecutionStatus::Failed);
     assert_eq!(failed.code, Some(ErrorCode::RpcFailed));
     let second = ledger.start(request(2, "east", 0), 2, now).unwrap();
-    let timed_out = ledger.finish(2, Outcome::TimedOut, now).unwrap();
+    let timed_out = ledger.finish(2, QueryTerminalEvent::TimedOut, now).unwrap();
     assert_eq!(timed_out.execution_id, second.execution_id);
     assert_eq!(timed_out.status, ExecutionStatus::TimedOut);
     assert_eq!(timed_out.code, Some(ErrorCode::DeadlineExceeded));
@@ -142,7 +147,7 @@ fn reading_or_cancelling_a_result_never_extends_its_lifetime() {
     let deadline = finish + RESULT_TTL;
     let key = request(1, "east", 0);
     ledger.start(key.clone(), 1, start).unwrap();
-    let cancel = || Outcome::Cancelled(CancellationReason::CancelledByAgent);
+    let cancel = || QueryTerminalEvent::Cancelled(CancellationReason::CancelledByAgent);
     let result = ledger.finish(1, cancel(), finish).unwrap();
     let last = deadline - Duration::from_millis(1);
     assert_eq!(ledger.finish(1, cancel(), last).unwrap(), result);
@@ -162,7 +167,9 @@ fn evicted_results_still_reserve_keys_even_when_the_connection_is_full() {
     let now = Instant::now();
     for key in 0..MAX_REQUEST_KEYS {
         ledger.start(request(key, "east", 0), key as u64, now).unwrap();
-        ledger.finish(key as u64, Outcome::Succeeded(COUNTS), now).unwrap();
+        ledger
+            .finish(key as u64, QueryTerminalEvent::Succeeded(COUNTS), now)
+            .unwrap();
     }
     let oldest = MAX_REQUEST_KEYS - MAX_RESULTS;
     assert_eq!(ledger.get(&by_key(oldest - 1), now), Err(ErrorCode::ResultExpired));

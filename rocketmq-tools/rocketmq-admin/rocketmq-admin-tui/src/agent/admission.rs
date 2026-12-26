@@ -27,7 +27,7 @@ use tokio::time::Instant;
 use super::policy::{query_class, CommandClass};
 use crate::commands::CommandSpec;
 use crate::state::CommandFormState;
-pub(crate) use ledger::{Drawn, Ledger, Outcome, Snapshot};
+pub(crate) use ledger::{Drawn, Ledger, QueryTerminalEvent, Snapshot};
 
 pub(crate) fn failure(code: ErrorCode) -> Failure {
     Failure {
