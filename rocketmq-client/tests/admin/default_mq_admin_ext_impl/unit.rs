@@ -1120,398 +1120,193 @@ async fn directly_owned_impl_starts_and_stops_without_self_reference() {
 
 #[tokio::test]
 async fn admin_api_facades_without_started_client_return_typed_errors() {
+    #[track_caller]
+    fn assert_not_started<T>(result: crate::ClientResult<T>) {
+        let error = result.err().expect("the admin client must be started first");
+        assert_error(&error, &rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED);
+    }
+
+    #[track_caller]
+    fn assert_client_error<T>(result: crate::AdminToolResult<T>) {
+        assert!(!result.is_success());
+        assert_eq!(result.get_code(), AdminToolsResultCodeEnum::MQClientError.get_code());
+    }
+
     let admin = new_unstarted_admin();
-    let mq = MessageQueue::from_parts("TopicTest", "broker-a", 0);
+    let broker = "127.0.0.1:10911";
+    let topic = "TopicTest";
+    let group = "group-a";
+    let lite_topic = "LiteTopic";
+    let cluster = "cluster-a";
+    let mq = MessageQueue::from_parts(topic, "broker-a", 0);
 
-    let result = admin
-        .pull_message_from_queue("127.0.0.1:10911", &mq, "*", 0, 32, 3000)
-        .await;
-    assert!(matches!(result, Err(error) if error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED)));
-
-    let error = admin
-        .delete_topic_in_broker(
-            HashSet::from([CheetahString::from("127.0.0.1:10911")]),
-            CheetahString::from("TopicTest"),
-        )
-        .await
-        .expect_err("delete_topic_in_broker should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .set_message_request_mode(
-            CheetahString::from("127.0.0.1:10911"),
-            CheetahString::from("TopicTest"),
-            CheetahString::from("group-a"),
-            MessageRequestMode::Pull,
-            0,
-            3000,
-        )
-        .await
-        .expect_err("set_message_request_mode should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .get_parent_topic_info(CheetahString::from("127.0.0.1:10911"), CheetahString::from("TopicTest"))
-        .await
-        .expect_err("get_parent_topic_info should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .create_lite_pull_topic(
-            CheetahString::from("127.0.0.1:10911"),
-            CheetahString::from("LiteTopic"),
-            4,
-            0,
-            0,
-            0,
-        )
-        .await
-        .expect_err("create_lite_pull_topic should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .update_lite_pull_topic(
-            CheetahString::from("127.0.0.1:10911"),
-            CheetahString::from("LiteTopic"),
-            4,
-            4,
-        )
-        .await
-        .expect_err("update_lite_pull_topic should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .get_lite_pull_topic(CheetahString::from("127.0.0.1:10911"), CheetahString::from("LiteTopic"))
-        .await
-        .expect_err("get_lite_pull_topic should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .delete_lite_pull_topic(
-            CheetahString::from("127.0.0.1:10911"),
-            CheetahString::from("cluster-a"),
-            CheetahString::from("LiteTopic"),
-        )
-        .await
-        .expect_err("delete_lite_pull_topic should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .query_lite_pull_topic_list(CheetahString::from("127.0.0.1:10911"))
-        .await
-        .expect_err("query_lite_pull_topic_list should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .query_lite_pull_topic_by_cluster(CheetahString::from("cluster-a"))
-        .await
-        .expect_err("query_lite_pull_topic_by_cluster should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .query_lite_pull_subscription_list(CheetahString::from("127.0.0.1:10911"), CheetahString::from("TopicTest"))
-        .await
-        .expect_err("query_lite_pull_subscription_list should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .examine_topic_config(CheetahString::from("127.0.0.1:10911"), CheetahString::from("TopicTest"))
-        .await
-        .expect_err("examine_topic_config should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .get_topic_config_by_topic_name(CheetahString::from("127.0.0.1:10911"), CheetahString::from("TopicTest"))
-        .await
-        .expect_err("get_topic_config_by_topic_name should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .get_topic_stats_info(CheetahString::from("127.0.0.1:10911"), CheetahString::from("TopicTest"))
-        .await
-        .expect_err("get_topic_stats_info should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .query_broker_has_topic(CheetahString::from("127.0.0.1:10911"), CheetahString::from("TopicTest"))
-        .await
-        .expect_err("query_broker_has_topic should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .fetch_topics_by_cluster(CheetahString::from("cluster-a"))
-        .await
-        .expect_err("fetch_topics_by_cluster should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .create_and_update_plain_access_config(
-            CheetahString::from("127.0.0.1:10911"),
-            PlainAccessConfig {
-                access_key: Some(CheetahString::from("AK")),
-                secret_key: Some(CheetahString::from("SK")),
-                admin: true,
-                ..Default::default()
-            },
-        )
-        .await
-        .expect_err("create_and_update_plain_access_config should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .delete_plain_access_config(CheetahString::from("127.0.0.1:10911"), CheetahString::from("AK"))
-        .await
-        .expect_err("delete_plain_access_config should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .get_system_topic_list_from_broker(CheetahString::from("127.0.0.1:10911"))
-        .await
-        .expect_err("get_system_topic_list_from_broker should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .get_kv_list_by_namespace(CheetahString::from("namespace-a"))
-        .await
-        .expect_err("get_kv_list_by_namespace should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .examine_topic_route_info_with_timeout(CheetahString::from("TopicTest"), 3000)
-        .await
-        .expect_err("examine_topic_route_info_with_timeout should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .query_consume_time_span(CheetahString::from("TopicTest"), CheetahString::from("group-a"))
-        .await
-        .expect_err("query_consume_time_span should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .reset_offset_new(
-            CheetahString::from("group-a"),
-            CheetahString::from("TopicTest"),
-            1_700_000_000_000,
-        )
-        .await
-        .expect_err("reset_offset_new should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let result = admin
-        .reset_offset_new_concurrent(
-            CheetahString::from("group-a"),
-            CheetahString::from("TopicTest"),
-            1_700_000_000_000,
-        )
-        .await;
-    assert!(!result.is_success());
-    assert_eq!(result.get_code(), AdminToolsResultCodeEnum::MQClientError.get_code());
-
-    let error = admin
-        .query_topics_by_consumer(CheetahString::from("group-a"))
-        .await
-        .expect_err("query_topics_by_consumer should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let result = admin
-        .query_topics_by_consumer_concurrent(CheetahString::from("group-a"))
-        .await;
-    assert!(!result.is_success());
-    assert_eq!(result.get_code(), AdminToolsResultCodeEnum::MQClientError.get_code());
-
-    let error = admin
-        .examine_consume_stats_with_queue(
-            CheetahString::from("group-a"),
-            Some(CheetahString::from("TopicTest")),
-            Some(0),
-        )
-        .await
-        .expect_err("examine_consume_stats_with_queue should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let result = admin
-        .examine_consume_stats_concurrent(CheetahString::from("group-a"), Some(CheetahString::from("TopicTest")))
-        .await;
-    assert!(!result.is_success());
-    assert_eq!(result.get_code(), AdminToolsResultCodeEnum::MQClientError.get_code());
-
-    let result = admin
-        .examine_consume_stats_concurrent_with_cluster(
-            CheetahString::from("group-a"),
-            Some(CheetahString::from("TopicTest")),
-            Some(CheetahString::from("cluster-a")),
-        )
-        .await;
-    assert!(!result.is_success());
-    assert_eq!(result.get_code(), AdminToolsResultCodeEnum::MQClientError.get_code());
-
-    let error = admin
-        .query_subscription(CheetahString::from("group-a"), CheetahString::from("TopicTest"))
-        .await
-        .expect_err("query_subscription should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .clone_group_offset(
-            CheetahString::from("source-group"),
-            CheetahString::from("target-group"),
-            CheetahString::from("TopicTest"),
-            false,
-        )
-        .await
-        .expect_err("clone_group_offset should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .get_cluster_list(String::from("TopicTest"))
-        .await
-        .expect_err("get_cluster_list should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let result = admin
-        .fetch_consume_stats_in_broker(CheetahString::from("127.0.0.1:10911"), false, 3000)
-        .await;
-    assert!(matches!(result, Err(error) if error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED)));
-
-    let error = admin
-        .update_global_white_addr_config(
-            CheetahString::from("127.0.0.1:10911"),
-            CheetahString::from("10.10.*.*"),
-            None,
-        )
-        .await
-        .expect_err("update_global_white_addr_config should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .update_global_white_addr_config(
-            CheetahString::from("127.0.0.1:10911"),
-            CheetahString::from("10.10.*.*"),
-            Some(CheetahString::from("/opt/rocketmq/conf/plain_acl.yml")),
-        )
-        .await
-        .expect_err("update_global_white_addr_config should require a started client before validating RPC fields");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .create_static_topic(
-            CheetahString::from("127.0.0.1:10911"),
-            CheetahString::from("TBW102"),
-            TopicConfig::new("TopicTest"),
-            TopicQueueMappingDetail::default(),
-            true,
-        )
-        .await
-        .expect_err("create_static_topic should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .resume_check_half_message(
-            CheetahString::from("TopicTest"),
-            CheetahString::from("AC11000100002A9F0000000000000001"),
-        )
-        .await
-        .expect_err("resume_check_half_message should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .switch_timer_engine(
-            CheetahString::from("127.0.0.1:10911"),
-            CheetahString::from(MessageConst::TIMER_ENGINE_ROCKSDB_TIMELINE),
-        )
-        .await
-        .expect_err("switch_timer_engine should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .remove_cold_data_flow_ctr_group_config(CheetahString::from("127.0.0.1:10911"), CheetahString::from("group-a"))
-        .await
-        .expect_err("remove_cold_data_flow_ctr_group_config should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .get_cold_data_flow_ctr_info(CheetahString::from("127.0.0.1:10911"))
-        .await
-        .expect_err("get_cold_data_flow_ctr_info should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .set_commit_log_read_ahead_mode(CheetahString::from("127.0.0.1:10911"), CheetahString::from("1"))
-        .await
-        .expect_err("set_commit_log_read_ahead_mode should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .create_user_with_info(
-            CheetahString::from("127.0.0.1:10911"),
-            CheetahString::from("alice"),
-            CheetahString::from("secret"),
-        )
-        .await
-        .expect_err("create_user_with_info should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .update_user_with_info(
-            CheetahString::from("127.0.0.1:10911"),
-            CheetahString::from("alice"),
-            CheetahString::from("new-secret"),
-        )
-        .await
-        .expect_err("update_user_with_info should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .export_pop_records(CheetahString::from("127.0.0.1:10911"), 3000)
-        .await
-        .expect_err("export_pop_records should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .clean_expired_consumer_queue(None, Some(CheetahString::from("127.0.0.1:10911")))
-        .await
-        .expect_err("clean_expired_consumer_queue should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .clean_expired_consumer_queue_by_addr(CheetahString::from("127.0.0.1:10911"))
-        .await
-        .expect_err("clean_expired_consumer_queue_by_addr should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .delete_expired_commit_log(None, Some(CheetahString::from("127.0.0.1:10911")))
-        .await
-        .expect_err("delete_expired_commit_log should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .delete_expired_commit_log_by_addr(CheetahString::from("127.0.0.1:10911"))
-        .await
-        .expect_err("delete_expired_commit_log_by_addr should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .clean_unused_topic(None, Some(CheetahString::from("127.0.0.1:10911")))
-        .await
-        .expect_err("clean_unused_topic should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let error = admin
-        .clean_unused_topic_by_addr(CheetahString::from("127.0.0.1:10911"))
-        .await
-        .expect_err("clean_unused_topic_by_addr should require a started client");
-    assert!(error.is(&rocketmq_error::CLIENT_LIFECYCLE_NOT_STARTED));
-
-    let result = admin
-        .delete_topic_in_broker_concurrent(
-            HashSet::from([CheetahString::from("127.0.0.1:10911")]),
-            CheetahString::from("TopicTest"),
-        )
-        .await;
-    assert!(!result.is_success());
-    assert_eq!(result.get_code(), AdminToolsResultCodeEnum::MQClientError.get_code());
+    assert_not_started(admin.pull_message_from_queue(broker, &mq, "*", 0, 32, 3000).await);
+    assert_not_started(
+        admin
+            .delete_topic_in_broker(HashSet::from([broker.into()]), topic.into())
+            .await,
+    );
+    assert_not_started(
+        admin
+            .set_message_request_mode(
+                broker.into(),
+                topic.into(),
+                group.into(),
+                MessageRequestMode::Pull,
+                0,
+                3000,
+            )
+            .await,
+    );
+    assert_not_started(admin.get_parent_topic_info(broker.into(), topic.into()).await);
+    assert_not_started(
+        admin
+            .create_lite_pull_topic(broker.into(), lite_topic.into(), 4, 0, 0, 0)
+            .await,
+    );
+    assert_not_started(
+        admin
+            .update_lite_pull_topic(broker.into(), lite_topic.into(), 4, 4)
+            .await,
+    );
+    assert_not_started(admin.get_lite_pull_topic(broker.into(), lite_topic.into()).await);
+    assert_not_started(
+        admin
+            .delete_lite_pull_topic(broker.into(), cluster.into(), lite_topic.into())
+            .await,
+    );
+    assert_not_started(admin.query_lite_pull_topic_list(broker.into()).await);
+    assert_not_started(admin.query_lite_pull_topic_by_cluster(cluster.into()).await);
+    assert_not_started(
+        admin
+            .query_lite_pull_subscription_list(broker.into(), topic.into())
+            .await,
+    );
+    assert_not_started(admin.examine_topic_config(broker.into(), topic.into()).await);
+    assert_not_started(admin.get_topic_config_by_topic_name(broker.into(), topic.into()).await);
+    assert_not_started(admin.get_topic_stats_info(broker.into(), topic.into()).await);
+    assert_not_started(admin.query_broker_has_topic(broker.into(), topic.into()).await);
+    assert_not_started(admin.fetch_topics_by_cluster(cluster.into()).await);
+    assert_not_started(
+        admin
+            .create_and_update_plain_access_config(
+                broker.into(),
+                PlainAccessConfig {
+                    access_key: Some("AK".into()),
+                    secret_key: Some("SK".into()),
+                    admin: true,
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    assert_not_started(admin.delete_plain_access_config(broker.into(), "AK".into()).await);
+    assert_not_started(admin.get_system_topic_list_from_broker(broker.into()).await);
+    assert_not_started(admin.get_kv_list_by_namespace("namespace-a".into()).await);
+    assert_not_started(admin.examine_topic_route_info_with_timeout(topic.into(), 3000).await);
+    assert_not_started(admin.query_consume_time_span(topic.into(), group.into()).await);
+    assert_not_started(
+        admin
+            .reset_offset_new(group.into(), topic.into(), 1_700_000_000_000)
+            .await,
+    );
+    assert_client_error(
+        admin
+            .reset_offset_new_concurrent(group.into(), topic.into(), 1_700_000_000_000)
+            .await,
+    );
+    assert_not_started(admin.query_topics_by_consumer(group.into()).await);
+    assert_client_error(admin.query_topics_by_consumer_concurrent(group.into()).await);
+    assert_not_started(
+        admin
+            .examine_consume_stats_with_queue(group.into(), Some(topic.into()), Some(0))
+            .await,
+    );
+    assert_client_error(
+        admin
+            .examine_consume_stats_concurrent(group.into(), Some(topic.into()))
+            .await,
+    );
+    assert_client_error(
+        admin
+            .examine_consume_stats_concurrent_with_cluster(group.into(), Some(topic.into()), Some(cluster.into()))
+            .await,
+    );
+    assert_not_started(admin.query_subscription(group.into(), topic.into()).await);
+    assert_not_started(
+        admin
+            .clone_group_offset("source-group".into(), "target-group".into(), topic.into(), false)
+            .await,
+    );
+    assert_not_started(admin.get_cluster_list(String::from(topic)).await);
+    assert_not_started(admin.fetch_consume_stats_in_broker(broker.into(), false, 3000).await);
+    assert_not_started(
+        admin
+            .update_global_white_addr_config(broker.into(), "10.10.*.*".into(), None)
+            .await,
+    );
+    assert_not_started(
+        admin
+            .update_global_white_addr_config(
+                broker.into(),
+                "10.10.*.*".into(),
+                Some("/opt/rocketmq/conf/plain_acl.yml".into()),
+            )
+            .await,
+    );
+    assert_not_started(
+        admin
+            .create_static_topic(
+                broker.into(),
+                "TBW102".into(),
+                TopicConfig::new(topic),
+                TopicQueueMappingDetail::default(),
+                true,
+            )
+            .await,
+    );
+    assert_not_started(
+        admin
+            .resume_check_half_message(topic.into(), "AC11000100002A9F0000000000000001".into())
+            .await,
+    );
+    assert_not_started(
+        admin
+            .switch_timer_engine(
+                broker.into(),
+                CheetahString::from(MessageConst::TIMER_ENGINE_ROCKSDB_TIMELINE),
+            )
+            .await,
+    );
+    assert_not_started(
+        admin
+            .remove_cold_data_flow_ctr_group_config(broker.into(), group.into())
+            .await,
+    );
+    assert_not_started(admin.get_cold_data_flow_ctr_info(broker.into()).await);
+    assert_not_started(admin.set_commit_log_read_ahead_mode(broker.into(), "1".into()).await);
+    assert_not_started(
+        admin
+            .create_user_with_info(broker.into(), "alice".into(), "secret".into())
+            .await,
+    );
+    assert_not_started(
+        admin
+            .update_user_with_info(broker.into(), "alice".into(), "new-secret".into())
+            .await,
+    );
+    assert_not_started(admin.export_pop_records(broker.into(), 3000).await);
+    assert_not_started(admin.clean_expired_consumer_queue(None, Some(broker.into())).await);
+    assert_not_started(admin.clean_expired_consumer_queue_by_addr(broker.into()).await);
+    assert_not_started(admin.delete_expired_commit_log(None, Some(broker.into())).await);
+    assert_not_started(admin.delete_expired_commit_log_by_addr(broker.into()).await);
+    assert_not_started(admin.clean_unused_topic(None, Some(broker.into())).await);
+    assert_not_started(admin.clean_unused_topic_by_addr(broker.into()).await);
+    assert_client_error(
+        admin
+            .delete_topic_in_broker_concurrent(HashSet::from([broker.into()]), topic.into())
+            .await,
+    );
 
     let namesrv_list = admin.get_name_server_address_list().await;
     assert!(namesrv_list.is_empty());
