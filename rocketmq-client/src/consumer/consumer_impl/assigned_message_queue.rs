@@ -184,9 +184,19 @@ impl AssignedMessageQueue {
         }
     }
 
-    /// Clears the seek offset for the specified queue (sets to -1).
-    pub async fn clear_seek_offset(&self, mq: &MessageQueue) {
-        self.set_seek_offset(mq, -1).await;
+    /// Keep the seek target as the retry position until a pull result advances it.
+    pub async fn apply_pending_seek(&self, mq: &MessageQueue) -> Option<i64> {
+        let map = self.queue_map.read().await;
+        let queue = map.get(mq)?;
+        let offset = queue
+            .seek_offset
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |offset| {
+                (offset != -1).then_some(-1)
+            })
+            .ok()?;
+        queue.pull_offset.store(offset, Ordering::Release);
+        queue.consume_offset.store(offset, Ordering::Release);
+        Some(offset)
     }
 
     /// Returns the pull offset for the specified queue.
@@ -400,7 +410,7 @@ mod tests {
         amq.set_seek_offset(&mq, 1024).await;
         assert_eq!(amq.get_seek_offset(&mq).await, 1024);
 
-        amq.clear_seek_offset(&mq).await;
+        assert_eq!(amq.apply_pending_seek(&mq).await, Some(1024));
         assert_eq!(amq.get_seek_offset(&mq).await, -1);
     }
 
