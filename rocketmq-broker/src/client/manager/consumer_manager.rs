@@ -1202,18 +1202,14 @@ impl ConsumerManager {
         }
     }
 
-    /// Scans and removes inactive consumer sessions that have exceeded the timeout.
+    /// Collects potentially expired consumer registrations and rechecks each one
+    /// under its session transition lock.
     ///
-    /// This method should be called periodically to clean up expired consumers.
+    /// Removal requires the current last-update timestamp to be more than
+    /// `channel_expired_timeout` behind the scan time. A refresh between checks
+    /// can keep the registration active.
     ///
-    /// # Implementation
-    /// Minimizes write lock contention by separating read and write operations:
-    /// - Collect expired sessions using read-only iteration
-    /// - Batch remove expired sessions with minimal write lock duration
-    ///
-    /// # Timeout
-    /// Consumers that haven't sent heartbeat for more than `channel_expired_timeout`
-    /// will be removed.
+    /// Returns pending session retirements for the housekeeping service to process.
     pub(crate) fn scan_inactive_sessions(&self) -> Vec<ClientSessionRetirement> {
         let current_time = current_millis();
         let mut close_handles = Vec::new();
