@@ -344,9 +344,12 @@ impl AsyncTraceDispatcher {
         self.use_tls.load(Ordering::Acquire)
     }
 
-    /// Returns a reference to the internal trace producer.
+    /// Returns a clone of the shared trace producer handle, or `None` if no
+    /// handle is stored.
     ///
-    /// The producer is available only after the dispatcher has been started.
+    /// The dispatcher stores the handle before spawning its worker. `Some`
+    /// does not guarantee that the dispatcher started successfully or that the
+    /// producer is ready.
     pub fn get_trace_producer(&self) -> Option<Arc<tokio::sync::Mutex<DefaultMQProducer>>> {
         self.trace_producer.read().clone()
     }
