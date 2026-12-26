@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store-local):** Explain the `DefaultMappedFile::apply_memory_advice` return values: `Ok(false)` for rejected maintenance admission, no read generation or a mapping contract check failure, and `Ok(true)` when the advice helper succeeds, including the no-op cases for empty slices and non-Unix targets ([#16068](https://github.com/mxsm/rocketmq-rust/issues/16068)).
 - **docs(runtime):** Clarify that `RuntimeTaskKindSummaryV1::long_running` and `RuntimeTaskSectionV2::long_running` count active tasks whose elapsed time is at least the configured long-running threshold ([#16014](https://github.com/mxsm/rocketmq-rust/issues/16014)).
 - **docs(protocol):** Clarify that `ReleaseCheckpointSetManifest::validate` checks set-level fields and member manifests separately from the three cross-artifact binding fields: checkpoint set ID, generation and barrier ID ([#15986](https://github.com/mxsm/rocketmq-rust/issues/15986)).
 - **docs(broker):** Distinguish the broker IP copied at construction from the shared permission state read for each polling request in `PollingInfoProcessor::new` ([#15853](https://github.com/mxsm/rocketmq-rust/issues/15853)).
