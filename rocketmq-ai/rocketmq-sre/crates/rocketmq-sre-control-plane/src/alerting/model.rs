@@ -192,7 +192,7 @@ impl IntegrationEventRequest {
 
 /// Result of an idempotent event ingestion and correlation pass.
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct AlertIngestionOutcome {
+pub(crate) struct AlertIngestionReceipt {
     pub schema_version: &'static str,
     pub incident_id: IncidentId,
     pub alert_ids: Vec<rocketmq_sre_contracts::AlertEventId>,
