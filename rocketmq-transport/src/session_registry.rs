@@ -446,8 +446,10 @@ pub enum ServerRequestResult {
     Responded(ServerRequestResponse),
     /// Pending-response or writer capacity was exhausted before writing.
     QueueSaturated,
-    /// The immutable deadline elapsed before the first socket write, or while
-    /// waiting for its pending response.
+    /// Registration or the pre-write check reported deadline expiry, or the
+    /// pending request table delivered a deadline-expired completion.
+    /// If the response wait itself times out, the sender terminates the session
+    /// and returns a transport error.
     DeadlineExpired,
     /// The session closed before admission or while waiting for its response.
     ///
