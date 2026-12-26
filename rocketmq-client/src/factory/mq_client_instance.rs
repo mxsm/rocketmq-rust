@@ -1415,18 +1415,18 @@ impl MQClientInstance {
     ) -> Option<TopicPublishInfo> {
         let mut publish_info = topic_route_data2topic_publish_info(topic, &mut topic_route_data);
         publish_info.have_topic_router_info = true;
-        let outcome = self
+        let route_apply_status = self
             .apply_topic_route_data_if_fresh(topic, &mut topic_route_data, request_version)
             .await;
-        self.record_topic_route_refresh_finish(TopicRouteRefreshKind::RouteMiss, started, outcome);
-        match outcome {
+        self.record_topic_route_refresh_finish(TopicRouteRefreshKind::RouteMiss, started, route_apply_status);
+        match route_apply_status {
             TopicRouteApplyStatus::Applied => self.route_refresh_state.metrics.record_success(),
             TopicRouteApplyStatus::Unchanged | TopicRouteApplyStatus::Stale => {
                 self.route_refresh_state.metrics.record_skip()
             }
         }
 
-        if matches!(outcome, TopicRouteApplyStatus::Stale) {
+        if matches!(route_apply_status, TopicRouteApplyStatus::Stale) {
             return self.current_topic_publish_info(topic);
         }
 
@@ -1547,11 +1547,11 @@ impl MQClientInstance {
             }
         };
         if let Some(mut topic_route_data) = topic_route_data {
-            let outcome = self
+            let route_apply_status = self
                 .apply_topic_route_data_if_fresh(topic, &mut topic_route_data, request_version)
                 .await;
-            self.record_topic_route_refresh_finish(refresh_kind, started, outcome);
-            match outcome {
+            self.record_topic_route_refresh_finish(refresh_kind, started, route_apply_status);
+            match route_apply_status {
                 TopicRouteApplyStatus::Applied => {
                     self.route_refresh_state.metrics.record_success();
                     return true;
