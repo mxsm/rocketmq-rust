@@ -1765,7 +1765,7 @@ impl<MS: BrokerWriteStore> PutResultProcess<MS> {
         self
     }
 
-    /// Set the future for this process
+    /// Stores the completed put result for later status processing.
     pub fn set_put_message_result(mut self, put_result: PutMessageResult) -> Self {
         self.put_message_result = Some(put_result);
         self
@@ -1776,7 +1776,8 @@ impl<MS: BrokerWriteStore> PutResultProcess<MS> {
         self.offset + 1
     }
 
-    /// Handle the processing after completing the future
+    /// Updates the status from the stored put result and returns this process.
+    /// If no result is stored, the status stays unchanged.
     pub async fn then_process(self) -> Self {
         // Create a clone of self that will be captured in the async closure
         if let Some(put_message_result) = &self.put_message_result {

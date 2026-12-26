@@ -645,8 +645,10 @@ impl<P: TieredStoreProvider> Schedule<P> {
     }
 }
 
-/// Visit only queues with a new signal or an elapsed timer. Idle queues cost
-/// nothing, however many the shard holds.
+/// During normal operation, visits queues with a new signal or an elapsed
+/// timer. The first turn scans all registered queues because signals can
+/// predate the worker. While draining, it scans all slots and skips queues
+/// with an empty batch and no positive resume offset.
 pub(super) async fn run<P: TieredStoreProvider>(ctx: Arc<Context<P>>, index: usize, stop: CancellationToken) {
     let shard = &ctx.signals.shards[index];
     let mut schedule = Schedule {
