@@ -254,12 +254,12 @@ impl MaintenanceRequestProcessor {
         let checkpoint_request: StoreReleaseCheckpointRequest = serde_json::from_slice(body).map_err(|source| {
             crate::broker_error::request_body_source("MAINTENANCE_CREATE_STORE_CHECKPOINT", source)
         })?;
-        let outcome = self
+        let checkpoint_creation_result = self
             .checkpoint_service
             .create_release_checkpoint(grant, checkpoint_request_from_wire(checkpoint_request))
             .await
             .map_err(checkpoint_error)?;
-        match outcome {
+        match checkpoint_creation_result {
             ReleaseCheckpointCreationResult::Created(manifest) => encode_success(
                 &self.command_factory,
                 &checkpoint_manifest_to_wire(manifest),
