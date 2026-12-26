@@ -1315,8 +1315,9 @@ impl MetadataIoActor {
         }
     }
 
-    /// Assigns the next process-lifetime generation, accepts the immutable
-    /// snapshot, and waits for durable completion using one absolute deadline.
+    /// Allocates the next generation from the runtime owner's metadata registry
+    /// and submits the snapshot. If accepted, waits for durable completion using
+    /// the same absolute deadline.
     ///
     /// # Errors
     ///
