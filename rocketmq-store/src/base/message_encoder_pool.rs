@@ -137,9 +137,9 @@ impl MessageEncoderPool {
         })
     }
 
-    /// Generate topic-queue key using pooled string buffer
-    ///
-    /// Reuse string buffer to avoid allocations
+    /// Builds an owned topic-queue key using a reusable scratch buffer.
+    /// Formatting the queue ID creates a temporary string. The caller
+    /// receives a clone of the completed key.
     pub fn generate_topic_queue_key(&self, message: &AppendMessage) -> String {
         let mut key = self.key_buffer.borrow_mut();
         key.clear();
@@ -354,7 +354,7 @@ mod tests {
         let key1 = generate_key_with_pool(&msg1);
         let key2 = generate_key_with_pool(&msg2);
 
-        // Keys should be generated without allocating new strings each time
+        // Check the keys returned by successive calls to the pool.
         assert!(!key1.is_empty() || !key2.is_empty());
     }
 }
