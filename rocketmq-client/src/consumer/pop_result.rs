@@ -47,93 +47,41 @@ impl Display for PopResult {
 
 #[cfg(test)]
 mod tests {
-    use rocketmq_model::message::StoredMessage;
-
     use super::*;
-    use crate::consumer::pop_status::PopStatus;
-
-    fn create_message_ext() -> StoredMessage {
-        StoredMessage::default()
-    }
 
     #[test]
-    fn display_pop_result_with_empty_msg_list() {
-        let pop_result = PopResult {
-            msg_found_list: Some(vec![]),
-            pop_status: PopStatus::Found,
-            pop_time: 123456789,
-            invisible_time: 1000,
-            rest_num: 10,
-            undecodable: None,
-        };
-        assert_eq!(
-            format!("{}", pop_result),
-            "PopResult [popStatus=FOUND,msgFoundList=0,restNum=10]"
-        );
-    }
-
-    #[test]
-    fn display_pop_result_with_non_empty_msg_list() {
-        let pop_result = PopResult {
-            msg_found_list: Some(vec![create_message_ext(), create_message_ext()]),
-            pop_status: PopStatus::NoNewMsg,
-            pop_time: 987654321,
-            invisible_time: 2000,
-            rest_num: 5,
-            undecodable: None,
-        };
-        assert_eq!(
-            format!("{}", pop_result),
-            "PopResult [popStatus=NO_NEW_MSG,msgFoundList=2,restNum=5]"
-        );
-    }
-
-    #[test]
-    fn display_pop_result_with_polling_full_status() {
-        let pop_result = PopResult {
-            msg_found_list: Some(vec![create_message_ext()]),
-            pop_status: PopStatus::PollingFull,
-            pop_time: 111111111,
-            invisible_time: 3000,
-            rest_num: 0,
-            undecodable: None,
-        };
-        assert_eq!(
-            format!("{}", pop_result),
-            "PopResult [popStatus=POLLING_FULL,msgFoundList=1,restNum=0]"
-        );
-    }
-
-    #[test]
-    fn display_pop_result_with_polling_not_found_status() {
-        let pop_result = PopResult {
-            msg_found_list: Some(vec![]),
-            pop_status: PopStatus::PollingNotFound,
-            pop_time: 222222222,
-            invisible_time: 4000,
-            rest_num: 20,
-            undecodable: None,
-        };
-        assert_eq!(
-            format!("{}", pop_result),
-            "PopResult [popStatus=POLLING_NOT_FOUND,msgFoundList=0,restNum=20]"
-        );
-    }
-
-    #[test]
-    fn display_pop_result_with_none_msg_list_counts_zero_like_java_null_list() {
-        let pop_result = PopResult {
-            msg_found_list: None,
-            pop_status: PopStatus::Found,
-            pop_time: 0,
-            invisible_time: 0,
-            rest_num: 3,
-            undecodable: None,
-        };
-
-        assert_eq!(
-            format!("{}", pop_result),
-            "PopResult [popStatus=FOUND,msgFoundList=0,restNum=3]"
-        );
+    fn display_pop_result_counts_messages_and_preserves_status_and_rest_num() {
+        for ((pop_status, count, pop_time, invisible_time, rest_num), expected) in [
+            (
+                (PopStatus::Found, Some(0), 123456789, 1000, 10),
+                "PopResult [popStatus=FOUND,msgFoundList=0,restNum=10]",
+            ),
+            (
+                (PopStatus::NoNewMsg, Some(2), 987654321, 2000, 5),
+                "PopResult [popStatus=NO_NEW_MSG,msgFoundList=2,restNum=5]",
+            ),
+            (
+                (PopStatus::PollingFull, Some(1), 111111111, 3000, 0),
+                "PopResult [popStatus=POLLING_FULL,msgFoundList=1,restNum=0]",
+            ),
+            (
+                (PopStatus::PollingNotFound, Some(0), 222222222, 4000, 20),
+                "PopResult [popStatus=POLLING_NOT_FOUND,msgFoundList=0,restNum=20]",
+            ),
+            (
+                (PopStatus::Found, None, 0, 0, 3),
+                "PopResult [popStatus=FOUND,msgFoundList=0,restNum=3]",
+            ),
+        ] {
+            let result = PopResult {
+                msg_found_list: count.map(|n| vec![StoredMessage::default(); n]),
+                pop_status,
+                pop_time,
+                invisible_time,
+                rest_num,
+                undecodable: None,
+            };
+            assert_eq!(result.to_string(), expected);
+        }
     }
 }
