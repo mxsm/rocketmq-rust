@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store):** Explain boundary selection and offset clamping in `ConsumeQueueStoreTrait::get_offset_in_queue_by_time`: for a time between records in a single-message queue, `Lower` selects the next offset and `Upper` selects the preceding offset, and the local file store clamps the result to the current minimum and maximum queue offsets ([#16074](https://github.com/mxsm/rocketmq-rust/issues/16074)).
 - **docs(broker):** Correct the `ConsumerManager::scan_inactive_sessions` Rustdoc: the scan rechecks each candidate's last-update timestamp under its session transition lock before removal, and returns pending session retirements for the housekeeping service to process ([#16069](https://github.com/mxsm/rocketmq-rust/issues/16069)).
 - **docs(runtime):** Clarify that `RuntimeTaskKindSummaryV1::long_running` and `RuntimeTaskSectionV2::long_running` count active tasks whose elapsed time is at least the configured long-running threshold ([#16014](https://github.com/mxsm/rocketmq-rust/issues/16014)).
 - **docs(namesrv):** Distinguish the O(1) average cluster lookup in `ClusterAddrTable` from `contains_broker`, which scans that cluster's brokers, and `get_brokers`, which visits every broker in the selected cluster ([#16015](https://github.com/mxsm/rocketmq-rust/issues/16015)).
