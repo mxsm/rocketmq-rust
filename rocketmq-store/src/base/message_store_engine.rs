@@ -514,10 +514,11 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
         build_store_health_snapshot(health_indicators, self.get_max_phy_offset(), self.get_flushed_where())
     }
 
-    /// Get a health snapshot with only the parts in `scope`; the other parts keep their defaults.
+    /// Requests a health snapshot for the supplied scope.
     ///
-    /// The default builds the full snapshot. Stores override it so that per-request callers do not
-    /// read state they do not need.
+    /// The default implementation ignores `scope` and returns `self.health_snapshot()`
+    /// unchanged. A store can override this method to skip unrequested reads and
+    /// leave the corresponding fields at their defaults.
     fn scoped_health_snapshot(&self, scope: StoreHealthScope) -> StoreHealthSnapshot {
         let _ = scope;
         self.health_snapshot()
