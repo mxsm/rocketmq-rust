@@ -2065,11 +2065,10 @@ impl MappedFileQueue {
         mapped_file_queue_max_wrote_position(last.as_ref())
     }
 
-    /// Gets a consume queue mapped file by timestamp.
+    /// Selects a candidate consume queue file for a timestamp search.
     ///
-    /// This method finds the appropriate mapped file based on the given timestamp
-    /// and boundary type. It ensures each mapped file in the consume queue has
-    /// accurate start and stop timestamps based on the commit log.
+    /// Tries to fill missing timestamps from the commit log, skipping the
+    /// newest file when looking up stop times.
     ///
     /// # Arguments
     ///
@@ -2079,7 +2078,10 @@ impl MappedFileQueue {
     ///
     /// # Returns
     ///
-    /// The mapped file that matches the criteria, or None if not found
+    /// `Lower` selects the first file whose stop time reaches the target,
+    /// falling back to the newest file. `Upper` scans backward for a start
+    /// time at or before the target and returns `None` if none qualifies.
+    /// An empty queue returns `None` for either boundary.
     pub(crate) fn get_consume_queue_mapped_file_by_time(
         &self,
         timestamp: i64,
