@@ -2148,10 +2148,7 @@ impl DefaultLitePullConsumerImpl {
     }
 
     async fn next_pull_offset(&self, mq: &MessageQueue) -> ClientResult<i64> {
-        let seek_offset = self.assigned_message_queue.get_seek_offset(mq).await;
-        if seek_offset != -1 {
-            self.assigned_message_queue.update_consume_offset(mq, seek_offset).await;
-            self.assigned_message_queue.clear_seek_offset(mq).await;
+        if let Some(seek_offset) = self.assigned_message_queue.apply_pending_seek(mq).await {
             self.clear_message_queue_in_cache(mq).await;
             return Ok(seek_offset);
         }
@@ -5241,7 +5238,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pull_result_does_not_overwrite_pending_seek_offset_like_java() {
+    async fn pending_seek_survives_an_old_result_and_a_failed_pull() {
         let impl_ = DefaultLitePullConsumerImpl::new(
             crate::runtime::test_client_runtime("lite-pull-impl-test"),
             Arc::new(ClientConfig::default()),
@@ -5270,6 +5267,14 @@ mod tests {
         assert!(!updated);
         assert_eq!(impl_.assigned_message_queue.get_pull_offset(&mq).await, 10);
         assert_eq!(impl_.assigned_message_queue.get_seek_offset(&mq).await, 42);
+
+        let first = impl_.next_pull_offset(&mq).await.unwrap();
+        assert_eq!(first, 42);
+        assert_eq!(
+            impl_.next_pull_offset(&mq).await.unwrap(),
+            first,
+            "retry must reuse the seek target"
+        );
     }
 
     #[tokio::test]
