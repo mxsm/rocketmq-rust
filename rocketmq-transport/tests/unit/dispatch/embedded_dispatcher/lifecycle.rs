@@ -206,7 +206,10 @@ async fn terminal_stop_priority_is_cancel_then_session_close_then_deadline() {
         .receive()
         .await
         .expect("session close is a source-free terminal outcome");
-    assert!(matches!(close_and_deadline_result, EmbeddedDispatchResult::SessionClosed));
+    assert!(matches!(
+        close_and_deadline_result,
+        EmbeddedDispatchResult::SessionClosed
+    ));
 
     let cancelled_record = EmbeddedSessionRecord::new(93);
     let cancelled_meta = RequestMeta::new(Instant::now(), Some(RequestDeadline::after(Duration::ZERO)));
@@ -224,7 +227,10 @@ async fn terminal_stop_priority_is_cancel_then_session_close_then_deadline() {
         .receive()
         .await
         .expect("parent cancellation is a source-free terminal outcome");
-    assert!(matches!(cancel_close_and_deadline_result, EmbeddedDispatchResult::Cancelled));
+    assert!(matches!(
+        cancel_close_and_deadline_result,
+        EmbeddedDispatchResult::Cancelled
+    ));
     fixture.shutdown().await;
 }
 
