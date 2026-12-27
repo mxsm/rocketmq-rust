@@ -25,8 +25,9 @@ const zh = {
   mismatch: "筛选条件已变化。请刷新后重新读取。", narrow: "结果已截断，请缩短时间窗或收窄筛选条件。",
   gone: "当前分组已无匹配项。请返回全部分组。",
   fallback: "服务端未提供值班快照，当前使用旧版分页。旧版筛选和计数仅适用于本页。",
-  diagnosis: "诊断", revisions: "修订", incompleteDiagnosis: "诊断不完整", completeDiagnosis: "诊断完整",
-  unknownQuality: "证据未知", due: "截止", awaiting: "暂无匹配项",
+  diagnosis: "诊断", revisions: "修订", diagnosisUnknown: "诊断完整性未知", completeDiagnosis: "诊断完整",
+  freshnessUnknown: "证据时效未知", freshEvidence: "证据有效", coverageUnknown: "证据覆盖未知",
+  coverageComplete: "证据覆盖完整", due: "截止", awaiting: "暂无匹配项",
 };
 const en: typeof zh = {
   groups: {
@@ -52,8 +53,9 @@ const en: typeof zh = {
   mismatch: "Filters changed. Refresh to start a new read.", narrow: "Results truncated. Narrow the time range or filters.",
   gone: "No items remain in this group. Return to all groups.",
   fallback: "Duty snapshots are unavailable on this server. Legacy filters and counts apply only to this page.",
-  diagnosis: "Diagnosis", revisions: "Revisions", incompleteDiagnosis: "Partial diagnosis", completeDiagnosis: "Complete diagnosis",
-  unknownQuality: "Evidence unknown", due: "Due", awaiting: "No matching items",
+  diagnosis: "Diagnosis", revisions: "Revisions", diagnosisUnknown: "Diagnosis completeness unknown", completeDiagnosis: "Complete diagnosis",
+  freshnessUnknown: "Evidence freshness unknown", freshEvidence: "Current evidence", coverageUnknown: "Evidence coverage unknown",
+  coverageComplete: "Complete evidence coverage", due: "Due", awaiting: "No matching items",
 };
 
 export function useDutyMessages() {

@@ -9,10 +9,6 @@ import {
 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 
-import type {
-  CapabilitySnapshot,
-  ClusterSummary,
-} from "@/api/types";
 import { FleetHealthOverview } from "@/components/HealthOverview";
 import { PageHeader } from "@/components/PageHeader";
 import {
@@ -36,6 +32,14 @@ import {
 import { useSreData } from "@/data/SreDataContext";
 import { DutyQueue } from "@/features/investigations/DutyQueue";
 import { CapabilityQualitySummary } from "@/features/capabilities/CapabilityQualitySummary";
+import {
+  fleetQuality,
+  sourceAge,
+  sourceGap,
+  summarizeCapability,
+} from "@/features/fleet/healthQuality";
+import { healthQualityMessages } from "@/i18n/healthQualityMessages";
+import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
 import { useClusterCapabilitySnapshots } from "@/features/fleet/useClusterCapabilitySnapshots";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
 import {
@@ -44,9 +48,12 @@ import {
   projectFleetHealth,
   uniqueClusterValues,
 } from "@/features/fleet/clusterFilters";
+import "@/features/fleet/healthQuality.css";
 
 export function OverviewPage() {
   const { clusters, loading, error, refresh, api } = useSreData();
+  const { locale, formatDateTime } = useOperatorPreferences();
+  const m = healthQualityMessages(locale);
   const [environment, setEnvironment] = useState("all");
   const [region, setRegion] = useState("all");
   const [tenant, setTenant] = useState("all");
@@ -58,7 +65,18 @@ export function OverviewPage() {
     [api, region],
   );
   const fleet = useAsyncResource(loadFleet);
-  const fleetHealth = fleet.error ? undefined : fleet.data;
+  const loadQuality = useCallback(
+    (signal: AbortSignal) =>
+      api.getFleetHealthQuality(region === "all" ? undefined : region, signal),
+    [api, region],
+  );
+  const quality = useAsyncResource(loadQuality);
+  const scores = fleet.error || fleet.loading || quality.loading ? undefined : fleet.data;
+  const assessments = quality.error || quality.loading ? undefined : quality.data;
+  const { capacities, health: fleetHealth } = useMemo(
+    () => fleetQuality(clusters, scores, assessments, m),
+    [clusters, scores, assessments, m],
+  );
   const fleetHealthError = fleet.error ? "Fleet 健康评分暂不可用" : undefined;
 
   const filteredClusters = useMemo(
@@ -119,7 +137,8 @@ export function OverviewPage() {
   const selectedCapability = selected
     ? capabilityMap[selected.id]
     : undefined;
-  const summary = summarize(filteredClusters, selectedCapability);
+  const summary = summarizeCapability(selectedCapability, m);
+  const total = (state: string) => filteredClusters.filter((item) => item.state === state).length;
 
   return (
     <div className="page command-center-page">
@@ -128,11 +147,12 @@ export function OverviewPage() {
         description="查看待跟进的事件与调查，核对集群的只读接入和证据覆盖情况。"
         actions={
           <Button
-            disabled={loading || capabilities.loading || fleet.loading}
+            disabled={loading || capabilities.loading || fleet.loading || quality.loading}
             variant="outline"
             onClick={() => {
               void refresh();
               void fleet.reload();
+              void quality.reload();
             }}
           >
             <RefreshCw
@@ -140,7 +160,7 @@ export function OverviewPage() {
               className={loading ? "spin" : undefined}
               size={15}
             />
-            刷新证据
+            {m.refresh}
           </Button>
         }
       />
@@ -190,12 +210,12 @@ export function OverviewPage() {
       )}
 
       <section className="summary-strip" aria-label="集群状态摘要">
-        <SummaryItem label="集群总数" value={String(summary.total)} />
+        <SummaryItem label="集群总数" value={String(filteredClusters.length)} />
         <SummaryItem
           label="安全状态"
-          value={`${summary.ready} 就绪 · ${summary.degraded} 降级 · ${summary.rejected} 拒绝`}
+          value={`${total("ready_read_only")} 就绪 · ${total("read_only_degraded")} 降级 · ${total("rejected")} 拒绝`}
         />
-        <SummaryItem label="最近证据" value={summary.freshness} />
+        <SummaryItem label={m.oldest} value={summary.freshness} />
         <SummaryItem label="当前覆盖率" value={summary.coverage} />
         <SummaryItem
           label="MCP 协议"
@@ -255,15 +275,15 @@ export function OverviewPage() {
                   <th>环境</th>
                   <th>健康评分</th>
                   <th>活跃风险</th>
-                  <th>容量风险</th>
+                  <th>{m.capacity}</th>
                   <th>数据质量</th>
                   <th>安全状态</th>
                   <th>MCP 协议</th>
                   <th>业务 Schema</th>
                   <th>变更能力</th>
-                  <th>证据新鲜度</th>
+                  <th>{m.oldest}</th>
                   <th>覆盖率</th>
-                  <th>关键缺失项</th>
+                  <th>{m.gap}</th>
                   <th aria-label="查看详情" />
                 </tr>
               </thead>
@@ -271,14 +291,10 @@ export function OverviewPage() {
                 {filteredClusters.map((cluster) => {
                   const isSelected = cluster.id === selected?.id;
                   const current = capabilityMap[cluster.id];
-                  const rowSummary = summarizeCapability(current);
-                  const health = healthByCluster.get(cluster.id);
-                  const capacitySignals =
-                    health?.triggered_sli_ids?.filter((id) =>
-                      /(capacity|disk|store|connection|tps|runway)/i.test(
-                        id,
-                      ),
-                    ) ?? [];
+                  const rowSummary = summarizeCapability(current, m);
+                  const score = healthByCluster.get(cluster.id);
+                  const health = score?.data_quality === "missing" ? undefined : score;
+                  const capacity = capacities.get(cluster.id);
                   return (
                     <tr
                       aria-selected={isSelected}
@@ -316,31 +332,27 @@ export function OverviewPage() {
                       </td>
                       <td>
                         {health?.score ?? "—"}
-                        <small>{health?.status ?? "未采集"}</small>
+                        <small>{health?.status ?? m.unknown}</small>
                       </td>
                       <td>
-                        {health?.critical_incidents ?? "—"}
+                        {health?.critical_incidents ?? m.unknown}
                         <small>
-                          {health?.triggered_sli_ids?.length
-                            ? `${health.triggered_sli_ids.length} 个 SLI`
-                            : "未触发"}
+                          {health?.triggered_sli_ids?.length || health?.data_quality === "complete"
+                            ? m.triggerCount(health.triggered_sli_ids?.length ?? 0)
+                            : m.unknown}
                         </small>
                       </td>
-                      <td>
-                        {capacitySignals.length > 0 ? "有风险" : "未触发"}
-                        <small>
-                          {capacitySignals.join(" · ") || "健康证据内无容量告警"}
-                        </small>
+                      <td className="fleet-capacity">
+                        {capacity?.label ?? m.capacityUnknown}
+                        {capacity?.reason && <small>{capacity.reason}</small>}
+                        {capacity?.observedAt && (
+                          <small>{m.sample} · {formatDateTime(capacity.observedAt)}</small>
+                        )}
                       </td>
                       <td>
                         {dataQualityLabel(health?.data_quality)}
                         <small>
-                          {health?.observed_at
-                            ? new Date(health.observed_at).toLocaleString(
-                                "zh-CN",
-                                { hour12: false },
-                              )
-                            : "未观测"}
+                          {health?.observed_at ? formatDateTime(health.observed_at) : m.noObservation}
                         </small>
                       </td>
                       <td>
@@ -416,12 +428,8 @@ export function OverviewPage() {
                       <div className="source-row" key={source.id}>
                         <strong>{source.id}</strong>
                         <AvailabilityBadge availability={source.availability} />
-                        <span>
-                          {source.freshness_ms === undefined
-                            ? "未提供"
-                            : `${Math.ceil(source.freshness_ms / 60_000)} 分钟前`}
-                        </span>
-                        <span>{source.detail ?? "—"}</span>
+                        <span>{sourceAge(source.freshness_ms, m)}</span>
+                        <span>{sourceGap(source, m)}</span>
                       </div>
                     ))}
                   </div>
@@ -514,48 +522,6 @@ function FilterSelect({
       </Select>
     </label>
   );
-}
-
-function summarize(
-  clusters: ClusterSummary[],
-  capability?: CapabilitySnapshot,
-) {
-  const current = summarizeCapability(capability);
-  return {
-    total: clusters.length,
-    ready: clusters.filter((item) => item.state === "ready_read_only").length,
-    degraded: clusters.filter((item) => item.state === "read_only_degraded")
-      .length,
-    rejected: clusters.filter((item) => item.state === "rejected").length,
-    freshness: current.freshness,
-    coverage: current.coverage,
-  };
-}
-
-function summarizeCapability(capability?: CapabilitySnapshot) {
-  if (!capability || capability.data_sources.length === 0) {
-    return { freshness: "未采集", coverage: "未采集", gap: "未采集" };
-  }
-  const queryable = capability.data_sources.filter(
-    (source) => source.availability === "queryable",
-  ).length;
-  const coverage = Math.round(
-    (queryable / capability.data_sources.length) * 100,
-  );
-  const ages = capability.data_sources
-    .map((source) => source.freshness_ms)
-    .filter((value): value is number => value !== undefined);
-  const gap = capability.data_sources.find(
-    (source) => source.availability !== "queryable",
-  );
-  return {
-    freshness:
-      ages.length === 0
-        ? "未知"
-        : `${Math.ceil(Math.max(...ages) / 60_000)} 分钟前`,
-    coverage: `${coverage}%`,
-    gap: gap?.detail ?? "无",
-  };
 }
 
 function SummaryItem({

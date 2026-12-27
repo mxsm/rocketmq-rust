@@ -1285,10 +1285,6 @@ function ScopedIncidentInbox({ reopen }: { reopen: () => void }) {
           new Date(lastDay + "T00:00:00Z"),
         )
       : undefined;
-  const now = useMemo(
-    () => new Date(envelope?.observed_at ?? Date.now()),
-    [envelope?.observed_at],
-  );
   const clusterSelect = (
     <ClusterScopeSelect
       clusters={scope.clusters}
@@ -1401,7 +1397,7 @@ function ScopedIncidentInbox({ reopen }: { reopen: () => void }) {
           </div>
         )}
       {incidents.length > 0 && (
-        <IncidentInboxTimeline incidents={incidents} now={now} />
+        <IncidentInboxTimeline incidents={incidents} />
       )}
     </div>
   );

@@ -1,7 +1,6 @@
 import type {
   DiagnosisRevision,
   IncidentStatus,
-  IncidentView,
 } from "@/api/types";
 import type { IncidentInboxRow } from "./incidentQueue";
 
@@ -96,21 +95,6 @@ export function filterAndSortIncidents<T extends IncidentInboxRow>(
         Date.parse(right.incident.updated_at) -
           Date.parse(left.incident.updated_at),
     );
-}
-
-export function incidentIsStale(
-  incident: IncidentView,
-  now: Date,
-  thresholdMs = 30 * 60 * 1000,
-) {
-  const observed = Date.parse(
-    incident.incident.last_alert_at ?? incident.incident.updated_at,
-  );
-  return Number.isFinite(observed) && now.getTime() - observed > thresholdMs;
-}
-
-export function latestDiagnosisIsPartial(incident: IncidentView) {
-  return incident.diagnosis_revisions.at(-1)?.partial ?? false;
 }
 
 export function incidentOwnerOptions(incidents: IncidentInboxRow[]) {

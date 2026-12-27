@@ -6,12 +6,9 @@ import { useDeadlineClock } from "@/hooks/useDeadlineClock";
 import { useIncidentInboxMessages } from "@/i18n/incidentInboxMessages";
 import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
 
-import {
-  incidentIsStale,
-  latestDiagnosisIsPartial,
-  type IncidentFilters,
-} from "./incidentPresentation";
-import { summaryQuality, type IncidentInboxRow } from "./incidentQueue";
+import type { IncidentFilters } from "./incidentPresentation";
+import { incidentQuality } from "./incidentQuality";
+import type { IncidentInboxRow } from "./incidentQueue";
 import "./incidentInbox.css";
 
 interface FiltersProps {
@@ -128,10 +125,8 @@ export function IncidentInboxFilters({
 
 export function IncidentInboxTimeline({
   incidents,
-  now,
 }: {
   incidents: IncidentInboxRow[];
-  now: Date;
 }) {
   const m = useIncidentInboxMessages();
   const { locale, timeZone, formatDateTime } = useOperatorPreferences();
@@ -165,14 +160,7 @@ export function IncidentInboxTimeline({
     <ol className="incident-inbox-timeline" aria-label={m.incidents}>
       {incidents.map((view) => {
         const { incident } = view;
-        const quality = "diagnosis_revisions" in view
-          ? {
-            revisions: view.diagnosis_revisions.length || null,
-            partial: latestDiagnosisIsPartial(view),
-            stale: incidentIsStale(view, now),
-            missing: false,
-          }
-          : summaryQuality(view, checkedAt);
+        const quality = incidentQuality(view, checkedAt);
         const severity = incident.severity;
         const timestamp = Date.parse(incident.updated_at);
         const valid = Number.isFinite(timestamp);
@@ -205,15 +193,17 @@ export function IncidentInboxTimeline({
               <div className="incident-inbox-flags">
                 <span>{m.statusLabels[incident.status]}</span>
                 {quality.partial && (
-                  <span className="incident-inbox-caution">{m.partial}</span>
+                  <span className="incident-inbox-caution">{m.partialDiagnosis}</span>
                 )}
                 {quality.stale && (
                   <span className="incident-inbox-caution">{m.stale}</span>
                 )}
-                {!quality.stale && quality.revisions !== 0 &&
-                  (quality.missing || quality.stale === null || quality.partial === null) && (
-                    <span className="incident-inbox-caution">{m.qualityUnknown}</span>
-                  )}
+                {quality.revisions !== 0 && (quality.stale === null || quality.partial === null) && (
+                  <span className="incident-inbox-caution">{m.qualityUnknown}</span>
+                )}
+                {quality.gaps.map((gap) => gap !== "evidence_stale" && gap !== "no_diagnosis" && (
+                  <span key={gap} className="incident-inbox-caution">{m.gapReason[gap]}</span>
+                ))}
               </div>
               <div className="incident-inbox-counts">
                 <span>

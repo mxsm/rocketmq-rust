@@ -39,6 +39,8 @@ export type FleetReleaseView = ApiSchemas["FleetReleaseView"];
 export type FleetReleaseReport = ApiSchemas["FleetReleaseReport"];
 export type ClusterHealthReport = ApiSchemas["ClusterHealthReport"];
 export type FleetHealthReport = ApiSchemas["FleetHealthReport"];
+export type FleetHealthQuality = ApiSchemas["FleetHealthQuality"];
+export type ClusterHealthQuality = ApiSchemas["ClusterHealthQuality"];
 export type ClusterForecastReport =
   ApiSchemas["ClusterForecastReport"];
 export type WhatIfSimulationRequest =

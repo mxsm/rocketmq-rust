@@ -283,3 +283,19 @@ it("carries the selected civil day into the same snapshot on keyboard navigation
     mode: "calendar", view: "incidents", from, to, cursor: cursor(4),
   });
 });
+
+it("explains the missing diagnosis in Chinese and keeps manual refresh available without WebMCP", async () => {
+  const user = userEvent.setup();
+  read.mockImplementationOnce(async query => snapshot(query, {
+    items: [{ ...row(1), diagnosis_summary: null }], next_cursor: null,
+  }));
+  open("/incidents", "zh-CN");
+  expect(await screen.findByText("修订数未知")).toBeVisible();
+  expect(screen.getByText("未提供诊断摘要")).toBeVisible();
+  expect(screen.getByText("证据覆盖未知")).toBeVisible();
+  expect(screen.queryByText("0")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "刷新" }));
+  await screen.findAllByText(/诊断完整 · 证据有效/);
+  expect(screen.queryByText("未提供诊断摘要")).toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
+});

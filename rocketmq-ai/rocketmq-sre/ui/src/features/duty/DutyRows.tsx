@@ -2,23 +2,37 @@ import { Link } from "react-router-dom";
 
 import type { DutyQueueRow } from "@/api/types";
 import { useWorkspaceScope } from "@/context/WorkspaceScopeContext";
-import { summaryQuality } from "@/features/incidents/incidentQueue";
+import { summaryQuality } from "@/features/incidents/incidentQuality";
 import { investigationStatusLabels } from "@/features/investigations/investigationPresentation";
+import { useDeadlineClock } from "@/hooks/useDeadlineClock";
 import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
 
 import { useDutyMessages } from "./messages";
 import { detailSearch } from "./scope";
 import type { DutyQueueState } from "./useDutyQueue";
 
-function Diagnosis({ row }: { row: DutyQueueRow }) {
+function Diagnosis({ row, now }: { row: DutyQueueRow; now: number }) {
   const m = useDutyMessages();
   if (row.kind !== "incident") return <>—</>;
-  const quality = summaryQuality(row, Date.now());
-  const count = row.diagnosis_summary?.revision_count;
-  const countLabel = count == null ? m.revisionsUnknown : count === 0 ? m.noRevisions : m.revisions + " · " + count;
-  const label = quality.stale ? m.stale : quality.partial === null
-    ? m.unknownQuality : quality.partial ? m.incompleteDiagnosis : m.completeDiagnosis;
-  return <>{countLabel}<small>{label}</small></>;
+  const { revisions, partial, stale, coveragePartial, gaps } = summaryQuality(row.diagnosis_summary, now);
+  const diagnosis = partial === null ? m.diagnosisUnknown : partial ? m.partialDiagnosis : m.completeDiagnosis;
+  const freshness = stale === null ? m.freshnessUnknown : stale ? m.stale : m.freshEvidence;
+  const coverage = coveragePartial === null ? m.coverageUnknown
+    : coveragePartial ? m.gapReason.incomplete_evidence : m.coverageComplete;
+  return (
+    <div className="duty-diagnosis">
+      {revisions === null ? m.revisionsUnknown :
+        <span>{revisions === 0 ? m.noRevisions : m.revisions} · <b>{revisions}</b></span>}
+      {revisions !== 0 && (
+        <>
+          <small>{diagnosis} · {freshness}</small>
+          <small>{coverage}</small>
+        </>
+      )}
+      {gaps.map(gap => gap !== "no_diagnosis" && gap !== "evidence_stale" && gap !== "incomplete_evidence" &&
+        <small key={gap} className="duty-carry">{m.gapReason[gap]}</small>)}
+    </div>
+  );
 }
 
 export function DutyRows({ queue, home }: { queue: DutyQueueState; home: boolean }) {
@@ -26,6 +40,11 @@ export function DutyRows({ queue, home }: { queue: DutyQueueState; home: boolean
   const m = useDutyMessages();
   const { locale, formatDateTime } = useOperatorPreferences();
   const page = queue.page;
+  // The evidence deadline is inclusive and independent of page expiry.
+  const now = useDeadlineClock(home ? [] : (page?.items ?? []).map(row => {
+    const deadline = new Date(Date.parse(row.diagnosis_summary?.valid_until ?? "") + 1);
+    return Number.isFinite(deadline.getTime()) ? deadline.toISOString() : null;
+  }));
   if (!page?.items.length) return null;
   const statuses: Record<string, string> = { ...Object.fromEntries(Object.entries(investigationStatusLabels)
     .map(([status, labels]) => [status, labels[locale === "en-US" ? 1 : 0]])), ...m.statusLabels };
@@ -63,7 +82,7 @@ export function DutyRows({ queue, home }: { queue: DutyQueueState; home: boolean
                 {row.severity && <small>{m.severityLabels[row.severity]}</small>}
               </td>
               {!home && <td>{row.owner ?? m.unassigned}</td>}
-              {!home && <td><Diagnosis row={row} /></td>}
+              {!home && <td><Diagnosis row={row} now={now} /></td>}
               <td><time dateTime={row.updated_at}>{formatDateTime(row.updated_at)}</time></td>
             </tr>
           ))}

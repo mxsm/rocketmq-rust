@@ -84,6 +84,18 @@ it("shows an unknown count for an unavailable source and keeps the other source'
   expect(screen.getByText("待补证", { selector: ".duty-queue-summary span" })).toHaveTextContent("—");
 });
 
+it("keeps absent legacy revision lists unknown and offers a manual refresh", async () => {
+  const page = structuredClone(phase1Incidents);
+  for (const item of page.items) item.diagnosis_revisions = [];
+  api.listIncidents.mockResolvedValue(page);
+  openQueue();
+  const table = await screen.findByRole("table");
+  expect(within(table).getAllByText("修订数未知 · 未提供诊断摘要")).toHaveLength(2);
+  expect(within(table).queryByText(/诊断修订 0|证据已过期/)).not.toBeInTheDocument();
+  await userEvent.setup().click(screen.getByRole("button", { name: "刷新" }));
+  expect(api.listIncidents).toHaveBeenCalledTimes(2);
+});
+
 it("lets keyboard users reach an open incident behind 50 resolved items without declaring an empty queue", async () => {
   const user = userEvent.setup();
   const first = structuredClone(phase1Incidents);

@@ -44,6 +44,7 @@ import type {
   DiagnosisReceipt,
   DrReadinessReport,
   EvidenceRecord,
+  FleetHealthQuality,
   FleetHealthReport,
   IncidentTopologyView,
   IncidentOperationRequest,
@@ -436,6 +437,10 @@ export interface SreApi extends KnowledgeSreApi {
     region?: string,
     signal?: AbortSignal,
   ) => Promise<FleetHealthReport>;
+  getFleetHealthQuality: (
+    region?: string,
+    signal?: AbortSignal,
+  ) => Promise<FleetHealthQuality>;
   getClusterForecasts: (
     clusterId: string,
     signal?: AbortSignal,
@@ -785,6 +790,11 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
     getFleetHealth: (region, signal) =>
       get<FleetHealthReport>(
         apiQuery("/v1/fleet/health", { region }),
+        signal,
+      ),
+    getFleetHealthQuality: (region, signal) =>
+      get<FleetHealthQuality>(
+        apiQuery("/v1/fleet/health/quality", { region }),
         signal,
       ),
     getClusterForecasts: (clusterId, signal) =>
