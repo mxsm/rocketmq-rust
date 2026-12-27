@@ -23,10 +23,7 @@ use crate::ClientResult;
 
 use crate::base::client_config::ClientConfig;
 
-/// Validator for ClientConfig fields
-///
-/// Provides validation methods for all configuration parameters,
-/// ensuring they meet RocketMQ requirements.
+/// Provides range checks for selected numeric client settings.
 pub struct ClientConfigValidator;
 
 impl ClientConfigValidator {
@@ -77,7 +74,13 @@ impl ClientConfigValidator {
     // Validation Methods
     // =========================================================================
 
-    /// Validates every runtime-affecting public client setting.
+    /// Checks polling, heartbeat and offset persistence intervals, the client API
+    /// timeout, trace batch size, metadata page size, callback threads and pull shards.
+    /// Checks the heartbeat concurrency limit only when concurrent heartbeats are enabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first validation error encountered.
     pub fn validate_config(config: &ClientConfig) -> ClientResult<()> {
         Self::validate_poll_name_server_interval(config.poll_name_server_interval)?;
         Self::validate_heartbeat_broker_interval(config.heartbeat_broker_interval)?;
