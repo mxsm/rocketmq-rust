@@ -673,7 +673,8 @@ pub struct MetadataIoReceipt {
 pub enum MetadataWriteSubmissionStatus {
     /// The actor accepted the snapshot and returned its durability receipt.
     Accepted(MetadataIoReceipt),
-    /// The resource already has pending work for a different target path.
+    /// Returns the original request without admitting it if its resource has pending work on
+    /// another path or its target is already bound to a different resource.
     TargetConflict(MetadataWriteRequest),
 }
 
@@ -682,8 +683,8 @@ pub enum MetadataWriteSubmissionStatus {
 pub enum MetadataWriteDurabilityStatus {
     /// The accepted snapshot, or a coalesced newer snapshot, became durable.
     Durable(MetadataGeneration),
-    /// The request was not admitted because its resource has a pending
-    /// snapshot for a different target path.
+    /// Returns the original request without admitting it if its resource has pending work on
+    /// another path or its target is already bound to a different resource.
     TargetConflict(MetadataWriteRequest),
 }
 
@@ -739,8 +740,8 @@ pub enum MetadataIoCommitObservation {
         /// The generation whose durability was not confirmed.
         generation: MetadataGeneration,
     },
-    /// The request was not admitted because the resource is bound to a
-    /// different process-local target.
+    /// Returns the original request without admitting it if its resource has pending work on
+    /// another path or its target is already bound to a different resource.
     TargetConflict(MetadataWriteRequest),
 }
 
@@ -1093,8 +1094,9 @@ impl MetadataIoActor {
     /// returned immediately and the absolute deadline is checked before
     /// admission.
     ///
-    /// Returns a normal [`MetadataWriteSubmissionStatus::TargetConflict`] when
-    /// the same resource already has pending work for a different target.
+    /// Returns a normal [`MetadataWriteSubmissionStatus::TargetConflict`] without
+    /// starting I/O for that request if its resource has pending work on another
+    /// path or its target is already bound to a different resource.
     ///
     /// # Errors
     ///
@@ -1274,7 +1276,8 @@ impl MetadataIoActor {
     /// absolute deadline.
     ///
     /// Returns [`MetadataWriteDurabilityStatus::TargetConflict`] without
-    /// starting I/O when a pending request owns a different target path.
+    /// starting I/O for that request if its resource has pending work on another
+    /// path or its target is already bound to a different resource.
     ///
     /// # Errors
     ///
