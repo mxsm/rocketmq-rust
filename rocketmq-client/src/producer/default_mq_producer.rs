@@ -15,6 +15,8 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::net::SocketAddr;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::producer::producer_impl::default_mq_producer_impl::ensure_client_id;
@@ -1885,7 +1887,14 @@ impl MessageProducer for DefaultMQProducer {
         F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static,
     {
         let msg = self.with_namespace_outgoing(msg);
-        let send_callback_inner = Arc::new(send_callback);
+        // Task rejection calls the callback and returns an error. Earlier failures
+        // such as batch validation only return an error to the fallback below.
+        let completed = AtomicBool::new(false);
+        let send_callback_inner = Arc::new(move |result: Option<&SendResult>, error: Option<&ClientError>| {
+            if !completed.swap(true, Ordering::Relaxed) {
+                send_callback(result, error);
+            }
+        });
         let result = match msg {
             Outgoing::Single(single) if self.get_auto_batch() => {
                 self.send_by_accumulator(single, None, Some(send_callback_inner.clone()))
@@ -2548,6 +2557,66 @@ mod facade_tests {
                 .await,
         );
         assert_not_initialized(producer.recall_message("test-topic", "recall-handle-123").await);
+    }
+
+    async fn assert_single_send_rejection(producer: &DefaultMQProducer) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        producer
+            .send_with_callback(message(), move |result, error| {
+                assert!(result.is_none());
+                let source = error.unwrap().source_ref::<std::io::Error>().unwrap();
+                tx.send(source.kind()).unwrap();
+            })
+            .await
+            .expect("the facade reports admission failure through the callback");
+        assert_eq!(rx.try_recv(), Ok(std::io::ErrorKind::BrokenPipe));
+        assert_eq!(rx.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Disconnected));
+    }
+
+    #[tokio::test]
+    async fn send_with_callback_reports_rejection_once_before_start() {
+        let producer = DefaultMQProducer::builder(test_runtime())
+            .producer_group("before_start")
+            .build();
+        assert_single_send_rejection(&producer).await;
+    }
+
+    #[tokio::test]
+    async fn send_with_callback_reports_rejection_once_from_a_clone_after_shutdown() {
+        let runtime = test_runtime();
+        let mut producer = DefaultMQProducer::builder(runtime.clone())
+            .producer_group("after_shutdown")
+            .build();
+        producer
+            .default_mq_producer_impl()
+            .unwrap()
+            .start_with_factory(false)
+            .await
+            .unwrap();
+        let handle = producer.clone();
+        producer.shutdown().await;
+        runtime.shutdown().await.assert_no_task_leak().unwrap();
+        assert_single_send_rejection(&handle).await;
+    }
+
+    #[tokio::test]
+    async fn send_with_callback_reports_auto_batch_validation_error_once() {
+        let mut producer = DefaultMQProducer::builder(test_runtime())
+            .producer_group("invalid_batch")
+            .build();
+        producer.set_auto_batch(true);
+        producer.init_produce_accumulator();
+        assert!(producer.get_auto_batch());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let invalid = Message::builder().topic("test-topic").empty_body().build_unchecked();
+        producer
+            .send_with_callback(invalid, move |result, error| {
+                tx.send((result.is_some(), error.is_some())).unwrap();
+            })
+            .await
+            .unwrap();
+        assert_eq!(rx.try_recv(), Ok((false, true)));
+        assert_eq!(rx.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Disconnected));
     }
 
     #[tokio::test]
