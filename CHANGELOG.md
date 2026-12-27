@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **refactor(transport):** Name the three one-way handler rejection results `deadline_rejection`, `security_rejection` and `queue_capacity_rejection` in `handler_route_one_way_boundary_rejections_do_not_write_frames`, so each assertion identifies the condition that caused the rejection ([#16097](https://github.com/mxsm/rocketmq-rust/issues/16097)).
 - **docs(store):** Correct the `MessageEncoderPool::generate_topic_queue_key` Rustdoc: the reusable scratch buffer does not avoid allocations, because formatting the queue ID creates a temporary string and the caller receives a clone of the completed key ([#16100](https://github.com/mxsm/rocketmq-rust/issues/16100)).
 - **docs(broker):** Correct the `ConsumerManager::scan_inactive_sessions` Rustdoc: the scan rechecks each candidate's last-update timestamp under its session transition lock before removal, and returns pending session retirements for the housekeeping service to process ([#16069](https://github.com/mxsm/rocketmq-rust/issues/16069)).
 - **docs(runtime):** Correct the generation scope in the `MetadataIoActor::submit_next_durable` Rustdoc: the generation comes from the runtime owner's metadata registry, not a process-wide counter, and the method waits for durable completion only if the snapshot is accepted ([#16092](https://github.com/mxsm/rocketmq-rust/issues/16092)).
