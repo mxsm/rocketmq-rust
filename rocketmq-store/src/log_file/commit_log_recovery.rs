@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Optimized CommitLog recovery with batched I/O and zero-copy parsing.
+//! Batched CommitLog recovery over bytes copied from mapped files.
+//! The cursor refills its buffer with up to 64 KiB and requests a separate
+//! full-frame read for larger records.
 //!
 //! Performance optimizations:
 //! - Batch message parsing with pre-allocated buffers
-//! - Zero-copy message validation using memory-mapped regions
+//! - Frames are parsed from bytes copied out of the mapped file
 //! - Parallel dispatch request processing (when safe)
 //! - Optimized CRC validation with SIMD when available
 //! - Reduced lock contention through buffered dispatch
