@@ -61,6 +61,12 @@ use crate::observability::SreObservability;
 use crate::workflow::IncidentView;
 use crate::workflow::WorkflowService;
 
+mod selection;
+#[cfg(test)]
+mod selection_tests;
+
+use selection::select_pack;
+
 const DIAGNOSIS_SCHEMA: &str = "rocketmq-sre.diagnosis.v1";
 const RULES_ONLY_REASON: &str = "RulesOnlyDiagnosisNotExecutable";
 
@@ -158,6 +164,26 @@ impl OrchestratorService {
             ));
         }
 
+        // A rejected or ambiguous request must not open a collection run.
+        let pack_id = match select_pack(&incident) {
+            Ok(pack) => pack,
+            Err(error) => {
+                // A previous version could start collecting before discovering
+                // invalid input. Leave an explicit, readable recovery state.
+                if incident.incident.status == IncidentStatus::Collecting {
+                    self.workflow
+                        .transition_incident(
+                            auth,
+                            &incident.incident,
+                            IncidentStatus::NeedsEvidence,
+                            "diagnostic_pack_selection_required",
+                            correlation_id,
+                        )
+                        .await?;
+                }
+                return Err(error);
+            }
+        };
         if matches!(
             incident.incident.status,
             IncidentStatus::New | IncidentStatus::NeedsEvidence | IncidentStatus::Monitoring
@@ -166,7 +192,7 @@ impl OrchestratorService {
                 .workflow
                 .transition_incident(
                     auth,
-                    incident_id,
+                    &incident.incident,
                     IncidentStatus::Collecting,
                     "evidence_collection_started",
                     correlation_id,
@@ -174,7 +200,6 @@ impl OrchestratorService {
                 .await?;
         }
 
-        let pack_id = select_pack(&incident);
         let correlation = CorrelationContext::from_id(correlation_id);
         let (evidence, tool_calls_used, query_retries_used) = self
             .collect_evidence(auth, &incident, pack_id, correlation_id, correlation)
@@ -183,7 +208,7 @@ impl OrchestratorService {
             self.workflow
                 .transition_incident(
                     auth,
-                    incident_id,
+                    &incident.incident,
                     IncidentStatus::Diagnosing,
                     "deterministic_diagnosis_started",
                     correlation_id,
@@ -499,98 +524,6 @@ fn retryable_evidence_query(error: &ControlPlaneRequestFailure) -> bool {
     ) || (error.failure() == crate::ControlPlaneFailure::Validation && error.code() == "source_unavailable")
 }
 
-fn select_pack(incident: &IncidentView) -> &'static str {
-    // Group names may contain words like "retry" and long titles can lose the
-    // symptom. An explicit lag family must enter the exact-pair path.
-    if incident
-        .investigation
-        .as_ref()
-        .map(|value| value.symptom_family.as_str())
-        .or(incident.incident.symptom_family.as_deref())
-        .is_some_and(|family| {
-            matches!(
-                family,
-                "consumer_lag" | "consumerlag" | "consumer-lag" | "consumerlaghigh" | "consumer_lag_high"
-            )
-        })
-    {
-        return "consumer-lag.v2";
-    }
-    let symptom = incident
-        .investigation
-        .as_ref()
-        .map(|value| value.symptom_family.as_str())
-        .unwrap_or_else(|| incident.incident.title.as_str())
-        .to_ascii_lowercase()
-        .replace(['_', ' '], "-");
-
-    if symptom.contains("retry") || symptom.contains("dlq") {
-        "retry-dlq.v1"
-    } else if symptom.contains("transaction") || symptom.contains("half-message") {
-        "transaction-message.v1"
-    } else if symptom.contains("pop") || symptom.contains("revive") {
-        "pop-revive.v1"
-    } else if symptom.contains("timer") {
-        "timer-backlog.v1"
-    } else if symptom.contains("queue-hotspot") || symptom.contains("skew") {
-        "queue-hotspot.v1"
-    } else if symptom.contains("consumer-lag") || symptom.contains("lag") {
-        "consumer-lag.v2"
-    } else if symptom.contains("consumer-runtime") || symptom.contains("rebalance") {
-        "consumer-runtime.v1"
-    } else if symptom.contains("send-latency") || symptom.contains("latency") {
-        "send-latency.v3"
-    } else if symptom.contains("producer") || symptom.contains("send") {
-        "producer-connectivity.v1"
-    } else if symptom.contains("rocksdb") {
-        "rocksdb-health.v1"
-    } else if symptom.contains("cold-data") {
-        "cold-data-flow.v1"
-    } else if symptom.contains("tiered") {
-        "tiered-store.v1"
-    } else if symptom.contains("store-integrity") || symptom.contains("recovery") {
-        "store-integrity.v1"
-    } else if symptom.contains("store-pressure") || symptom.contains("disk") {
-        "store-pressure.v3"
-    } else if symptom.contains("broker-ha") || symptom.contains("replica") {
-        "broker-ha.v1"
-    } else if symptom.contains("controller") || symptom.contains("quorum") {
-        "controller-ha.v1"
-    } else if symptom.contains("static-topic") || symptom.contains("mapping-epoch") {
-        "static-topic-route.v1"
-    } else if symptom.contains("subscription-config") || symptom.contains("filter-drift") {
-        "topic-subscription-config.v1"
-    } else if symptom.contains("namesrv") || symptom.contains("route") {
-        "namesrv-route.v2"
-    } else if symptom.contains("proxy") || symptom.contains("grpc") {
-        "proxy-connectivity.v1"
-    } else if symptom.contains("auth") || symptom.contains("certificate") {
-        "auth-failure.v1"
-    } else if symptom.contains("runtime") || symptom.contains("blocking") {
-        "runtime-saturation.v1"
-    } else if symptom.contains("upgrade") {
-        "upgrade-readiness.v1"
-    } else if symptom.contains("capacity") || symptom.contains("runway") {
-        "capacity-runway.v1"
-    } else if symptom.contains("dr-readiness") || symptom.contains("disaster-recovery") {
-        "dr-readiness.v1"
-    } else if symptom.contains("security-posture") {
-        "security-posture.v1"
-    } else if symptom.contains("change-regression") {
-        "change-regression.v1"
-    } else if symptom.contains("broker") || symptom.contains("store") {
-        "broker-health.v1"
-    } else if symptom.contains("message-path") || symptom.contains("journey") {
-        "message-path.v1"
-    } else if symptom.contains("telemetry") || symptom.contains("metric") {
-        "telemetry-pipeline.v1"
-    } else if symptom.contains("deployment") || symptom.contains("drift") {
-        "deployment-drift.v1"
-    } else {
-        "cluster-topology.v1"
-    }
-}
-
 fn has_complete_evidence(
     evidence: &[rocketmq_sre_contracts::EvidenceSnapshot],
     requirement: &EvidenceRequirement,
@@ -892,17 +825,22 @@ mod tests {
             ("capacity runway", "capacity-runway.v1"),
             ("change regression", "change-regression.v1"),
         ] {
+            let mut incident = rocketmq_sre_contracts::Incident::new(
+                rocketmq_sre_contracts::TenantId::new(),
+                rocketmq_sre_contracts::ClusterId::new(),
+                symptom,
+                chrono::Utc::now(),
+            );
+            if expected == "consumer-lag.v2" {
+                incident.resource = Some("consumer_group:billing/orders".to_owned());
+            }
             let pack = select_pack(&IncidentView {
-                incident: rocketmq_sre_contracts::Incident::new(
-                    rocketmq_sre_contracts::TenantId::new(),
-                    rocketmq_sre_contracts::ClusterId::new(),
-                    symptom,
-                    chrono::Utc::now(),
-                ),
+                incident,
                 investigation: None,
                 timeline: Vec::new(),
                 diagnosis_revisions: Vec::new(),
-            });
+            })
+            .unwrap();
             assert_eq!(pack, expected, "{symptom}");
         }
     }
@@ -930,7 +868,7 @@ mod tests {
             diagnosis_revisions: Vec::new(),
         };
 
-        assert_eq!(select_pack(&view), "consumer-lag.v2");
+        assert_eq!(select_pack(&view).unwrap(), "consumer-lag.v2");
         let target = lag_target(view.incident.resource.as_deref(), None).unwrap();
         assert_eq!(
             requirement_resource(requirement, &view, Some(target)).as_deref(),
