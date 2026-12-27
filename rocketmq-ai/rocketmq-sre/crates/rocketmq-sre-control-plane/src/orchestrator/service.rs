@@ -15,6 +15,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use rocketmq_sre_contracts::ConsumerLagTarget;
 use rocketmq_sre_contracts::CorrelationId;
 use rocketmq_sre_contracts::CoverageStatus;
 use rocketmq_sre_contracts::DiagnosisRevision;
@@ -298,6 +299,25 @@ impl OrchestratorService {
         self.observability
             .record_evidence_query(EvidenceSourceLabel::Other, result_class(&result), started.elapsed());
         let mut evidence = result?;
+        let lag = if pack_id == "consumer-lag.v2" {
+            let Some(target) = lag_target(
+                incident.incident.resource.as_deref(),
+                incident
+                    .investigation
+                    .as_ref()
+                    .and_then(|item| item.resource.as_deref()),
+            ) else {
+                // No group/topic authority, including for optional follow-up reads.
+                evidence.items.clear();
+                evidence.partial = true;
+                return Ok((evidence, 1, 0));
+            };
+            // Filter before both the completeness check and offline evaluation.
+            evidence.items.retain(|item| lag_evidence_matches(target, item));
+            Some(target)
+        } else {
+            None
+        };
         let Some(connector_channel) = &self.connector_channel else {
             return Ok((evidence, 1, 0));
         };
@@ -319,6 +339,9 @@ impl OrchestratorService {
         let mut query_retries_used = 0_u8;
         let mut source_partial = false;
         for requirement in requirements {
+            let Some(resource) = requirement_resource(requirement, incident, lag) else {
+                continue;
+            };
             let now = chrono::Utc::now();
             let query_deadline = now
                 + chrono::Duration::from_std(per_query_timeout(
@@ -336,7 +359,7 @@ impl OrchestratorService {
                 tenant_id: auth.tenant_id,
                 cluster_id: incident.incident.cluster_id,
                 source: requirement.source.to_owned(),
-                resource: requirement_resource(requirement, incident),
+                resource,
                 time_range,
             };
             let response = loop {
@@ -368,6 +391,13 @@ impl OrchestratorService {
             match response {
                 Some(Ok(response)) => {
                     if let Some(snapshot) = response.evidence {
+                        if lag.is_some()
+                            && (snapshot.resource != connector_query.resource
+                                || snapshot.source != connector_query.source)
+                        {
+                            source_partial = true;
+                            continue;
+                        }
                         match self
                             .evidence
                             .persist(
@@ -470,6 +500,22 @@ fn retryable_evidence_query(error: &ControlPlaneRequestFailure) -> bool {
 }
 
 fn select_pack(incident: &IncidentView) -> &'static str {
+    // Group names may contain words like "retry" and long titles can lose the
+    // symptom. An explicit lag family must enter the exact-pair path.
+    if incident
+        .investigation
+        .as_ref()
+        .map(|value| value.symptom_family.as_str())
+        .or(incident.incident.symptom_family.as_deref())
+        .is_some_and(|family| {
+            matches!(
+                family,
+                "consumer_lag" | "consumerlag" | "consumer-lag" | "consumerlaghigh" | "consumer_lag_high"
+            )
+        })
+    {
+        return "consumer-lag.v2";
+    }
     let symptom = incident
         .investigation
         .as_ref()
@@ -574,7 +620,42 @@ fn required_evidence_is_complete(
         .all(|requirement| has_complete_evidence(evidence, requirement, pack.max_evidence_freshness_seconds())))
 }
 
-fn requirement_resource(requirement: EvidenceRequirement, incident: &IncidentView) -> String {
+fn lag_target<'a>(incident: Option<&'a str>, investigation: Option<&'a str>) -> Option<ConsumerLagTarget<'a>> {
+    let target = ConsumerLagTarget::from_resource(incident.or(investigation)?)?;
+    if let Some(related) = investigation
+        && ConsumerLagTarget::from_resource(related)? != target
+    {
+        return None;
+    }
+    Some(target)
+}
+
+fn lag_evidence_matches(target: ConsumerLagTarget<'_>, item: &rocketmq_sre_contracts::EvidenceSnapshot) -> bool {
+    match item.source.as_str() {
+        "rocketmq-mcp" => {
+            item.resource
+                .strip_prefix("consumer-lag/")
+                .and_then(ConsumerLagTarget::parse)
+                == Some(target)
+        }
+        "admin-query" => item.resource.strip_prefix("consumer-runtime/") == Some(target.group()),
+        _ => false,
+    }
+}
+
+fn requirement_resource(
+    requirement: EvidenceRequirement,
+    incident: &IncidentView,
+    lag: Option<ConsumerLagTarget<'_>>,
+) -> Option<String> {
+    if let Some(target) = lag {
+        return match (requirement.source, requirement.resource_prefix) {
+            ("rocketmq-mcp", "consumer-lag/") => Some(target.resource()),
+            ("admin-query", "consumer-runtime/") => Some(format!("consumer-runtime/{}", target.group())),
+            // A group/topic pair does not identify a broker.
+            _ => None,
+        };
+    }
     let context = incident
         .investigation
         .as_ref()
@@ -582,7 +663,7 @@ fn requirement_resource(requirement: EvidenceRequirement, incident: &IncidentVie
         .or(incident.incident.resource.as_deref())
         .unwrap_or("cluster");
     if context.starts_with(requirement.resource_prefix) {
-        context.to_owned()
+        Some(context.to_owned())
     } else {
         let context = context.split_once(':').map_or(context, |(kind, value)| {
             if kind.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_') {
@@ -591,7 +672,7 @@ fn requirement_resource(requirement: EvidenceRequirement, incident: &IncidentVie
                 context
             }
         });
-        format!("{}{}", requirement.resource_prefix, context.trim_matches('/'))
+        Some(format!("{}{}", requirement.resource_prefix, context.trim_matches('/')))
     }
 }
 
@@ -840,6 +921,8 @@ mod tests {
             .resolve("consumer-lag.v2")
             .expect("consumer lag pack")
             .required_evidence()[0];
+        incident.title = "retry group warning".to_owned();
+        incident.symptom_family = Some("consumer_lag".to_owned());
         let view = IncidentView {
             incident,
             investigation: None,
@@ -847,7 +930,39 @@ mod tests {
             diagnosis_revisions: Vec::new(),
         };
 
-        assert_eq!(requirement_resource(requirement, &view), "consumer-lag/group-a/topic-a");
+        assert_eq!(select_pack(&view), "consumer-lag.v2");
+        let target = lag_target(view.incident.resource.as_deref(), None).unwrap();
+        assert_eq!(
+            requirement_resource(requirement, &view, Some(target)).as_deref(),
+            Some("consumer-lag/group-a/topic-a")
+        );
+        let registry = full_registry().unwrap();
+        let pack = registry.resolve("consumer-lag.v2").unwrap();
+        let optional: Vec<_> = pack
+            .optional_evidence()
+            .iter()
+            .filter_map(|item| requirement_resource(*item, &view, Some(target)))
+            .collect();
+        assert_eq!(optional, ["consumer-runtime/group-a"]);
+    }
+
+    #[test]
+    fn lag_requires_consistent_explicit_targets_and_never_reuses_another_groups_sample() {
+        let billing = Some("consumer_group:billing/orders");
+        let target = lag_target(billing, Some("consumer-lag/billing/orders")).unwrap();
+        assert!(lag_target(billing, Some("consumer-lag/search/orders")).is_none());
+        assert!(lag_target(Some("topic:orders"), None).is_none());
+        assert!(lag_target(None, None).is_none());
+        assert!(lag_target(None, Some("consumer-lag/billing/orders/extra")).is_none());
+        let registry = full_registry().unwrap();
+        let pack = registry.resolve("consumer-lag.v2").unwrap();
+        let mut snapshot = evidence_for_requirement(pack.required_evidence()[0], 0, false);
+        snapshot.resource = "consumer-lag/search/orders".to_owned();
+        assert!(!lag_evidence_matches(target, &snapshot));
+        snapshot.resource = "consumer-lag/billing/orders-extra".to_owned();
+        assert!(!lag_evidence_matches(target, &snapshot));
+        snapshot.resource = "consumer-lag/billing/orders".to_owned();
+        assert!(lag_evidence_matches(target, &snapshot));
     }
 
     #[test]

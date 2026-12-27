@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use rocketmq_sre_contracts::ConsumerLagTarget;
+
 use crate::EvidenceOperation;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -144,14 +146,9 @@ fn resolve_mcp(resource: &str) -> Option<CanonicalResourceRoute> {
         ));
     }
     if let Some(value) = resource.strip_prefix("consumer-lag/") {
-        return Some(match exact_pair(value) {
-            Some((consumer_group, topic)) => query(
-                CanonicalQuery::Mcp(EvidenceOperation::ConsumerLag {
-                    topic,
-                    consumer_group,
-                    limit: Some(200),
-                    cursor: None,
-                }),
+        return Some(match ConsumerLagTarget::parse(value) {
+            Some(target) => query(
+                CanonicalQuery::Mcp(EvidenceOperation::consumer_lag(target)),
                 CanonicalProjection::ConsumerLag,
             ),
             None => not_verified("consumer_lag_topic_required"),

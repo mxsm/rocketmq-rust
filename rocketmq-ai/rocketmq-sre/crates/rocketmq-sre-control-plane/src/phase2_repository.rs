@@ -110,6 +110,13 @@ impl Phase2Repository for PostgresRepository {
                 last_sequence = GREATEST(alert_events.last_sequence, EXCLUDED.last_sequence),
                 last_occurred_at = GREATEST(alert_events.last_occurred_at, EXCLUDED.last_occurred_at),
                 received_at = GREATEST(alert_events.received_at, EXCLUDED.received_at)
+             WHERE NOT (
+                 (alert_events.affected_resource->>'kind' = 'consumer_group'
+                     AND position('/' in alert_events.affected_resource->>'key') > 0)
+                 OR (EXCLUDED.affected_resource->>'kind' = 'consumer_group'
+                     AND position('/' in EXCLUDED.affected_resource->>'key') > 0)
+             ) OR (alert_events.affected_resource->>'kind' = EXCLUDED.affected_resource->>'kind'
+                AND alert_events.affected_resource->>'key' = EXCLUDED.affected_resource->>'key')
              RETURNING id",
         )
         .bind(event.id.as_uuid())
@@ -131,8 +138,14 @@ impl Phase2Repository for PostgresRepository {
         })?)
         .bind(event.occurred_at)
         .bind(event.received_at)
-        .fetch_one(&mut *transaction)
-        .await?;
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or_else(|| {
+            ControlPlaneRequestFailure::validation(
+                "conflicting_alert_target",
+                "the source event is already bound to a different resource",
+            )
+        })?;
 
         let occurrence_id = format!("{}:{}", event.source_event_id, event.sequence);
         let occurrence_inserted = sqlx::query(

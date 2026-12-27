@@ -41,6 +41,7 @@ use rocketmq_admin_core::read_client_adapter::ReadAdminBuilder;
 use rocketmq_admin_core::read_client_adapter::ReadAdminSession;
 use rocketmq_admin_core::read_client_adapter::TelemetryHandle;
 use rocketmq_runtime::ChildServiceContext;
+use rocketmq_sre_contracts::ConsumerLagTarget;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -288,15 +289,19 @@ impl AdminQuerySource {
                 )
                 .await?,
             )?
-        } else if let Some((consumer_group, topic)) = resource
+        } else if let Some(value) = resource
             .strip_prefix("admin/consumer-lag/")
             .or_else(|| resource.strip_prefix("consumer-lag/"))
-            .and_then(|value| value.split_once('/'))
         {
-            validate_identifier(consumer_group, "consumer group")?;
-            validate_identifier(topic, "topic")?;
-            let request =
-                QueryConsumerLagRequest::try_new(topic, consumer_group, false).map_err(ConnectorError::source_error)?;
+            let target = ConsumerLagTarget::parse(value).ok_or_else(|| {
+                ConnectorError::new(
+                    ConnectorFailure::InvalidEvidenceQuery,
+                    false,
+                    "consumer lag requires one exact group and topic",
+                )
+            })?;
+            let request = QueryConsumerLagRequest::try_new(target.topic(), target.group(), false)
+                .map_err(ConnectorError::source_error)?;
             serialize(
                 bounded_admin(
                     deadline,

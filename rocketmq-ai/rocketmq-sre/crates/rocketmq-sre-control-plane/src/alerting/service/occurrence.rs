@@ -46,7 +46,7 @@ enum Target {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum SourceId {
     Upstream(String),
-    // The legacy fallback includes starts_at and can collapse different groups.
+    // Legacy topic-only IDs may have collapsed different groups.
     // The validated target is a separate field of the stream key.
     Fallback { alert_name: String },
 }
@@ -118,26 +118,6 @@ enum Decision {
     Unmatched,
 }
 
-fn segment(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 255
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b'%' | b'@'))
-}
-
-impl Target {
-    fn consumer(group: &str, topic: &str) -> Result<Self, Review> {
-        if !segment(group) || !segment(topic) {
-            return Err(Review::InvalidTarget);
-        }
-        Ok(Self::Consumer {
-            group: group.into(),
-            topic: topic.into(),
-        })
-    }
-}
-
 // Resolve aliases only inside an already authorized source scope. Absence or
 // multiple distinct bindings is not evidence for creating a new incident.
 fn unique_alias(candidates: &[Stream]) -> Result<&Stream, Review> {
@@ -177,27 +157,13 @@ impl Observation {
         } else {
             SourceId::Upstream(event.source_event_id.clone())
         };
-        let target = if matches!(event.symptom_family.as_str(), "consumer_lag" | "consumerlag")
-            || event.affected_resource.kind == ResourceKind::ConsumerGroup
-        {
-            if !matches!(
-                event.affected_resource.kind,
-                ResourceKind::ConsumerGroup | ResourceKind::Topic
-            ) {
-                return Err(Review::InvalidTarget);
+        let target = if event.affected_resource.kind == ResourceKind::ConsumerGroup {
+            let pair = rocketmq_sre_contracts::ConsumerLagTarget::parse(&event.affected_resource.key)
+                .ok_or(Review::InvalidTarget)?;
+            Target::Consumer {
+                group: pair.group().to_owned(),
+                topic: pair.topic().to_owned(),
             }
-            let group = label("consumer_group").ok_or(Review::InvalidTarget)?;
-            let topic = label("topic").ok_or(Review::InvalidTarget)?;
-            let pair = Target::consumer(group, topic)?;
-            for key in [label("resource_key"), label("rocketmq_resource_key")]
-                .into_iter()
-                .flatten()
-            {
-                if key != format!("{group}/{topic}") {
-                    return Err(Review::InvalidTarget);
-                }
-            }
-            pair
         } else {
             Target::Resource(event.affected_resource.kind, event.affected_resource.key.clone())
         };
