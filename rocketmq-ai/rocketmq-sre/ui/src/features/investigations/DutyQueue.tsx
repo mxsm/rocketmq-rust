@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { useWorkspaceScope } from "@/context/WorkspaceScopeContext";
 import { resourcePath, withinWindow } from "@/context/workspaceScope";
 import { useSreData } from "@/data/SreDataContext";
+import { DutyWorkspace } from "@/features/duty/DutyWorkspace";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
 import { useWorkflowProgress } from "@/hooks/useWorkflowProgress";
 import { useIncidentInboxMessages } from "@/i18n/incidentInboxMessages";
@@ -52,7 +53,9 @@ export function DutyQueue() {
   const scope = useWorkspaceScope();
   const [attempt, setAttempt] = useState(0);
   // A rejected scope invalidates both histories. Retry from empty, freshly authorized pages.
-  return <ScopedDutyQueue key={`${scope.scopeKey}:${attempt}`} restart={() => setAttempt(attempt + 1)} />;
+  return <DutyWorkspace home legacy={
+    <ScopedDutyQueue key={`${scope.scopeKey}:${attempt}`} restart={() => setAttempt(attempt + 1)} />
+  } />;
 }
 
 function ScopedDutyQueue({ restart }: { restart: () => void }) {

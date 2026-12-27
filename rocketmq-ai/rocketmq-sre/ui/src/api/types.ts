@@ -617,6 +617,24 @@ export type DutyDiagnosisSummary = ApiSchemas["DutyDiagnosisSummary"];
 export type DutyIncidentRow = ApiSchemas["DutyIncidentRow"];
 export type DutyIncidentPage = ApiSchemas["DutyIncidentPage"];
 
+export type DutyQueuePage = ApiSchemas["DutyQueuePage"];
+export type DutyQueueRow = ApiSchemas["DutyQueueRow"];
+export type DutyQueueCount = ApiSchemas["DutyQueueCount"];
+export interface DutyQueueQuery {
+  cluster_id: string;
+  view: DutyQueuePage["view"];
+  mode: DutyQueuePage["mode"];
+  history: boolean;
+  from?: string;
+  to?: string;
+  owner?: string;
+  resource?: string;
+  status?: DutyQueueRow["status"];
+  severity?: NonNullable<DutyQueueRow["severity"]>;
+  cursor?: string;
+  limit?: number;
+}
+
 export type InspectionTemplate = ApiSchemas["InspectionTemplate"];
 
 export type InspectionStatus =

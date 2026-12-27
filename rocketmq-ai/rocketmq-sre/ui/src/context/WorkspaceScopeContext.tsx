@@ -11,6 +11,7 @@ import {
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { useAuth } from "@/auth/AuthContext";
+import type { DutyVisit } from "@/features/duty/scope";
 import { useSreData } from "@/data/SreDataContext";
 import {
   parseAbsoluteWindow,
@@ -24,6 +25,7 @@ interface WorkspaceScopeValue extends WorkspaceScope {
   invalid: boolean;
   hasExplicitCluster: boolean;
   identityKey: string;
+  dutyVisits: Map<string, DutyVisit>;
   knowledgeFocus: string;
   scopeKey: string;
   setClusterId: (clusterId: string) => void;
@@ -88,6 +90,14 @@ export function WorkspaceScopeProvider({ children }: PropsWithChildren) {
     [...(auth.session?.clusterIds ?? [])].sort(),
     [...(auth.session?.roles ?? [])].sort(),
   ]);
+  // Only in memory. A detail detour changes the absolute window but can
+  // return to the originating page. A different principal or resource cannot.
+  const visitOwner = JSON.stringify([identityKey, clusterId, resourceKind, resourceKey]);
+  const visits = useRef({ owner: visitOwner, entries: new Map<string, DutyVisit>() });
+  if (visits.current.owner !== visitOwner) {
+    visits.current = { owner: visitOwner, entries: new Map() };
+  }
+  const dutyVisits = visits.current.entries;
   const focusValues = new URLSearchParams(location.search).getAll("focus");
   const rawFocus = focusValues.length === 1 ? focusValues[0] : focusValues.length ? "invalid" : "";
   const focusIdentity = auth.session ? identityKey : undefined;
@@ -126,6 +136,12 @@ export function WorkspaceScopeProvider({ children }: PropsWithChildren) {
         projected.delete("focus");
         if (intent) projected.set("focus", intent.knowledgeFocus);
       }
+      // Changing the workspace window is an explicit fixed-window intent.
+      // An old local follow/calendar selection must not override that choice.
+      if (next.window !== window) {
+        projected.delete("duty_mode");
+        projected.delete("duty_day");
+      }
       // Evidence and revision bindings belong to the previous scope selection.
       for (const key of [
         "evidence_id",
@@ -155,6 +171,7 @@ export function WorkspaceScopeProvider({ children }: PropsWithChildren) {
       identityKey,
       location,
       navigate,
+      window,
     ],
   );
   const scope = useMemo<WorkspaceScope>(
@@ -166,6 +183,7 @@ export function WorkspaceScopeProvider({ children }: PropsWithChildren) {
       ...scope,
       invalid,
       identityKey,
+      dutyVisits,
       knowledgeFocus,
       hasExplicitCluster: new URLSearchParams(location.search).has(
         "cluster_id",
@@ -192,6 +210,7 @@ export function WorkspaceScopeProvider({ children }: PropsWithChildren) {
       clusterId,
       defaultWindow,
       identityKey,
+      dutyVisits,
       knowledgeFocus,
       invalid,
       location.search,

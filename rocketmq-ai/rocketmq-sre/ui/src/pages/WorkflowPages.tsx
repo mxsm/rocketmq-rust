@@ -53,6 +53,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useSreData } from "@/data/SreDataContext";
 import { revisionConfirmation } from "@/api/diagnosisRevision";
+import { DutyWorkspace } from "@/features/duty/DutyWorkspace";
 import { DiagnosisRevisionList } from "@/features/incidents/DiagnosisRevisionList";
 import { useIncidentDiagnosis } from "@/features/incidents/useIncidentDiagnosis";
 import {
@@ -1142,10 +1143,12 @@ export function IncidentsPage() {
   const [attempt, setAttempt] = useState(0);
   // A new scope or retry after denial must discard cursors, filters and cached rows.
   return (
-    <ScopedIncidentInbox
-      key={JSON.stringify([scopeKey, invalid, attempt])}
-      reopen={() => setAttempt((current) => current + 1)}
-    />
+    <DutyWorkspace legacy={
+      <ScopedIncidentInbox
+        key={JSON.stringify([scopeKey, invalid, attempt])}
+        reopen={() => setAttempt((current) => current + 1)}
+      />
+    } />
   );
 }
 

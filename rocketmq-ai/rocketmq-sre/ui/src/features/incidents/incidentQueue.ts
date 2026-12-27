@@ -36,7 +36,7 @@ export async function readIncidentInbox(
   return { ...legacy, items: legacy.items.map(({ incident }) => ({ incident, diagnosis_summary: null })) };
 }
 
-export function summaryQuality(row: DutyIncidentRow, now: number) {
+export function summaryQuality(row: Pick<DutyIncidentRow, "diagnosis_summary">, now: number) {
   const summary = row.diagnosis_summary;
   const count = summary?.revision_count;
   const observed = Date.parse(summary?.observed_at ?? "");

@@ -68,6 +68,38 @@ describe("incident diagnosis receipts", () => {
 });
 
 describe("incident pagination", () => {
+  it("keeps duty scope, time and cursor protocol separate from the legacy lists", async () => {
+    const request = {
+      cluster_id: "10000000-0000-4000-8000-000000000001", mode: "absolute", history: true, view: "incidents",
+      owner: "ops/team+1", status: "resolved", resource: "topic/a+b", severity: "critical",
+      from: "2026-12-26T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z",
+      cursor: "dq1.20000000-0000-4000-8000-000000000001",
+    } as const;
+    const response = {
+      schema_version: "rocketmq-sre.duty-queue.v1", mode: request.mode, view: request.view, history: true,
+      cluster_id: request.cluster_id, window_start: request.from, window_end: request.to, observed_at: request.to,
+      expires_at: "2026-12-27T00:02:00.000Z", partial: false, warnings: [], counts: [], items: [],
+      first_cursor: request.cursor, incidents_cursor: request.cursor, next_cursor: null,
+    };
+    const http = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(response));
+    const read = createHttpSreApi().listDutyQueue!;
+    const signal = new AbortController().signal;
+    const extra = { ...request, tenant_id: "untrusted", subject: "untrusted" };
+    await expect(read(extra, signal)).resolves.toEqual(response);
+    const url = new URL(String(http.mock.calls[0][0]), "http://localhost");
+    expect(url.pathname).toBe("/v1/operations/duty-queue");
+    expect(Object.fromEntries(url.searchParams)).toEqual({ ...request, history: "true" });
+    expect(http.mock.calls[0][1]?.signal).toBe(signal);
+    for (const invalid of [{ cursor: "duty.page" }, { limit: 201 }, { from: undefined }]) {
+      await expect(read({ ...request, ...invalid })).rejects.toMatchObject({ status: 400 });
+    }
+    expect(http).toHaveBeenCalledTimes(1);
+    for (const change of [{ cluster_id: "other" }, { mode: "all" }, { next_cursor: "legacy" }, { counts: null }]) {
+      http.mockResolvedValueOnce(Response.json({ ...response, ...change }));
+      await expect(read(request)).rejects.toMatchObject({ status: 502 });
+    }
+  });
+
   it("reads scoped duty pages with opaque cursors and rejects mixed protocols", async () => {
     const cursor = "duty.opaque+/=";
     const page = {
