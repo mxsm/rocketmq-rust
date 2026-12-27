@@ -1083,11 +1083,11 @@ async fn duplicate_claim_drops_its_upgraded_marker_after_releasing_the_registry_
     upgraded.wait();
     drop(claimed);
     release.wait();
-    let outcome = result_rx
+    let duplicate_claim_result = result_rx
         .await
         .expect("duplicate task publishes its result")
         .expect("the upgraded marker returns a normal outcome");
-    assert!(matches!(outcome, DeferredClaimResult::AlreadyCompleted));
+    assert!(matches!(duplicate_claim_result, DeferredClaimResult::AlreadyCompleted));
     assert_eq!(registry.inner.claim_marker_count(), 0);
     assert_eq!(harness.admission.snapshot().waiting_count(), 0);
 }
