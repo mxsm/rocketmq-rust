@@ -27,6 +27,7 @@ use crate::alerting::NotificationOutboxWorker;
 mod budget;
 mod fairness;
 mod leases;
+mod recovery;
 
 fn deadline() -> tokio::time::Instant {
     tokio::time::Instant::now() + NotificationOutboxWorker::ROUND_TIMEOUT

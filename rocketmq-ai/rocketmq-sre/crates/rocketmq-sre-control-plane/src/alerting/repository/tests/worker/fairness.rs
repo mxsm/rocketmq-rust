@@ -21,6 +21,8 @@ use tokio::time::{Instant, timeout};
 
 use super::*;
 
+mod recovery;
+
 struct InFlight {
     target: String,
     id: Uuid,
