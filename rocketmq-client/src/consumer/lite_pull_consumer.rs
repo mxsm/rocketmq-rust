@@ -521,10 +521,10 @@ pub trait MessagePoll: Send + Sync {
     /// and applies the value directly.
     async fn set_consumer_timeout_millis_when_suspend(&self, timeout_millis: u64);
 
-    /// Returns the RPC timeout used by lite pull requests in milliseconds.
+    /// Returns the RPC timeout in milliseconds for pulls without the suspend flag.
     async fn consumer_pull_timeout_millis(&self) -> u64;
 
-    /// Sets the RPC timeout used by lite pull requests in milliseconds.
+    /// Sets the RPC timeout in milliseconds for pulls without the suspend flag.
     ///
     /// This follows Java `DefaultLitePullConsumer.setConsumerPullTimeoutMillis`
     /// and applies the value directly.

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(client):** Clarify that `consumer_pull_timeout_millis` sets the RPC timeout for LitePull pulls without the suspend flag (default 10,000 ms), while suspended pulls use `consumer_timeout_millis_when_suspend`, and align the builder, getter, and setter Rustdoc ([#16185](https://github.com/mxsm/rocketmq-rust/issues/16185)).
 - **docs(store):** Correct the `MessageEncoderPool::generate_topic_queue_key` Rustdoc: the reusable scratch buffer does not avoid allocations, because formatting the queue ID creates a temporary string and the caller receives a clone of the completed key ([#16100](https://github.com/mxsm/rocketmq-rust/issues/16100)).
 - **docs(broker):** Correct the `ConsumerManager::scan_inactive_sessions` Rustdoc: the scan rechecks each candidate's last-update timestamp under its session transition lock before removal, and returns pending session retirements for the housekeeping service to process ([#16069](https://github.com/mxsm/rocketmq-rust/issues/16069)).
 - **docs(runtime):** Correct the generation scope in the `MetadataIoActor::submit_next_durable` Rustdoc: the generation comes from the runtime owner's metadata registry, not a process-wide counter, and the method waits for durable completion only if the snapshot is accepted ([#16092](https://github.com/mxsm/rocketmq-rust/issues/16092)).
