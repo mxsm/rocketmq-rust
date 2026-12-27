@@ -326,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn duty_queue_is_a_scoped_first_page_without_legacy_paging() {
+    fn duty_queue_requires_scoped_snapshot_handles_separate_from_legacy_paging() {
         let document = document();
         let path = &document["paths"]["/v1/operations/duty-queue"];
         assert_eq!(path.as_object().unwrap().len(), 1);
@@ -343,12 +343,24 @@ mod tests {
             response["content"]["application/json"]["schema"]["$ref"],
             "#/components/schemas/DutyQueuePage"
         );
+        let params = get["parameters"].as_array().unwrap();
         assert!(
-            get["parameters"]
-                .as_array()
-                .unwrap()
+            params
                 .iter()
-                .all(|parameter| { !matches!(parameter["name"].as_str(), Some("cursor" | "tenant_id" | "subject")) })
+                .all(|p| !matches!(p["name"].as_str(), Some("tenant_id" | "subject")))
+        );
+        let cursor = &params.iter().find(|p| p["name"] == "cursor").unwrap()["schema"];
+        assert!(cursor["pattern"].as_str().unwrap().starts_with("^dq1"));
+        assert!(get["responses"]["409"].is_object());
+        let schemas = &document["components"]["schemas"];
+        let page = &schemas["DutyQueuePage"]["properties"];
+        assert_eq!(page["next_cursor"]["anyOf"][0], *cursor);
+        assert_eq!(page["first_cursor"]["pattern"], cursor["pattern"]);
+        assert_eq!(page["incidents_cursor"]["pattern"], cursor["pattern"]);
+        assert_eq!(page["expires_at"]["format"], "date-time");
+        assert_eq!(
+            schemas["DutyQueueCount"]["properties"]["first_cursor"]["anyOf"][0],
+            *cursor
         );
     }
 

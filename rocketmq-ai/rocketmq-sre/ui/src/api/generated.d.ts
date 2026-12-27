@@ -3293,7 +3293,7 @@ export interface paths {
         };
         /**
          * Read the prioritized duty queue for one authorized cluster
-         * @description Counts and rows share one server snapshot. Active results exclude merged and suppressed incidents. Explicit windows filter update times using current status. Narrow the filters when partial is true.
+         * @description Counts, rows and diagnosis summaries share a bounded snapshot. Each refresh without a cursor creates a snapshot. Only three are retained per tenant and subject. Active results exclude merged and suppressed incidents. Explicit windows filter update times using current status. Narrow the filters when partial is true.
          */
         get: operations["listDutyQueue"];
         put?: never;
@@ -13421,6 +13421,8 @@ export interface components {
             /** @description An active critical unacknowledged or overdue incident last updated before the window. */
             carry_over: boolean;
             total: number;
+            /** @description First page of this group and carry-over partition in the current view. Null if truncated before this group. */
+            first_cursor: string | null;
         };
         DutyQueueRow: {
             /** Format: uuid */
@@ -13459,10 +13461,20 @@ export interface components {
             /** @description Disjoint counts across all authorized matches before the page limit, split by carry-over. */
             counts: components["schemas"]["DutyQueueCount"][];
             items: components["schemas"]["DutyQueueRow"][];
-            /** @description More matches exist than this first page can show. */
+            /** @description Snapshot truncated at 2,000 rows or 2 MiB. Narrow the filters. Ordinary pagination is complete. */
             partial: boolean;
-            /** @description Always null for this first-page query. */
+            /**
+             * Format: date-time
+             * @description Exclusive snapshot expiry, at most 120 seconds after observed_at.
+             */
+            expires_at: string;
+            /** @description Replay the first page of this view and partition. */
+            first_cursor: string;
+            /** @description Open all incidents in this same snapshot using view=incidents. */
+            incidents_cursor: string;
+            /** @description Next page of this view and partition, or null at the end. */
             next_cursor: string | null;
+            /** @description duty_snapshot_truncated_narrow_filters indicates a truncated snapshot. */
             warnings: string[];
         };
         /**
@@ -26325,6 +26337,8 @@ export interface operations {
                 status?: "new" | "open" | "collecting" | "diagnosing" | "needs_evidence" | "monitoring" | "resolved" | "escalated" | "closed" | "promoted";
                 /** @description Select only resolved or escalated incidents and closed or promoted investigations. No carry-over. */
                 history?: boolean;
+                /** @description Opaque page handle. Repeat the same filters and view, except when using incidents_cursor. Omit limit to reuse the frozen page size. Refresh after expiry or a scope change. */
+                cursor?: string;
             };
             header?: never;
             path?: never;
@@ -26332,7 +26346,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Authorized duty counts and first page */
+            /** @description Authorized duty counts and snapshot page */
             200: {
                 headers: {
                     "Cache-Control"?: "private, no-store";
@@ -26362,6 +26376,15 @@ export interface operations {
             };
             /** @description Sanitized request refusal */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Snapshot expired, unknown cursor or query mismatch. Discard the cursor and start a fresh read. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

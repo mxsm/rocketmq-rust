@@ -88,7 +88,7 @@ test("committed investigation components match the Rust-exported schemas", () =>
   assert.deepEqual(regenerated.paths, published.paths);
 });
 
-test("duty queue keeps scoped first-page filters and disjoint counts separate from snapshot paging", () => {
+test("duty queue uses distinct snapshot cursors for authorized views and group pages", () => {
   const document = existing();
   extendDutyIncidents(document, readSchema("incident.schema.json"));
   const path = document.paths["/v1/operations/duty-queue"];
@@ -98,7 +98,7 @@ test("duty queue keeps scoped first-page filters and disjoint counts separate fr
   assert.deepEqual(security, [{ oidc: ["rocketmq:read"] }]);
   assert.deepEqual(parameters[0], { $ref: "#/components/parameters/ClusterId" });
   assert.deepEqual(parameters.slice(1).map(({ name }) => name),
-    ["limit", "view", "mode", "from", "to", "owner", "resource", "severity", "status", "history"]);
+    ["limit", "view", "mode", "from", "to", "owner", "resource", "severity", "status", "history", "cursor"]);
   const query = Object.fromEntries(parameters.slice(1).map(({ name, schema }) => [name, schema]));
   assert.deepEqual(query.limit, { type: "integer", minimum: 1, maximum: 200 });
   assert.equal(query.view.default, "overview");
@@ -109,7 +109,7 @@ test("duty queue keeps scoped first-page filters and disjoint counts separate fr
   for (const field of ["resource", "owner"]) {
     assert.deepEqual(query[field], { type: "string", minLength: 1, maxLength: 512 });
   }
-  assert.deepEqual(Object.keys(responses), ["200", "400", "401", "403", "503"]);
+  assert.deepEqual(Object.keys(responses), ["200", "400", "401", "403", "409", "503"]);
   assert.equal(responses[200].headers["Cache-Control"].schema.const, "private, no-store");
   assert.equal(responses[200].content["application/json"].schema.$ref, "#/components/schemas/DutyQueuePage");
   const { DutyQueuePage: page, DutyQueueCount: count, DutyQueueRow: row } = document.components.schemas;
@@ -119,7 +119,18 @@ test("duty queue keeps scoped first-page filters and disjoint counts separate fr
   }
   assert.equal(page.properties.items.items.$ref, "#/components/schemas/DutyQueueRow");
   assert.equal(page.properties.counts.items.$ref, "#/components/schemas/DutyQueueCount");
-  assert.deepEqual(count.required, ["group", "carry_over", "total"]);
+  assert.deepEqual(count.required, ["group", "carry_over", "total", "first_cursor"]);
+  const uuid = "01234567-89ab-4cde-8fab-abcdef012345";
+  const shape = new RegExp(query.cursor.pattern);
+  assert.ok(shape.test("dq1." + uuid));
+  for (const invalid of [uuid, "duty." + uuid, "dq1." + uuid + "0"]) assert.ok(!shape.test(invalid));
+  assert.equal(page.properties.expires_at.format, "date-time");
+  for (const field of ["first_cursor", "incidents_cursor"]) {
+    assert.equal(page.properties[field].type, "string");
+    assert.equal(page.properties[field].pattern, query.cursor.pattern);
+  }
+  assert.deepEqual(count.properties.first_cursor.anyOf, [query.cursor, { type: "null" }]);
+  assert.deepEqual(page.properties.next_cursor.anyOf, [query.cursor, { type: "null" }]);
   assert.deepEqual(row.properties.group, count.properties.group);
   assert.deepEqual(row.properties.group.enum,
     ["critical_unacked", "ack_overdue", "resolve_overdue", "unacked", "needs_evidence", "other", "history"]);

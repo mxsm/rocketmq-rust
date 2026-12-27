@@ -181,7 +181,7 @@ async fn postgres_duty_summaries_use_only_the_latest_visible_citations_and_prese
     assert_eq!(stale.observed_at, Some(past));
     assert_eq!(stale.valid_until, Some(past + Duration::seconds(300)));
     assert!(stale.latest_diagnosis_partial.is_none());
-    assert!(stale.source_gaps.contains(&"evidence_stale"));
+    assert!(stale.source_gaps.iter().any(|gap| gap == "evidence_stale"));
     for id in &ids[3..] {
         let unavailable = summary(*id);
         assert_eq!(unavailable.revision_count, Some(1));

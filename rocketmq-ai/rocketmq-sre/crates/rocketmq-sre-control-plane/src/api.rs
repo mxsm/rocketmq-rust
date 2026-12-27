@@ -954,6 +954,22 @@ pub async fn run(
         )
         .map_err(ControlPlaneError::configuration_source)?;
     let workflow = WorkflowService::new(repository.clone(), WorkflowEventBus::new(1_024));
+    let duty_repository = repository.clone();
+    let mut expiry =
+        ScheduledTaskConfig::fixed_rate_no_overlap("duty-snapshot-expiry", std::time::Duration::from_secs(30));
+    expiry.initial_delay = std::time::Duration::from_secs(30);
+    expiry.max_run_time = Some(std::time::Duration::from_secs(10));
+    service_context
+        .scheduled_tasks("duty-snapshot-expiry")
+        .schedule(expiry, ScheduledExecutionPolicy::default(), move || {
+            let repo = duty_repository.clone();
+            async move {
+                if crate::workflow::duty::queue::sweep(&repo).await.is_err() {
+                    tracing::warn!(error_class = "source_unavailable", "duty snapshot sweep failed");
+                }
+            }
+        })
+        .map_err(ControlPlaneError::configuration_source)?;
     let notification_worker =
         NotificationOutboxWorker::new(repository.clone())?.with_concurrency(config.notification_concurrency());
     // Stop admission as soon as public shutdown starts, even while Axum
