@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { extendInvestigationRunContracts, extendInvestigationRunTransport } from "./openapi/investigation_run.mjs";
+import { extendWorkflowPagination } from "./openapi/workflow_pagination.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const path = join(root, "openapi", "rocketmq-sre-phase05.openapi.json");
@@ -18,6 +19,7 @@ extendInvestigationRunContracts({
     JSON.parse(readFileSync(join(root, "schemas", filename), "utf8")),
 });
 extendInvestigationRunTransport({ document });
+extendWorkflowPagination(document);
 
 const eol = raw.includes("\r\n") ? "\r\n" : "\n";
 const output = `${JSON.stringify(document, null, 2)}\n`.replace(/\n/g, eol);

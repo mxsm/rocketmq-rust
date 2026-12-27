@@ -50,6 +50,17 @@ describe("shared incident diagnosis receipts", () => {
 });
 
 describe("checked-in Phase 5 OpenAPI", () => {
+  it.each(["/v1/incidents", "/v1/investigations"] as const)(
+    "documents optional bounded workflow pagination on %s",
+    (path) => {
+      expect(specification.paths[path].get.parameters).toEqual([
+        { $ref: "#/components/parameters/ClusterId" },
+        { name: "cursor", in: "query", required: false, schema: { type: "string", format: "uuid" } },
+        { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 200, default: 50 } },
+      ]);
+    },
+  );
+
   it("keeps autonomy typed, risk-bounded, and fail-closed", () => {
     expect(
       specification["x-rocketmq-cluster-mutation-supported"],

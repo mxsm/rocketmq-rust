@@ -82,6 +82,8 @@ export function IncidentInboxFilters({
           >
             <option value="all">{m.allOwners}</option>
             <option value="unassigned">{m.unassigned}</option>
+            {filters.owner !== "all" && filters.owner !== "unassigned" &&
+              !owners.includes(filters.owner) && <option>{filters.owner}</option>}
             {owners.map((item) => (
               <option key={item} value={item}>
                 {item}

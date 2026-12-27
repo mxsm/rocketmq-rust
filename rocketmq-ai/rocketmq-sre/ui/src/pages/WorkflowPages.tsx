@@ -1134,12 +1134,27 @@ export function InvestigationDetailPage() {
 }
 
 export function IncidentsPage() {
+  const { scopeKey, invalid } = useWorkspaceScope();
+  const [attempt, setAttempt] = useState(0);
+  // A new scope or retry after denial must discard cursors, filters and cached rows.
+  return (
+    <ScopedIncidentInbox
+      key={JSON.stringify([scopeKey, invalid, attempt])}
+      reopen={() => setAttempt((current) => current + 1)}
+    />
+  );
+}
+
+function ScopedIncidentInbox({ reopen }: { reopen: () => void }) {
   const { api } = useSreData();
   const { status: authStatus, session } = useAuth();
   const scope = useClusterScope();
   const workspace = useWorkspaceScope();
   const m = useIncidentInboxMessages();
-  const { locale, timeZone } = useOperatorPreferences();
+  const { locale, timeZone, formatDateTime } = useOperatorPreferences();
+  const [cursors, setCursors] = useState<string[]>([]);
+  const cursor = cursors.at(-1);
+  const [denied, setDenied] = useState<ApiError>();
   const [filters, setFilters] = useState<IncidentFilters>({
     severity: "all",
     status: "all",
@@ -1174,7 +1189,17 @@ export function IncidentsPage() {
       if (!allowed) {
         throw new ApiError(403, "cluster_not_allowed", "Incident scope is unavailable.");
       }
-      const result = await api.listIncidents(scope.clusterId, signal);
+      const request = cursor
+        ? api.listIncidents(scope.clusterId, signal, { cursor, limit: 50 })
+        : api.listIncidents(scope.clusterId, signal);
+      const result = await request.catch((error: unknown) => {
+        // A tool read can also be the first request to observe revocation.
+        if (!signal.aborted && error instanceof ApiError &&
+          (error.status === 401 || error.status === 403)) {
+          setDenied(error);
+        }
+        throw error;
+      });
       const items = result.items.filter(
         ({ incident }) =>
           incident.tenant_id === tenantId &&
@@ -1186,18 +1211,23 @@ export function IncidentsPage() {
         partial: result.partial || items.length !== result.items.length,
       };
     },
-    [allowed, api, scope.clusterId, tenantId],
+    [allowed, api, cursor, scope.clusterId, tenantId],
   );
   const resource = useAsyncResource(load);
-  const envelope = resource.error ? undefined : resource.data;
-  const progress = useWorkflowProgress(allowed ? scope.clusterId : "", resource.reload);
+  const error = denied ?? resource.error;
+  const envelope = error ? undefined : resource.data;
+  const offered = envelope?.next_cursor;
+  const next = offered && !cursors.includes(offered) ? offered : undefined;
+  const incomplete = !next && Boolean(offered || envelope?.partial);
+  const pageOnly = Boolean(cursor || next || incomplete);
+  const progress = useWorkflowProgress(allowed && !denied ? scope.clusterId : "", resource.reload);
   const selectVisible = useCallback(
     (items: IncidentView[]) =>
       filterIncidentInbox(items, filters, day, calendar),
     [filters, day, calendar],
   );
   useIncidentListTool(
-    allowed ? workspace.scopeKey : undefined,
+    allowed && !error ? workspace.scopeKey : undefined,
     load,
     selectVisible,
   );
@@ -1241,6 +1271,23 @@ export function IncidentsPage() {
     () => new Date(envelope?.observed_at ?? Date.now()),
     [envelope?.observed_at],
   );
+  const clusterSelect = (
+    <ClusterScopeSelect
+      clusters={scope.clusters}
+      value={scope.clusterId}
+      onChange={scope.setClusterId}
+    />
+  );
+
+  if (denied) {
+    return (
+      <div className="page incident-inbox-page">
+        <h1>{m.incidents}</h1>
+        {clusterSelect}
+        <DataState loading={false} empty={false} error={denied} onRetry={reopen} />
+      </div>
+    );
+  }
 
   return (
     <div className="page incident-inbox-page">
@@ -1248,7 +1295,7 @@ export function IncidentsPage() {
         <h1>{m.incidents}</h1>
         {dateRange && (
           <div className="incident-inbox-heading-date">
-            <small>{m.dates}</small>
+            <small>{m.visibleDates}</small>
             <strong>{dateRange}</strong>
             <span>/ {timeZone}</span>
           </div>
@@ -1263,35 +1310,71 @@ export function IncidentsPage() {
         day={day}
         days={days}
         setDay={setDay}
-        clusterSelect={
-          <ClusterScopeSelect
-            clusters={scope.clusters}
-            value={scope.clusterId}
-            onChange={scope.setClusterId}
-          />
-        }
+        clusterSelect={clusterSelect}
         meta={
           <>
-            {envelope && <span>{incidents.length} / {envelope.items.length} {m.matched}</span>}
+            <span>{day || m.anyDate} · {timeZone}</span>
+            {envelope && (
+              <>
+                <span>{m.lastRead} · {formatDateTime(envelope.observed_at)}</span>
+                <span aria-live="polite">{incidents.length} / {envelope.items.length} {m.matched}</span>
+              </>
+            )}
             <LiveTransport transport={progress.transport} />
           </>
         }
       />
-      <PartialNotice envelope={envelope} />
+      {allowed && (
+        <div className="incident-inbox-controls">
+          <div className="incident-inbox-controls-meta" role="status">
+            <span>{m.scopeHintInbox}</span>
+            {next && <strong>{m.more}</strong>}
+            {incomplete && <strong>{m.incomplete}</strong>}
+          </div>
+          <div className="incident-inbox-controls-meta">
+            {incomplete && (
+              <Button size="sm" variant="outline" disabled={resource.loading} onClick={resource.reload}>
+                {m.refresh}
+              </Button>
+            )}
+            {(cursor || next) && (
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={resource.loading || !cursor}
+                  onClick={() => setCursors(cursors.slice(0, -1))}
+                >
+                  {m.previousPage}
+                </Button>
+                <span>{m.page} {cursors.length + 1}</span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={resource.loading || !next}
+                  onClick={() => next && setCursors([...cursors, next])}
+                >
+                  {m.nextPage}
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
       <DataState
         loading={resource.loading && !envelope}
-        error={resource.error}
-        empty={!resource.loading && (envelope?.items.length ?? 0) === 0}
+        error={error}
+        empty={!resource.loading && !pageOnly && envelope?.items.length === 0}
         onRetry={resource.reload}
         emptyTitle={m.empty}
         emptyDescription={m.emptyHint}
       />
       {envelope &&
-        envelope.items.length > 0 &&
+        (pageOnly || envelope.items.length > 0) &&
         incidents.length === 0 && (
           <div className="empty-state compact">
-            <h3>{m.noMatch}</h3>
-            <p>{m.clearHint}</p>
+            <h3>{pageOnly ? m.noPageMatch : m.noMatch}</h3>
+            <p>{next ? m.continueHint : m.clearHint}</p>
           </div>
         )}
       {incidents.length > 0 && (

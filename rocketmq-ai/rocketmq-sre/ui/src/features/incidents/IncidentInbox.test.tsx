@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CollectionEnvelope, IncidentView } from "@/api/types";
+import { ApiError } from "@/api/client";
+import type { CollectionEnvelope, IncidentView, WorkflowListOptions } from "@/api/types";
 import {
   DEMO_CLUSTER_ID,
   DEMO_TENANT_ID,
@@ -29,6 +30,7 @@ const listIncidents =
     (
       clusterId: string,
       signal?: AbortSignal,
+      options?: WorkflowListOptions,
     ) => Promise<CollectionEnvelope<IncidentView>>
   >();
 const api = { listIncidents };
@@ -95,6 +97,119 @@ afterEach(() => {
 });
 
 describe("incident queue", () => {
+  it("finds item 51 by keyboard, preserving the page filters for the tool and return trip", async () => {
+    vi.stubGlobal("isSecureContext", true);
+    Object.defineProperty(document, "modelContext", { configurable: true, value: { registerTool } });
+    const first = structuredClone(phase1Incidents);
+    const last = structuredClone(phase1Incidents);
+    first.items = Array.from({ length: 50 }, (_, i) => {
+      const row = structuredClone(first.items[0]);
+      row.incident.id = "resolved-" + i;
+      row.incident.status = "resolved";
+      return row;
+    });
+    first.partial = true;
+    first.next_cursor = first.items[49].incident.id;
+    last.items = [last.items[0]];
+    listIncidents.mockImplementation(async (_, _signal, options) =>
+      options?.cursor ? last : first,
+    );
+    const user = userEvent.setup();
+    render(page());
+    await screen.findByText("50 / 50 incidents");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Status" }), "diagnosing");
+    await user.selectOptions(screen.getByRole("combobox", { name: /Incident update date/ }), "2026-07-27");
+    expect(await screen.findByText("No matches on this page")).toBeVisible();
+    expect(screen.getByText("More incidents are available.")).toBeVisible();
+    expect(screen.queryByText("No incidents yet")).not.toBeInTheDocument();
+    expect(listIncidents).toHaveBeenCalledTimes(1);
+    expect(listIncidents).toHaveBeenCalledWith(DEMO_CLUSTER_ID, expect.any(AbortSignal));
+    const firstTool = registerTool.mock.calls.at(-1)![1];
+    screen.getByRole("button", { name: "Next page" }).focus();
+    await user.keyboard("{Enter}");
+    await screen.findByRole("link", { name: /View incident · orders/ });
+    expect(firstTool.signal.aborted).toBe(true);
+    expect(screen.getByRole("combobox", { name: "Status" })).toHaveValue("diagnosing");
+    expect(screen.getByRole("combobox", { name: /Incident update date/ })).toHaveValue("2026-07-27");
+    const tool = registerTool.mock.calls.at(-1)![0];
+    expect(await tool.execute({}, { signal: new AbortController().signal })).toMatchObject({
+      has_more: false,
+      incidents: [{ id: last.items[0].incident.id }],
+    });
+    expect(listIncidents).toHaveBeenLastCalledWith(
+      DEMO_CLUSTER_ID, expect.any(AbortSignal), { cursor: first.next_cursor, limit: 50 },
+    );
+    await user.click(screen.getByRole("button", { name: "Previous page" }));
+    expect(await screen.findByText("No matches on this page")).toBeVisible();
+    expect(listIncidents).toHaveBeenLastCalledWith(DEMO_CLUSTER_ID, expect.any(AbortSignal));
+  });
+
+  it("prevents cursor cycles, preserves absent owner choices and resets paging with the workspace", async () => {
+    const first = { ...phase1Incidents, next_cursor: "next" };
+    const repeated = { ...first, items: [first.items[1]] };
+    listIncidents.mockImplementation(async (_, _signal, options) =>
+      options?.cursor ? repeated : first,
+    );
+    const user = userEvent.setup();
+    const view = render(page());
+    await screen.findByRole("link", { name: /orders/ });
+    const owner = screen.getByRole("combobox", { name: "Owner" });
+    await user.selectOptions(owner, "messaging-platform");
+    await user.click(screen.getByRole("button", { name: "Next page" }));
+    expect(await screen.findByText("Page incomplete. Refresh to try again.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Next page" })).toBeDisabled();
+    expect(owner).toHaveValue("messaging-platform");
+    identity = "tenant/operator-b/cluster";
+    view.rerender(page());
+    await screen.findByRole("link", { name: /orders/ });
+    expect(screen.getByRole("combobox", { name: "Owner" })).toHaveValue("all");
+    expect(listIncidents).toHaveBeenLastCalledWith(DEMO_CLUSTER_ID, expect.any(AbortSignal));
+  });
+
+  it("separates empty, incomplete and denied pages and revokes the previous tool", async () => {
+    vi.stubGlobal("isSecureContext", true);
+    Object.defineProperty(document, "modelContext", { configurable: true, value: { registerTool } });
+    const user = userEvent.setup();
+    listIncidents
+      .mockResolvedValueOnce({ ...phase1Incidents, items: [], partial: true })
+      .mockResolvedValueOnce({ ...phase1Incidents, items: [] })
+      .mockResolvedValueOnce({ ...phase1Incidents, next_cursor: "next" })
+      .mockRejectedValueOnce(new ApiError(403, "scope_denied", "private detail"));
+    const view = render(page());
+    expect(await screen.findByText("Page incomplete. Refresh to try again.")).toBeVisible();
+    expect(screen.queryByText("No incidents yet")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("No incidents yet")).toBeVisible();
+    identity = "tenant/operator-b/cluster";
+    view.rerender(page());
+    await screen.findByRole("link", { name: /orders/ });
+    const registration = registerTool.mock.calls.at(-1)![1];
+    await user.click(screen.getByRole("button", { name: "Next page" }));
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(screen.queryByRole("listitem")).not.toBeInTheDocument();
+    expect(screen.queryByText("private detail")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Previous page" })).not.toBeInTheDocument();
+    expect(registration.signal.aborted).toBe(true);
+    expect(registerTool.mock.calls.at(-1)![1].signal.aborted).toBe(true);
+  });
+
+  it("clears visible rows if the tool observes lost access before the next refresh", async () => {
+    vi.stubGlobal("isSecureContext", true);
+    Object.defineProperty(document, "modelContext", { configurable: true, value: { registerTool } });
+    render(page());
+    await screen.findByRole("link", { name: /orders/ });
+    const [tool, registration] = registerTool.mock.calls.at(-1)!;
+    listIncidents.mockRejectedValueOnce(new ApiError(403, "scope_denied", "private detail"));
+    await act(async () => {
+      await expect(tool.execute({}, { signal: new AbortController().signal }))
+        .rejects.toThrow("Access to the current page scope is denied.");
+    });
+    expect(screen.getByRole("alert")).toBeVisible();
+    expect(screen.queryByRole("listitem")).not.toBeInTheDocument();
+    expect(screen.queryByText("2 / 2 incidents")).not.toBeInTheDocument();
+    expect(registration.signal.aborted).toBe(true);
+  });
+
   it("keeps the manual timeline usable without WebMCP, with real local dates, filters and accessible detail links", async () => {
     window.localStorage.setItem(
       "rocketmq-sre-operator-preferences.v1",
@@ -114,6 +229,8 @@ describe("incident queue", () => {
     );
     const rows = screen.getAllByRole("listitem");
     expect(rows).toHaveLength(2);
+    expect(screen.getByText(/All dates · Asia\/Shanghai/)).toBeVisible();
+    expect(screen.getByText(/Last successful read/)).toHaveTextContent("16:42");
     expect(within(rows[0]).getByText("16:42")).toBeInTheDocument();
     expect(within(rows[0]).getByText("Partial evidence")).toBeInTheDocument();
     expect(within(rows[1]).getByText("Stale evidence")).toBeInTheDocument();
