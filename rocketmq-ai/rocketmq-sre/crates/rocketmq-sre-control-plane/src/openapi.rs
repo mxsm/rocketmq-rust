@@ -197,6 +197,7 @@ mod tests {
         "/v1/models/status",
         "/v1/openapi.json",
         "/v1/operations/analytics",
+        "/v1/operations/duty-queue/incidents",
         "/v1/operations/reports",
         "/v1/operations/shift-handoff",
         "/v1/postmortems/{id}",
@@ -239,6 +240,68 @@ mod tests {
 
         assert_eq!(actual, required);
         assert!(actual.iter().all(|path| !path.starts_with("/internal/")));
+    }
+
+    #[test]
+    fn duty_incidents_require_nullable_quality_without_changing_the_legacy_list() {
+        let document = document();
+        let paths = &document["paths"];
+        assert_eq!(
+            paths["/v1/incidents"]["get"]["responses"]["200"]["$ref"],
+            "#/components/responses/WorkflowPage"
+        );
+        let path = &paths["/v1/operations/duty-queue/incidents"];
+        assert_eq!(path.as_object().unwrap().len(), 1);
+        let read = &path["get"];
+        assert_eq!(read["operationId"], "listDutyIncidents");
+        assert_eq!(read["security"][0]["oidc"], serde_json::json!(["rocketmq:read"]));
+        assert_eq!(read["parameters"][0]["$ref"], "#/components/parameters/ClusterId");
+        assert_eq!(document["components"]["parameters"]["ClusterId"]["required"], true);
+        assert_eq!(read["parameters"][1]["name"], "limit");
+        assert_eq!(
+            read["parameters"][1]["schema"],
+            serde_json::json!({"type":"integer","minimum":1,"maximum":200,"default":50})
+        );
+        assert_eq!(read["parameters"][2]["name"], "cursor");
+        assert_eq!(read["parameters"][2]["schema"], serde_json::json!({"type":"string"}));
+        let response = |status: &str| &read["responses"][status]["content"]["application/json"]["schema"]["$ref"];
+        assert_eq!(response("200"), "#/components/schemas/DutyIncidentPage");
+        assert_eq!(response("409"), "#/components/schemas/ErrorEnvelope");
+
+        let schemas = &document["components"]["schemas"];
+        let page = &schemas["DutyIncidentPage"]["properties"];
+        assert_eq!(page["schema_version"]["const"], "rocketmq-sre.duty-incidents.v1");
+        assert_eq!(page["items"]["items"]["$ref"], "#/components/schemas/DutyIncidentRow");
+        assert_eq!(
+            schemas["DutyIncidentRow"]["properties"]["incident"]["$ref"],
+            "#/components/schemas/Incident"
+        );
+        for (name, fields) in [
+            ("DutyIncidentPage", &["first_cursor", "next_cursor"][..]),
+            ("DutyIncidentRow", &["diagnosis_summary"][..]),
+            (
+                "DutyDiagnosisSummary",
+                &[
+                    "revision_count",
+                    "latest_diagnosis_partial",
+                    "observed_at",
+                    "valid_until",
+                ][..],
+            ),
+        ] {
+            let schema = &schemas[name];
+            let required = schema["required"].as_array().unwrap();
+            for field in schema["properties"].as_object().unwrap().keys() {
+                let optional = name == "DutyIncidentPage" && field == "first_cursor";
+                assert_eq!(required.iter().any(|item| item == field), !optional, "{name}.{field}");
+            }
+            for field in fields {
+                assert_eq!(
+                    schema["properties"][*field]["anyOf"][1]["type"], "null",
+                    "{name}.{field}"
+                );
+            }
+        }
     }
 
     #[test]

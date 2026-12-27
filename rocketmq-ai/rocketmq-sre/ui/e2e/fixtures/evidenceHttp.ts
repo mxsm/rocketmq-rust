@@ -73,18 +73,18 @@ export class EvidenceHttpFixture {
     ) => ResponseFixture | undefined,
   ) {}
 
-  async install(initialUser = oidcUser()) {
+  async install(initialUser = oidcUser(), locale = "en-US") {
     this.sessions.set(initialUser.access_token, initialUser);
     const authority = new URL("/oidc", this.baseURL).href;
     await this.page.addInitScript(
-      ({ authority, initialUser }) => {
+      ({ authority, initialUser, locale }) => {
         sessionStorage.setItem(
           `oidc.user:${authority}:sre-http-regression`,
           JSON.stringify(initialUser),
         );
         localStorage.setItem(
           "rocketmq-sre-operator-preferences.v1",
-          JSON.stringify({ locale: "en-US", timeZone: "UTC", theme: "dark" }),
+          JSON.stringify({ locale, timeZone: "UTC", theme: "dark" }),
         );
         const target = window as unknown as FixtureWindow;
         target.__sreHttpSignals = [];
@@ -114,7 +114,7 @@ export class EvidenceHttpFixture {
           return original(input, init);
         };
       },
-      { authority, initialUser },
+      { authority, initialUser, locale },
     );
 
     // Only this E2E project wraps the application's actual manager instance.

@@ -36,7 +36,28 @@ export function routeUrl(route: string, http = false) {
   return route + "?" + params;
 }
 
-export async function installWebMcpData(page: Page, baseURL: string) {
+export const dutyPath = "/v1/operations/duty-queue/incidents";
+export function dutyPage() {
+  const timestamp = Date.now();
+  return {
+    schema_version: "rocketmq-sre.duty-incidents.v1",
+    observed_at: new Date(timestamp).toISOString(),
+    expires_at: new Date(timestamp + 120_000).toISOString(),
+    partial: false, warnings: [], first_cursor: "duty.start", next_cursor: null,
+    items: phase1Incidents.items.map(({ incident }, i) => ({
+      incident,
+      diagnosis_summary: {
+        revision_count: i === 0 ? 2 : 1,
+        latest_diagnosis_partial: i !== 0,
+        observed_at: new Date(timestamp - 60_000).toISOString(),
+        valid_until: new Date(timestamp + 240_000).toISOString(),
+        source_gaps: [],
+      },
+    })),
+  };
+}
+
+export async function installWebMcpData(page: Page, baseURL: string, locale = "en-US") {
   const user = oidcUser("synthetic-reader", demoClusters.map(cluster => cluster.id));
   user.profile.rocketmq_tenant = DEMO_TENANT_ID;
   user.profile.roles.push("operator", "approver", "model-governance", "rocketmq:onboard");
@@ -44,6 +65,8 @@ export async function installWebMcpData(page: Page, baseURL: string) {
     const { pathname } = call.url;
     if (call.method === "GET") {
       if (pathname === "/v1/clusters") return { body: demoClusters };
+      if (pathname === dutyPath && call.url.searchParams.get("cluster_id") === DEMO_CLUSTER_ID)
+        return { body: dutyPage() };
       if (pathname === "/v1/incidents" && call.url.searchParams.get("cluster_id") === DEMO_CLUSTER_ID)
         return { body: phase1Incidents };
       if (pathname === "/v1/incidents/" + incidentId + "/shift-handoffs") {
@@ -90,7 +113,7 @@ export async function installWebMcpData(page: Page, baseURL: string) {
       return { body: readiness };
     }
   });
-  await fixture.install(user);
+  await fixture.install(user, locale);
   await page.route("**/webmcp-policy.json", route => route.fulfill({ json: { enabled: true,
     domains: ["duty", "investigations", "changes", "reliability", "knowledge", "settings"], tenants: [DEMO_TENANT_ID] } }));
   return fixture;

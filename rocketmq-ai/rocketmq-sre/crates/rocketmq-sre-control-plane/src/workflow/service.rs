@@ -52,13 +52,18 @@ use crate::auth::AuthContext;
 /// Persistent, read-only product workflow facade.
 #[derive(Clone)]
 pub(crate) struct WorkflowService {
+    pub(crate) duty: super::duty::DutyIncidents,
     repository: PostgresRepository,
     events: WorkflowEventBus,
 }
 
 impl WorkflowService {
     pub(crate) fn new(repository: PostgresRepository, events: WorkflowEventBus) -> Self {
-        Self { repository, events }
+        Self {
+            duty: super::duty::DutyIncidents::new(repository.clone()),
+            repository,
+            events,
+        }
     }
 
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<WorkflowStreamEvent> {

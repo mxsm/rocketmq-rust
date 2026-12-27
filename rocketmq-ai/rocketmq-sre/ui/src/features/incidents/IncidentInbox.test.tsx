@@ -3,8 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError } from "@/api/client";
-import type { CollectionEnvelope, IncidentView, WorkflowListOptions } from "@/api/types";
+import { ApiError, type SreApi } from "@/api/client";
+import type { CollectionEnvelope, DutyIncidentPage, IncidentView, WorkflowListOptions } from "@/api/types";
 import {
   DEMO_CLUSTER_ID,
   DEMO_TENANT_ID,
@@ -33,7 +33,9 @@ const listIncidents =
       options?: WorkflowListOptions,
     ) => Promise<CollectionEnvelope<IncidentView>>
   >();
-const api = { listIncidents };
+const listDutyIncidents = vi.fn<NonNullable<SreApi["listDutyIncidents"]>>();
+const getIncident = vi.fn();
+const api: Pick<SreApi, "listIncidents" | "listDutyIncidents" | "getIncident"> = { listIncidents, getIncident };
 let allowed: boolean;
 let identity: string;
 vi.mock("@/auth/AuthContext", () => ({
@@ -81,6 +83,9 @@ function page() {
 beforeEach(() => {
   allowed = true;
   identity = "tenant/operator-a/cluster";
+  delete api.listDutyIncidents;
+  listDutyIncidents.mockReset();
+  getIncident.mockReset();
   listIncidents.mockReset().mockResolvedValue(structuredClone(phase1Incidents));
   registerTool.mockReset().mockResolvedValue(undefined);
   window.localStorage.clear();
@@ -91,9 +96,154 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   Reflect.deleteProperty(document, "modelContext");
   vi.unstubAllGlobals();
   window.localStorage.clear();
+});
+
+function dutyPage(): DutyIncidentPage {
+  const now = Date.now();
+  return {
+    schema_version: "rocketmq-sre.duty-incidents.v1",
+    observed_at: new Date(now).toISOString(),
+    expires_at: new Date(now + 60_000).toISOString(),
+    partial: false, warnings: [], next_cursor: null,
+    items: [{
+      incident: phase1Incidents.items[0].incident,
+      diagnosis_summary: {
+        revision_count: 2,
+        latest_diagnosis_partial: false,
+        observed_at: new Date(now - 1_000).toISOString(),
+        valid_until: new Date(now + 10_000).toISOString(),
+        source_gaps: [],
+      },
+    }],
+  };
+}
+
+describe("duty incident summaries", () => {
+  beforeEach(() => {
+    api.listDutyIncidents = listDutyIncidents;
+    vi.stubGlobal("isSecureContext", true);
+    Object.defineProperty(document, "modelContext", { configurable: true, value: { registerTool } });
+  });
+
+  it("renders 2, zero and unknown from one batch with no detail reads, and refuses unknown v1 flags", async () => {
+    const batch = dutyPage();
+    const incident = phase1Incidents.items[1].incident;
+    batch.items.push(
+      { incident, diagnosis_summary: {
+        revision_count: 0, latest_diagnosis_partial: null, observed_at: null, valid_until: null, source_gaps: [],
+      } },
+      { incident: { ...incident, id: "missing" }, diagnosis_summary: null },
+      { incident: { ...incident, id: "gap" }, diagnosis_summary: {
+        revision_count: null, latest_diagnosis_partial: null, observed_at: null, valid_until: null,
+        source_gaps: ["internal-only"],
+      } },
+      { incident: { ...incident, id: "foreign", tenant_id: "another" }, diagnosis_summary: null },
+      { incident: { ...incident, id: "wrong", cluster_id: "another" }, diagnosis_summary: null },
+    );
+    listDutyIncidents.mockResolvedValue(batch);
+    render(page());
+    expect(await screen.findByText("Diagnosis revisions")).toHaveTextContent("Diagnosis revisions 2");
+    expect(screen.getByText("No revisions")).toHaveTextContent("No revisions 0");
+    expect(screen.getAllByText("Revision count unknown")).toHaveLength(2);
+    expect(screen.queryByText("internal-only")).not.toBeInTheDocument();
+    expect(screen.queryByText("Stale evidence")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+    expect(listDutyIncidents).toHaveBeenCalledTimes(1);
+    const tool = registerTool.mock.calls.at(-1)![0];
+    await expect(tool.execute({}, { signal: new AbortController().signal }))
+      .rejects.toThrow("The scoped incident queue is unavailable.");
+    expect(listIncidents).not.toHaveBeenCalled();
+    expect(getIncident).not.toHaveBeenCalled();
+  });
+
+  it("expires quality and the page without another request or using alert timestamps", async () => {
+    vi.useFakeTimers();
+    const batch = dutyPage();
+    listDutyIncidents.mockResolvedValue(batch);
+    await act(async () => { render(page()); });
+    expect(screen.getByText("Diagnosis revisions")).toHaveTextContent("Diagnosis revisions 2");
+    const [tool, registration] = registerTool.mock.calls.at(-1)!;
+    expect(await tool.execute({}, { signal: new AbortController().signal })).toEqual({
+      observed_at: batch.observed_at, partial: false, has_more: false,
+      incidents: [{ id: batch.items[0].incident.id, severity: "critical",
+        status: batch.items[0].incident.status, updated_at: batch.items[0].incident.updated_at,
+        partial: false, stale: false }],
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(screen.getByText("Diagnosis revisions")).toHaveTextContent("Diagnosis revisions 2");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(screen.getByText("Revision count unknown")).toBeVisible();
+    expect(screen.getByText("Stale evidence")).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(49_999); });
+    expect(screen.queryByRole("listitem")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeVisible();
+    expect(registration.signal.aborted).toBe(true);
+    expect(listDutyIncidents).toHaveBeenCalledTimes(2);
+  });
+
+  it("pins page one for tool reads and return navigation, without a second initial request", async () => {
+    const first = { ...dutyPage(), first_cursor: "duty.start", next_cursor: "duty.next" };
+    const next = { ...first, items: [], next_cursor: null };
+    listDutyIncidents.mockImplementation(async (_cluster, _signal, options) =>
+      options?.cursor === "duty.next" ? next : first,
+    );
+    const user = userEvent.setup();
+    render(page());
+    await screen.findByText("Diagnosis revisions");
+    expect(listDutyIncidents).toHaveBeenCalledTimes(1);
+    await registerTool.mock.calls.at(-1)![0].execute({}, { signal: new AbortController().signal });
+    await user.click(screen.getByRole("button", { name: "Next page" }));
+    expect(await screen.findByText("No matches on this page")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Previous page" }));
+    await screen.findByText("Diagnosis revisions");
+    expect(listDutyIncidents.mock.calls.map(([, , options]) => options?.cursor))
+      .toEqual([undefined, "duty.start", "duty.next", "duty.start"]);
+    listDutyIncidents.mockRejectedValueOnce(new ApiError(404, "missing", "private"));
+    await user.click(screen.getByRole("button", { name: "Next page" }));
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(listIncidents).not.toHaveBeenCalled();
+  });
+
+  it("discards the old snapshot on 409, restarts on page one and clears rows on revocation", async () => {
+    const batch = { ...dutyPage(), next_cursor: "duty.next" };
+    listDutyIncidents.mockResolvedValueOnce(batch)
+      .mockRejectedValueOnce(new ApiError(409, "expired", "private"))
+      .mockResolvedValueOnce(batch)
+      .mockRejectedValueOnce(new ApiError(403, "denied", "private"));
+    const user = userEvent.setup();
+    render(page());
+    await user.click(await screen.findByRole("button", { name: "Next page" }));
+    expect(await screen.findByText(/snapshot has expired/)).toBeVisible();
+    expect(screen.queryByRole("listitem")).not.toBeInTheDocument();
+    expect(listDutyIncidents).toHaveBeenLastCalledWith(
+      DEMO_CLUSTER_ID, expect.any(AbortSignal), { cursor: "duty.next", limit: 50 },
+    );
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await screen.findByText("Diagnosis revisions");
+    expect(listDutyIncidents.mock.calls.at(-1)?.[2]?.cursor).toBeUndefined();
+    await user.click(screen.getByRole("button", { name: "Next page" }));
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(screen.queryByRole("listitem")).not.toBeInTheDocument();
+    expect(listIncidents).not.toHaveBeenCalled();
+  });
+
+  it.each([404, 405])("keeps legacy cursors separate on initial HTTP %s", async (status) => {
+    listDutyIncidents.mockRejectedValue(new ApiError(status, "missing", "private"));
+    listIncidents.mockResolvedValueOnce({ ...phase1Incidents, next_cursor: "legacy" });
+    const user = userEvent.setup();
+    render(page());
+    expect(await screen.findAllByText("Revision count unknown")).toHaveLength(2);
+    await user.click(screen.getByRole("button", { name: "Next page" }));
+    expect(listIncidents).toHaveBeenLastCalledWith(
+      DEMO_CLUSTER_ID, expect.any(AbortSignal), { cursor: "legacy", limit: 50 },
+    );
+    expect(listDutyIncidents).toHaveBeenCalledTimes(1);
+    expect(getIncident).not.toHaveBeenCalled();
+  });
 });
 
 describe("incident queue", () => {

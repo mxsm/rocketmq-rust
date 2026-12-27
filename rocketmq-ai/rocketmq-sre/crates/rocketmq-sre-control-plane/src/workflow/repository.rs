@@ -1905,7 +1905,7 @@ fn investigation_from_row(row: &PgRow) -> Result<Investigation, ControlPlaneRequ
     })
 }
 
-fn incident_from_row(row: &PgRow) -> Result<Incident, ControlPlaneRequestFailure> {
+pub(super) fn incident_from_row(row: &PgRow) -> Result<Incident, ControlPlaneRequestFailure> {
     let occurrence_count: i32 = row.try_get("occurrence_count")?;
     Ok(Incident {
         id: IncidentId::from_uuid(row.try_get("id")?),
