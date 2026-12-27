@@ -16,19 +16,24 @@ export function extendWorkflowPagination(document) {
   }
 }
 
+const ref = (name) => ({ $ref: `#/components/schemas/${name}` });
+const object = (required, optional = {}) => ({
+  type: "object", additionalProperties: false, required: Object.keys(required),
+  properties: { ...required, ...optional },
+});
+const nullable = (schema) => ({ anyOf: [schema, { type: "null" }] });
+const timestamp = { type: "string", format: "date-time" };
+const strings = { type: "array", items: { type: "string" } };
+const response = (name, description) => ({
+  description, content: { "application/json": { schema: ref(name) } },
+});
+const error = response("ErrorEnvelope", "Sanitized request refusal");
+
 // The duty page has a snapshot cursor and an explicit nullable summary.
 // Neither belongs to the legacy WorkflowPage contract.
 export function extendDutyIncidents(document, incidentSchema) {
   const schemas = document.components.schemas;
   importWorkflowSchema(schemas, "Incident", incidentSchema);
-  const ref = (name) => ({ $ref: `#/components/schemas/${name}` });
-  const object = (required, optional = {}) => ({
-    type: "object", additionalProperties: false, required: Object.keys(required),
-    properties: { ...required, ...optional },
-  });
-  const nullable = (schema) => ({ anyOf: [schema, { type: "null" }] });
-  const timestamp = { type: "string", format: "date-time" };
-  const strings = { type: "array", items: { type: "string" } };
   schemas.DutyDiagnosisSummary = object({
     revision_count: {
       ...nullable({ type: "integer", minimum: 0 }),
@@ -66,10 +71,6 @@ export function extendDutyIncidents(document, incidentSchema) {
       description: "Opaque cursor to replay the first page of this frozen snapshot. Omitting the request cursor starts a new snapshot.",
     },
   });
-  const response = (name, description) => ({
-    description, content: { "application/json": { schema: ref(name) } },
-  });
-  const error = response("ErrorEnvelope", "Sanitized request refusal");
   document.paths["/v1/operations/duty-queue/incidents"] = {
     get: {
       operationId: "listDutyIncidents",
@@ -89,6 +90,75 @@ export function extendDutyIncidents(document, incidentSchema) {
         400: error, 401: error, 403: error, 404: error,
         409: response("ErrorEnvelope", "Snapshot unavailable. Start a new read without a cursor."),
         503: error,
+      },
+    },
+  };
+  extendDutyQueue(document);
+}
+
+function extendDutyQueue(document) {
+  const schemas = document.components.schemas;
+  const options = (...values) => ({ type: "string", enum: values });
+  const query = (name, schema, description) => ({ name, in: "query", required: false, schema, description });
+  const id = { type: "string", format: "uuid" };
+  const view = options("overview", "incidents");
+  const mode = options("all", "follow", "absolute", "calendar");
+  const severity = options("critical", "error", "warning", "info");
+  const status = options("new", "open", "collecting", "diagnosing", "needs_evidence", "monitoring",
+    "resolved", "escalated", "closed", "promoted");
+  const filter = { type: "string", minLength: 1, maxLength: 512 };
+  const group = options("critical_unacked", "ack_overdue", "resolve_overdue", "unacked", "needs_evidence", "other", "history");
+  const carry_over = {
+    type: "boolean",
+    description: "An active critical unacknowledged or overdue incident last updated before the window.",
+  };
+  schemas.DutyQueueCount = object({
+    group, carry_over, total: { type: "integer", minimum: 0 },
+  });
+  schemas.DutyQueueRow = object({
+    id, kind: options("incident", "investigation"), group, carry_over,
+    title: { type: "string" }, status, owner: nullable({ type: "string" }),
+    severity: nullable(severity), resource: nullable({ type: "string" }),
+    updated_at: timestamp, due_at: nullable(timestamp), diagnosis_summary: nullable(ref("DutyDiagnosisSummary")),
+  });
+  schemas.DutyQueuePage = object({
+    schema_version: { const: "rocketmq-sre.duty-queue.v1" },
+    cluster_id: id, view, mode, history: { type: "boolean" }, observed_at: timestamp,
+    window_start: nullable(timestamp), window_end: nullable(timestamp),
+    counts: {
+      type: "array", items: ref("DutyQueueCount"),
+      description: "Disjoint counts across all authorized matches before the page limit, split by carry-over.",
+    },
+    items: { type: "array", maxItems: 200, items: ref("DutyQueueRow") },
+    partial: { type: "boolean", description: "More matches exist than this first page can show." },
+    next_cursor: { ...nullable({ type: "string" }), description: "Always null for this first-page query." },
+    warnings: strings,
+  });
+  document.paths["/v1/operations/duty-queue"] = {
+    get: {
+      operationId: "listDutyQueue",
+      summary: "Read the prioritized duty queue for one authorized cluster",
+      description: "Counts and rows share one server snapshot. Active results exclude merged and suppressed incidents. Explicit windows filter update times using current status. Narrow the filters when partial is true.",
+      security: [{ oidc: ["rocketmq:read"] }],
+      parameters: [
+        { $ref: "#/components/parameters/ClusterId" },
+        query("limit", { type: "integer", minimum: 1, maximum: 200 }, "Defaults to 8 for overview and 50 for incidents."),
+        query("view", { ...view, default: "overview" }, "Overview includes investigations."),
+        query("mode", { ...mode, default: "all" }, "Follow covers the latest 24 hours. Supply both from and to only in absolute or calendar mode."),
+        query("from", timestamp, "Inclusive start. Required in absolute and calendar modes."),
+        query("to", timestamp, "Required end, inclusive in absolute mode and exclusive in calendar mode."),
+        query("owner", filter, "Exact incident owner. Assignment alone does not acknowledge an incident."),
+        query("resource", filter, "Exact resource key."),
+        query("severity", severity, "Incident severity. Investigations have no severity."),
+        query("status", status, "Exact workflow status within the selected view and history setting."),
+        query("history", { type: "boolean", default: false }, "Select only resolved or escalated incidents and closed or promoted investigations. No carry-over."),
+      ],
+      responses: {
+        200: {
+          ...response("DutyQueuePage", "Authorized duty counts and first page"),
+          headers: { "Cache-Control": { schema: { const: "private, no-store" } } },
+        },
+        400: error, 401: error, 403: error, 503: error,
       },
     },
   };

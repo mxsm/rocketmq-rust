@@ -22,7 +22,8 @@ use super::*;
 use crate::ControlPlaneError;
 use crate::workflow::repository::incident_from_row;
 
-pub(super) const SQL: &str = "
+pub(super) const SQL: &str = concat!(
+    "
 WITH authorized AS MATERIALIZED (
     SELECT i.id, i.tenant_id, i.cluster_id, i.title, i.resource, i.symptom_family,
            i.fingerprint, i.status, i.severity, i.owner_name, i.occurrence_count,
@@ -30,29 +31,12 @@ WITH authorized AS MATERIALIZED (
     FROM sre_incidents i
     WHERE i.tenant_id = $1 AND i.cluster_id = $2
     ORDER BY i.created_at DESC, i.id DESC LIMIT $3
-), latest AS MATERIALIZED (
-    SELECT DISTINCT ON (r.incident_id) r.incident_id, r.id, r.evidence_ids,
-           r.rule_result->>'pack_id' AS pack_id, r.rule_result->>'pack_version' AS pack_version,
-           r.partial, count(*) OVER (PARTITION BY r.incident_id) AS revisions
-    FROM authorized a JOIN diagnosis_revisions r ON r.incident_id = a.id
-    ORDER BY r.incident_id, r.revision DESC
-), quality AS (
-    SELECT d.incident_id, count(e.id) AS visible, min(e.observed_at) AS oldest,
-           max(e.observed_at) AS newest, min(e.expires_at) AS retained_until,
-           bool_or(e.partial OR e.coverage <> 'available') AS incomplete
-    FROM latest d CROSS JOIN LATERAL unnest(d.evidence_ids[1:256]) AS ref(evidence_id)
-    JOIN evidence_snapshots e ON e.id = ref.evidence_id AND e.tenant_id = $1 AND e.cluster_id = $2
-      AND (e.expires_at IS NULL OR e.expires_at > statement_timestamp())
-    WHERE EXISTS (SELECT 1 FROM evidence_links l WHERE l.incident_id = d.incident_id AND l.evidence_id = e.id)
-    GROUP BY d.incident_id
-)
-SELECT a.*, statement_timestamp() AS watermark,
-       coalesce(d.revisions, 0) AS revisions, d.id AS revision_id, d.partial AS diagnosis_partial,
-       d.pack_id, d.pack_version, cardinality(d.evidence_ids) AS refs,
-       q.visible, q.oldest, q.newest, q.retained_until, q.incomplete
-FROM authorized a LEFT JOIN latest d ON d.incident_id = a.id
-LEFT JOIN quality q ON q.incident_id = a.id
-ORDER BY a.created_at DESC, a.id DESC";
+),",
+    include_str!("quality.sql"),
+    "SELECT a.*, statement_timestamp() AS watermark, summary.*
+     FROM authorized a JOIN diagnosis summary ON summary.incident_id = a.id
+     ORDER BY a.created_at DESC, a.id DESC"
+);
 
 pub(super) async fn load(
     repo: &PostgresRepository,
@@ -75,43 +59,7 @@ pub(super) async fn load(
     let registry = full_registry().map_err(|_| ControlPlaneError::configuration("diagnostic registry rejected"))?;
     for row in rows {
         let incident = incident_from_row(&row)?;
-        let count = u64::try_from(row.try_get::<i64, _>("revisions")?).ok();
-        let mut summary = DutyDiagnosisSummary {
-            revision_count: count,
-            ..Default::default()
-        };
-        let visible = row.try_get::<Option<i64>, _>("visible")?.unwrap_or_default();
-        let refs = i64::from(row.try_get::<Option<i32>, _>("refs")?.unwrap_or_default());
-        if count == Some(0) {
-            summary.source_gaps.push("no_diagnosis");
-        } else if refs == 0 || refs != visible {
-            summary.source_gaps.push("evidence_unavailable");
-        } else if row.try_get::<DateTime<Utc>, _>("newest")? > now {
-            summary.source_gaps.push("observation_in_future");
-        } else {
-            let pack = row.try_get::<Option<String>, _>("pack_id")?;
-            let version = row.try_get::<Option<String>, _>("pack_version")?;
-            let age = pack
-                .as_deref()
-                .and_then(|id| registry.resolve(id))
-                .filter(|p| version.as_ref() == Some(&p.version().to_string()))
-                .and_then(|p| i64::try_from(p.max_evidence_freshness_seconds()).ok());
-            // The oldest referenced observation limits the collective result.
-            // Retention can only shorten snapshot access, never extend freshness.
-            let observed: DateTime<Utc> = row.try_get("oldest")?;
-            summary.observed_at = Some(observed);
-            summary.valid_until = age
-                .and_then(chrono::Duration::try_seconds)
-                .and_then(|d| observed.checked_add_signed(d));
-            if summary.valid_until.is_none() {
-                summary.source_gaps.push("unknown_freshness_policy");
-            } else {
-                summary.latest_diagnosis_partial = row.try_get("diagnosis_partial")?;
-                if row.try_get::<bool, _>("incomplete")? {
-                    summary.source_gaps.push("incomplete_evidence");
-                }
-            }
-        }
+        let summary = project_summary(&row, &registry, now)?;
         let revision_id = if summary.observed_at.is_some() {
             row.try_get("revision_id")?
         } else {
@@ -130,6 +78,51 @@ pub(super) async fn load(
         }
     }
     Ok(snapshot)
+}
+
+pub(super) fn project_summary(
+    row: &sqlx::postgres::PgRow,
+    registry: &rocketmq_sre_core::diagnostics::DiagnosticPackRegistry,
+    now: DateTime<Utc>,
+) -> Result<DutyDiagnosisSummary, ControlPlaneRequestFailure> {
+    let count = u64::try_from(row.try_get::<i64, _>("revisions")?).ok();
+    let mut summary = DutyDiagnosisSummary {
+        revision_count: count,
+        ..Default::default()
+    };
+    let visible = row.try_get::<Option<i64>, _>("visible")?.unwrap_or_default();
+    let refs = i64::from(row.try_get::<Option<i32>, _>("refs")?.unwrap_or_default());
+    if count == Some(0) {
+        summary.source_gaps.push("no_diagnosis");
+    } else if refs == 0 || refs != visible {
+        summary.source_gaps.push("evidence_unavailable");
+    } else if row.try_get::<DateTime<Utc>, _>("newest")? > now {
+        summary.source_gaps.push("observation_in_future");
+    } else {
+        let pack = row.try_get::<Option<String>, _>("pack_id")?;
+        let version = row.try_get::<Option<String>, _>("pack_version")?;
+        let age = pack
+            .as_deref()
+            .and_then(|id| registry.resolve(id))
+            .filter(|p| version.as_ref() == Some(&p.version().to_string()))
+            .and_then(|p| i64::try_from(p.max_evidence_freshness_seconds()).ok());
+        // The oldest referenced observation limits the collective result.
+        // Retention can only shorten snapshot access, never extend freshness.
+        let observed: DateTime<Utc> = row.try_get("oldest")?;
+        summary.observed_at = Some(observed);
+        summary.valid_until = age
+            .and_then(chrono::Duration::try_seconds)
+            .and_then(|d| observed.checked_add_signed(d));
+        if summary.valid_until.is_none() {
+            summary.source_gaps.push("unknown_freshness_policy");
+        } else {
+            summary.latest_diagnosis_partial = row.try_get("diagnosis_partial")?;
+            if row.try_get::<bool, _>("incomplete")? {
+                summary.source_gaps.push("incomplete_evidence");
+            }
+        }
+    }
+    Ok(summary)
 }
 
 // No object-level grant revision exists. Revalidate the frozen page and its

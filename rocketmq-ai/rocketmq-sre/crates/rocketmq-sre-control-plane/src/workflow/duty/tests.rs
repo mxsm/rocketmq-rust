@@ -21,6 +21,8 @@ use uuid::Uuid;
 use super::*;
 use crate::workflow::WorkflowListQuery;
 
+mod queue;
+
 async fn database() -> PostgresRepository {
     let url = std::env::var("ROCKETMQ_SRE_TEST_DATABASE_URL").expect("explicit isolated PostgreSQL required");
     PostgresRepository::connect(&url, 2).await.unwrap()

@@ -3284,6 +3284,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/operations/duty-queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the prioritized duty queue for one authorized cluster
+         * @description Counts and rows share one server snapshot. Active results exclude merged and suppressed incidents. Explicit windows filter update times using current status. Narrow the filters when partial is true.
+         */
+        get: operations["listDutyQueue"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -13375,6 +13395,56 @@ export interface components {
         };
         /** @description A completed revision or a historical queued dispatch. Verify the incident ID and revision owner before use. If the outcome is uncertain, read the authorized incident without replaying the POST. */
         DiagnosisReceipt: components["schemas"]["DiagnosisResponse"] | components["schemas"]["DiagnosisDispatch"];
+        DutyQueueCount: {
+            /** @enum {string} */
+            group: "critical_unacked" | "ack_overdue" | "resolve_overdue" | "unacked" | "needs_evidence" | "other" | "history";
+            /** @description An active critical unacknowledged or overdue incident last updated before the window. */
+            carry_over: boolean;
+            total: number;
+        };
+        DutyQueueRow: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            kind: "incident" | "investigation";
+            /** @enum {string} */
+            group: "critical_unacked" | "ack_overdue" | "resolve_overdue" | "unacked" | "needs_evidence" | "other" | "history";
+            /** @description An active critical unacknowledged or overdue incident last updated before the window. */
+            carry_over: boolean;
+            title: string;
+            /** @enum {string} */
+            status: "new" | "open" | "collecting" | "diagnosing" | "needs_evidence" | "monitoring" | "resolved" | "escalated" | "closed" | "promoted";
+            owner: string | null;
+            severity: ("critical" | "error" | "warning" | "info") | null;
+            resource: string | null;
+            /** Format: date-time */
+            updated_at: string;
+            due_at: string | null;
+            diagnosis_summary: components["schemas"]["DutyDiagnosisSummary"] | null;
+        };
+        DutyQueuePage: {
+            /** @constant */
+            schema_version: "rocketmq-sre.duty-queue.v1";
+            /** Format: uuid */
+            cluster_id: string;
+            /** @enum {string} */
+            view: "overview" | "incidents";
+            /** @enum {string} */
+            mode: "all" | "follow" | "absolute" | "calendar";
+            history: boolean;
+            /** Format: date-time */
+            observed_at: string;
+            window_start: string | null;
+            window_end: string | null;
+            /** @description Disjoint counts across all authorized matches before the page limit, split by carry-over. */
+            counts: components["schemas"]["DutyQueueCount"][];
+            items: components["schemas"]["DutyQueueRow"][];
+            /** @description More matches exist than this first page can show. */
+            partial: boolean;
+            /** @description Always null for this first-page query. */
+            next_cursor: string | null;
+            warnings: string[];
+        };
     };
     responses: {
         /** @description Successful scoped response */
@@ -26158,6 +26228,85 @@ export interface operations {
             };
             /** @description Snapshot unavailable. Start a new read without a cursor. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    listDutyQueue: {
+        parameters: {
+            query: {
+                cluster_id: components["parameters"]["ClusterId"];
+                /** @description Defaults to 8 for overview and 50 for incidents. */
+                limit?: number;
+                /** @description Overview includes investigations. */
+                view?: "overview" | "incidents";
+                /** @description Follow covers the latest 24 hours. Supply both from and to only in absolute or calendar mode. */
+                mode?: "all" | "follow" | "absolute" | "calendar";
+                /** @description Inclusive start. Required in absolute and calendar modes. */
+                from?: string;
+                /** @description Required end, inclusive in absolute mode and exclusive in calendar mode. */
+                to?: string;
+                /** @description Exact incident owner. Assignment alone does not acknowledge an incident. */
+                owner?: string;
+                /** @description Exact resource key. */
+                resource?: string;
+                /** @description Incident severity. Investigations have no severity. */
+                severity?: "critical" | "error" | "warning" | "info";
+                /** @description Exact workflow status within the selected view and history setting. */
+                status?: "new" | "open" | "collecting" | "diagnosing" | "needs_evidence" | "monitoring" | "resolved" | "escalated" | "closed" | "promoted";
+                /** @description Select only resolved or escalated incidents and closed or promoted investigations. No carry-over. */
+                history?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authorized duty counts and first page */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DutyQueuePage"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
