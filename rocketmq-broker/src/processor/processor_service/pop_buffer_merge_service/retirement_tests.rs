@@ -275,7 +275,7 @@ impl PutMessageHook for TimerFieldsRecorder {
 }
 
 fn assert_recoverable_ack_subset(messages: &[StoredMessage], expected: &PopCheckPointWrapper, acknowledged_bits: i32) {
-    let mut checkpoints = std::collections::BTreeMap::new();
+    let mut checkpoints = std::collections::HashMap::new();
     for message in messages {
         if message.properties.get(MessageConst::PROPERTY_TAGS).unwrap() == PopAckConstants::CK_TAG {
             let checkpoint: PopCheckPoint = serde_json::from_slice(message.body.as_ref().unwrap()).unwrap();
@@ -300,14 +300,7 @@ fn assert_recoverable_ack_subset(messages: &[StoredMessage], expected: &PopCheck
             PopAckConstants::CK_TAG => continue,
             _ => panic!("unexpected isolated revive record"),
         };
-        let key = PopCheckPointWrapper::build_merge_key(
-            &ack.topic,
-            &ack.consumer_group,
-            ack.queue_id,
-            ack.start_offset,
-            ack.pop_time,
-            ack.broker_name.as_str(),
-        );
+        let key = PopCheckpointKey::from_ack(&ack);
         // These are the six coordinates consumed by PopReviveService. A real
         // append with a different key is not a recoverable ACK for this CK.
         assert_eq!(
@@ -568,10 +561,7 @@ async fn retirement_rechecks_ack_received_after_the_scan_selected_its_candidate(
         assert!(is_ck_done_for_finish(&candidate));
         candidate_ready.send(()).unwrap();
         wait_ack.await.unwrap();
-        let retired = fixture
-            .merge
-            .retire_checkpoint(candidate.get_merge_key(), &candidate)
-            .is_some();
+        let retired = fixture.merge.retire_checkpoint(&candidate).is_some();
         let queued = fixture.merge.scan_commit_offset().await;
         (retired, queued)
     };
@@ -599,10 +589,7 @@ async fn retirement_rechecks_ack_received_after_the_scan_selected_its_candidate(
         .context
         .offsets
         .query_offset(&wrapper.ck.cid, &wrapper.ck.topic, 0);
-    let retired_after_durability = fixture
-        .merge
-        .retire_checkpoint(wrapper.get_merge_key(), &wrapper)
-        .is_some();
+    let retired_after_durability = fixture.merge.retire_checkpoint(&wrapper).is_some();
     let remaining = fixture.merge.scan_commit_offset().await;
     let after = fixture
         .merge

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 pub(crate) mod pop_buffer_merge_service;
+mod pop_checkpoint_key;
 pub(super) mod pop_revive_service;
 
 pub(crate) use pop_revive_service::PopReviveService;
