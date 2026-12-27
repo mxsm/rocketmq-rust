@@ -589,7 +589,7 @@ async fn operation_close_at_spawn_returns_the_exact_cell_and_source_free_cancell
 }
 
 #[tokio::test]
-async fn retired_resume_executor_returns_the_exact_cell_and_source_free_cancelled_outcome() {
+async fn retired_executor_returns_original_cell_and_resume_finishes_cancelled() {
     let (job, completion, wait_released, _entered, _executions) = probe_job(512, RequestOrdering::Concurrent, None);
     let cell = Arc::new(ResumeJobCell::new(job));
     cell.release_wait_permit();
