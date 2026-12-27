@@ -756,7 +756,8 @@ pub trait ConsumerOffsetControl: Send + Sync {
     /// # Arguments
     ///
     /// * `message_queues` - The queues whose current offsets are to be committed.
-    /// * `persist` - When `true`, the committed offsets are persisted to the broker.
+    /// * `persist` - When `true`, request persistence for the selected queues through the configured
+    ///   offset store. By default, broadcasting uses a local file and clustering uses the broker.
     async fn commit_with_set(&self, message_queues: HashSet<MessageQueue>, persist: bool);
 
     /// Reads the committed offset for `message_queue`.

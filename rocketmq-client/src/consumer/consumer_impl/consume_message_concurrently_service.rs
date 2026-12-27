@@ -573,15 +573,14 @@ impl ConsumeMessageServiceTrait for ConsumeMessageConcurrentlyService {
             return;
         }
 
-        let consume_batch_size = self.consumer_config.consume_message_batch_max_size;
-        if msgs.len() <= consume_batch_size as usize {
+        let consume_batch_size = self.consumer_config.consume_message_batch_max_size.max(1) as usize;
+        if msgs.len() <= consume_batch_size {
             self.schedule_consume_request(msgs, process_queue, message_queue, dispatch_to_consume)
                 .await;
         } else {
-            for chunk in msgs
-                .chunks(consume_batch_size as usize)
-                .map(<[Arc<StoredMessage>]>::to_vec)
-            {
+            let mut msgs = msgs.into_iter();
+            while !msgs.as_slice().is_empty() {
+                let chunk = msgs.by_ref().take(consume_batch_size).collect();
                 self.schedule_consume_request(chunk, process_queue.clone(), message_queue.clone(), dispatch_to_consume)
                     .await;
             }
@@ -615,8 +614,8 @@ impl ConsumeMessageConcurrentlyService {
         let request = ConsumeRequest {
             msgs,
             message_listener: self.message_listener.clone(),
-            process_queue: process_queue.clone(),
-            message_queue: message_queue.clone(),
+            process_queue,
+            message_queue,
             dispatch_to_consume,
             consumer_group: self.consumer_group.clone(),
             default_mqpush_consumer_impl: self.consumer_impl(),

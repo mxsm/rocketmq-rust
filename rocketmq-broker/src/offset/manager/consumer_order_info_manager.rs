@@ -514,15 +514,17 @@ impl OrderInfo {
         self.offset_list[0] + self.offset_list[offset_index]
     }
 
-    /// Checks if the offset at the given index is not acknowledged.
+    /// Checks whether the acknowledgement bit at the given index is clear.
     ///
     /// # Arguments
     ///
-    /// * `offset_index` - The index of the offset to check.
+    /// * `offset_index` - The index of the acknowledgement bit to check.
     ///
     /// # Returns
     ///
-    /// `true` if the offset is not acknowledged, `false` otherwise.
+    /// Returns `true` when `offset_index` is below 64 and the corresponding
+    /// acknowledgement bit is clear. Returns `false` for a set bit or an index
+    /// of 64 or greater. This check does not inspect the length of `offset_list`.
     pub fn is_not_ack(&self, offset_index: usize) -> bool {
         if offset_index >= 64 {
             return false;
