@@ -190,6 +190,47 @@ async fn send_results_use_the_producer_namespace_even_on_a_shared_client() {
 }
 
 #[tokio::test]
+async fn recall_uses_the_producer_namespace_for_routing_and_the_broker_request() {
+    use rocketmq_model::common::producer::recall_message_handle::HandleV1;
+    use rocketmq_protocol::protocol::header::recall_message_response_header::RecallMessageResponseHeader;
+
+    let fixture = TargetedRouteFixture::start().await;
+    let mut config = fixture.producer.client_config_snapshot();
+    config.set_namespace("tenant".into());
+    let producer = DefaultMQProducer::builder(fixture.runtime.clone())
+        .client_config(config)
+        .producer_group("recall-group")
+        .build();
+    let inner = producer.default_mq_producer_impl().unwrap();
+    inner.store_state(ProducerState::Running, Ordering::SeqCst);
+    inner.bind_client_instance(&fixture.instance).unwrap();
+    let processor = fixture.processor.clone();
+    // The unregistered producer also queries the default route on a cache miss.
+    processor
+        .responses
+        .lock()
+        .unwrap()
+        .push_back(RemotingCommand::create_response_command_with_code(
+            ResponseCode::TopicNotExist,
+        ));
+
+    let mut response =
+        RemotingCommand::create_success_response_command_with_header(RecallMessageResponseHeader::new("id"));
+    response.try_make_custom_header_to_net().unwrap();
+    processor.primary_responses.lock().unwrap().push_back(response);
+    let handle = HandleV1::build_handle("tenant%Orders", "broker-a", "1707111111111", "id");
+    let result = producer.recall_message("Orders", handle).await;
+    fixture.shutdown().await;
+
+    assert_eq!(result.unwrap(), "id");
+    let header = processor.send_requests.lock().unwrap()[0]
+        .decode_command_custom_header::<RecallMessageRequestHeader>()
+        .unwrap();
+    assert_eq!(header.topic().as_str(), "tenant%Orders");
+    assert_eq!(processor.topics.lock().unwrap()[0], "tenant%Orders");
+}
+
+#[tokio::test]
 async fn targeted_queue_send_loads_a_cold_route_and_reuses_the_cached_address() {
     let fixture = TargetedRouteFixture::start().await;
     fixture.accept_send(2);

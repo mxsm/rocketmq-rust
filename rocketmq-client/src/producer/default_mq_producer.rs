@@ -2357,7 +2357,7 @@ impl MessageProducer for DefaultMQProducer {
         self.default_mqproducer_impl
             .as_ref()
             .ok_or(ClientError::not_initialized("DefaultMQProducerImpl not initialized"))?
-            .recall_message(topic, recall_handle)
+            .recall_message(self.with_namespace(topic), recall_handle)
             .await
     }
 }
