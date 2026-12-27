@@ -82,7 +82,7 @@ Run all commands from `rocketmq-dashboard/rocketmq-dashboard-gpui/`.
 For routine changes, format intended files, compile the affected target, and select relevant behavior tests:
 
 ```bash
-cargo fmt --all -- --check
+cargo fmt -p rocketmq-dashboard-gpui -- --check
 cargo check
 cargo test test_name
 ```
