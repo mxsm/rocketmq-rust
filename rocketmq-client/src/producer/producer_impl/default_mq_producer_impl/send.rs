@@ -238,19 +238,22 @@ impl DefaultMQProducerImpl {
         let future = async move {
             if deadline.is_expired() {
                 Self::notify_callback_exception(&send_callback_clone, &Self::async_send_rejected_error("call timeout"));
-                return Ok(None);
+                return;
             }
 
-            producer_impl
+            if let Err(error) = producer_impl
                 .send_select_impl(
                     msg,
                     selector,
                     arg,
                     CommunicationMode::Async,
-                    send_callback_clone,
+                    send_callback_clone.clone(),
                     deadline,
                 )
                 .await
+            {
+                Self::notify_callback_exception(&send_callback_clone, &error);
+            }
         };
         self.execute_async_message_send(future, send_callback, deadline, msg_len)
             .await
@@ -429,8 +432,7 @@ impl DefaultMQProducerImpl {
         msg_len: usize,
     ) -> crate::ClientResult<()>
     where
-        F: Future + Send + 'static,
-        F::Output: Send + 'static,
+        F: Future<Output = ()> + Send + 'static,
     {
         let runtime = self.runtime_snapshot();
         let is_enable_backpressure_for_async_mode = runtime.producer_config.enable_backpressure_for_async_mode();

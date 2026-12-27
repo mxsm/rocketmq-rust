@@ -222,6 +222,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(client):** Use the client message ID when a consumer rebuilds a retry message with a missing or blank origin ID ([#15440](https://github.com/mxsm/rocketmq-rust/issues/15440)).
 - **fix(store):** Record the last timer source the enqueue stage read, so the timer enqueue latency metric and the POP revive timer lag check report the real delay in milliseconds instead of always 0 ([#15573](https://github.com/mxsm/rocketmq-rust/issues/15573)).
 - **fix(client):** Apply the producer namespace to the recall topic so the route lookup and broker request match the scheduled message ([#16161](https://github.com/mxsm/rocketmq-rust/issues/16161)).
+- **fix(client):** Report validation and queue selection failures to the callback of an accepted `send_with_selector_callback_timeout` call ([#16241](https://github.com/mxsm/rocketmq-rust/issues/16241)).
 - **fix(client):** Remove the producer namespace from the topic in synchronous and asynchronous send results, including when producers share a client ([#15704](https://github.com/mxsm/rocketmq-rust/issues/15704)).
 - **fix(client):** Remove endpoint-derived namespace prefixes from LitePull and Classic Pull result topics and report the resolved namespace to LitePull consume hooks ([#15748](https://github.com/mxsm/rocketmq-rust/issues/15748)).
 - **fix(client):** Keep the LitePull consume offset at the next undelivered message when the poll queue rejects a batch ([#15814](https://github.com/mxsm/rocketmq-rust/issues/15814)).
