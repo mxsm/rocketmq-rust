@@ -1935,6 +1935,41 @@ mod tests {
             .await
             .expect("single outbox row");
         assert_eq!(outbox_count, 1);
+
+        // The regular incident path deduplicates across observations, independently
+        // of both the source sequence and the worker claim token.
+        let mut event = fixture_event(tenant_id, cluster_id, Utc::now());
+        let mut transaction = repository.pool.begin().await.unwrap();
+        for (sequence, status) in [
+            (1, AlertStatus::Firing),
+            (2, AlertStatus::Firing),
+            (3, AlertStatus::Resolved),
+        ] {
+            event.sequence = sequence;
+            event.status = status;
+            enqueue_incident_notifications(
+                &mut transaction,
+                &event,
+                incident_id,
+                &[target_id],
+                "http://localhost:3004",
+            )
+            .await
+            .unwrap();
+        }
+        let keys: Vec<String> = sqlx::query_scalar(
+            "SELECT delivery_key FROM notification_outbox WHERE tenant_id = $1 AND incident_id = $2
+             AND id <> $3 ORDER BY delivery_key",
+        )
+        .bind(tenant_id.as_uuid())
+        .bind(incident_id.as_uuid())
+        .bind(delivery.id.as_uuid())
+        .fetch_all(&mut *transaction)
+        .await
+        .unwrap();
+        let prefix = format!("incident:{incident_id}:target:{target_id}:severity:critical:status");
+        assert_eq!(keys, [format!("{prefix}:firing"), format!("{prefix}:resolved")]);
+        transaction.rollback().await.unwrap();
         fixture.close().await;
     }
 
