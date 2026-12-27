@@ -310,13 +310,18 @@ async fn running_is_published_only_after_async_start_initialization() {
     assert_eq!(producer.service_state(), ServiceState::Running);
 }
 
-#[test]
-fn request_cause_from_error_uses_typed_error() {
+#[tokio::test]
+async fn request_wait_preserves_an_early_send_failure_and_its_typed_cause() {
     let source = ClientError::from_shared(Arc::new(rocketmq_error::Error::caused_by(
         &rocketmq_error::TRANSPORT_CONNECTION_FAILED,
         std::io::Error::other("send failed"),
     )));
-    let error = DefaultMQProducerImpl::request_cause_from_error(&source);
+    let future = Arc::new(RequestResponseFuture::new("id".into(), 3_000, None));
+    DefaultMQProducerImpl::request_send_callback(future.clone()).on_exception(&source);
+
+    let error = DefaultMQProducerImpl::wait_response(3_000, future, 0)
+        .await
+        .unwrap_err();
 
     assert_error(&error, &rocketmq_error::PROTOCOL_RESPONSE_FAILED);
     assert_context_field(

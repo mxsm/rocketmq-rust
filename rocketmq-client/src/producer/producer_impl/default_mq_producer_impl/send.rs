@@ -1130,6 +1130,16 @@ impl DefaultMQProducerImpl {
         self.client_instance()?.mq_admin_impl.view_message(topic, msg_id).await
     }
 
+    pub(super) fn request_send_callback(future: Arc<RequestResponseFuture>) -> ArcSendCallback {
+        Arc::new(move |result: Option<&SendResult>, err: Option<&ClientError>| {
+            if result.is_some() {
+                future.set_send_request_ok(true);
+            } else if let Some(error) = err {
+                future.fail_send(Self::request_cause_from_error(error));
+            }
+        })
+    }
+
     async fn check_request_send(
         &self,
         correlation_id: &str,
@@ -1161,26 +1171,14 @@ impl DefaultMQProducerImpl {
         self.request_future_holder
             .put_request(correlation_id.to_string(), request_response_future.clone())
             .await;
-        let request_response_future_inner = request_response_future.clone();
-        let send_callback = move |result: Option<&SendResult>, err: Option<&ClientError>| {
-            if result.is_some() {
-                request_response_future_inner.set_send_request_ok(true);
-                return;
-            }
-            if let Some(error) = err {
-                request_response_future_inner.set_send_request_ok(false);
-                request_response_future_inner.put_response_message(None);
-                request_response_future_inner.set_cause(Self::request_cause_from_error(error));
-            }
-        };
-        let topic = msg.topic().clone();
+
         let send_result = self
             .send_select_impl(
                 Outgoing::Single(msg),
                 selector,
                 arg,
                 CommunicationMode::Async,
-                Some(Arc::new(send_callback)),
+                Some(Self::request_send_callback(request_response_future.clone())),
                 deadline,
             )
             .await;
@@ -1193,9 +1191,7 @@ impl DefaultMQProducerImpl {
                 return Err(error);
             }
         };
-        let result = self
-            .wait_response(&topic, timeout, request_response_future, remaining_timeout)
-            .await;
+        let result = Self::wait_response(timeout, request_response_future, remaining_timeout).await;
 
         self.request_future_holder.remove_request(correlation_id.as_str()).await;
         result
@@ -1262,26 +1258,14 @@ impl DefaultMQProducerImpl {
         self.request_future_holder
             .put_request(correlation_id.to_string(), request_response_future.clone())
             .await;
-        let request_response_future_inner = request_response_future.clone();
-        let send_callback = move |result: Option<&SendResult>, err: Option<&ClientError>| {
-            if result.is_some() {
-                request_response_future_inner.set_send_request_ok(true);
-                return;
-            }
-            if let Some(error) = err {
-                request_response_future_inner.set_send_request_ok(false);
-                request_response_future_inner.put_response_message(None);
-                request_response_future_inner.set_cause(Self::request_cause_from_error(error));
-            }
-        };
-        let topic = msg.topic().clone();
+
         let runtime = self.runtime_snapshot();
         let send_result = self
             .send_kernel_impl_with_runtime(
                 &mut Outgoing::Single(msg),
                 &mq,
                 CommunicationMode::Async,
-                Some(Arc::new(send_callback)),
+                Some(Self::request_send_callback(request_response_future.clone())),
                 None,
                 deadline,
                 &runtime,
@@ -1297,9 +1281,7 @@ impl DefaultMQProducerImpl {
                 return Err(error);
             }
         };
-        let result = self
-            .wait_response(&topic, timeout, request_response_future, remaining_timeout)
-            .await;
+        let result = Self::wait_response(timeout, request_response_future, remaining_timeout).await;
 
         self.request_future_holder.remove_request(correlation_id.as_str()).await;
         result
@@ -1395,28 +1377,16 @@ impl DefaultMQProducerImpl {
         let begin_timestamp = Instant::now();
         self.prepare_send_request(&mut msg, timeout).await?;
         let correlation_id = Self::request_correlation_id(&msg)?;
-        let topic = msg.topic().clone();
         let request_response_future = Arc::new(RequestResponseFuture::new(correlation_id.clone(), timeout, None));
         self.request_future_holder
             .put_request(correlation_id.to_string(), request_response_future.clone())
             .await;
-        let request_response_future_inner = request_response_future.clone();
-        let send_callback = move |result: Option<&SendResult>, err: Option<&ClientError>| {
-            if result.is_some() {
-                request_response_future_inner.set_send_request_ok(true);
-                return;
-            }
-            if let Some(error) = err {
-                //request_response_future_inner.set_send_request_ok(false);
-                request_response_future_inner.put_response_message(None);
-                request_response_future_inner.set_cause(Self::request_cause_from_error(error));
-            }
-        };
+
         let send_result = self
             .send_default_impl(
                 &mut Outgoing::Single(msg),
                 CommunicationMode::Async,
-                Some(Arc::new(send_callback)),
+                Some(Self::request_send_callback(request_response_future.clone())),
                 deadline,
             )
             .await;
@@ -1431,17 +1401,13 @@ impl DefaultMQProducerImpl {
             }
         };
 
-        let result = self
-            .wait_response(&topic, timeout, request_response_future, remaining_timeout)
-            .await;
+        let result = Self::wait_response(timeout, request_response_future, remaining_timeout).await;
 
         self.request_future_holder.remove_request(correlation_id.as_str()).await;
         result
     }
 
     pub(super) async fn wait_response(
-        &self,
-        topic: &CheetahString,
         timeout: u64,
         request_response_future: Arc<RequestResponseFuture>,
         remaining_timeout: u64,
@@ -1454,14 +1420,13 @@ impl DefaultMQProducerImpl {
             Ok(response_message)
         } else if request_response_future.is_send_request_ok().await {
             Err(crate::ClientError::timeout("send request message", timeout))
+        } else if let Some(cause) = request_response_future.get_cause() {
+            Err((*cause).clone())
         } else {
-            Err(mq_client_err!(format!(
-                "send request message to <{}> fail, {}",
-                topic,
-                request_response_future
-                    .get_cause()
-                    .map_or("".to_string(), |cause| { cause.to_string() })
-            )))
+            Err(ClientError::response_process_failed(
+                "request_response_callback",
+                "send failed",
+            ))
         }
     }
 

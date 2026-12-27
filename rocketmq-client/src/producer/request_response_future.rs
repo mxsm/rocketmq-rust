@@ -101,6 +101,9 @@ impl RequestResponseFuture {
         if let Some(reply) = self.get_response_msg() {
             return Some(reply);
         }
+        if !self.send_request_ok.load(Ordering::Acquire) {
+            return None;
+        }
         match tokio::time::timeout(timeout, notified).await {
             Ok(_) => self.get_response_msg(),
             Err(_) => {
@@ -108,6 +111,12 @@ impl RequestResponseFuture {
                 None
             }
         }
+    }
+
+    pub(super) fn fail_send(&self, cause: ClientError) {
+        self.set_cause(cause);
+        self.set_send_request_ok(false);
+        self.notify.notify_waiters();
     }
 
     pub fn put_response_message(&self, response_msg: Option<Box<StoredMessage>>) {
