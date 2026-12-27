@@ -68,6 +68,8 @@ pub(super) enum UnifiedEventPayload {
         labels: BTreeMap<String, String>,
         #[serde(default)]
         evidence_ids: Vec<EvidenceId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        starts_at: Option<DateTime<Utc>>,
         sequence: u64,
     },
     ManualIssue {
@@ -220,6 +222,7 @@ impl UnifiedEventEntryRequest {
                 summary,
                 labels,
                 evidence_ids,
+                starts_at,
                 sequence,
             } => IntegrationEventRequest {
                 cluster_id: self.cluster_id,
@@ -234,6 +237,7 @@ impl UnifiedEventEntryRequest {
                 summary: summary.clone(),
                 labels: labels.clone(),
                 evidence_ids: evidence_ids.clone(),
+                starts_at: *starts_at,
                 sequence: *sequence,
                 occurred_at: self.effective_occurred_at(),
             }
@@ -320,6 +324,7 @@ impl UnifiedEventEntryRequest {
             summary,
             labels,
             evidence_ids,
+            starts_at,
             sequence,
         } = &self.payload
         else {
@@ -338,6 +343,7 @@ impl UnifiedEventEntryRequest {
             summary: summary.clone(),
             labels: labels.clone(),
             evidence_ids: evidence_ids.clone(),
+            starts_at: *starts_at,
             sequence: *sequence,
             occurred_at: self.effective_occurred_at(),
         })
@@ -386,6 +392,7 @@ mod tests {
             summary: "Broker unavailable".to_owned(),
             labels: BTreeMap::new(),
             evidence_ids: Vec::new(),
+            starts_at: None,
             sequence: 1,
         });
         let manual = request(UnifiedEventPayload::ManualIssue {
@@ -439,6 +446,7 @@ mod tests {
             summary: "Broker unavailable".to_owned(),
             labels,
             evidence_ids: Vec::new(),
+            starts_at: None,
             sequence: 42,
         });
         let encoded = serde_json::to_value(&first).expect("request JSON");

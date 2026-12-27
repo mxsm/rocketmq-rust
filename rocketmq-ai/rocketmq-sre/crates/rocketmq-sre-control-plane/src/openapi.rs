@@ -784,6 +784,15 @@ mod tests {
             paths["/v1/integrations/alertmanager/events"]["post"]["x-max-body-bytes"],
             262_144
         );
+        for path in [
+            "/v1/integrations/alertmanager/events",
+            "/v1/integrations/events",
+            "/v1/event-entries",
+        ] {
+            let variants = &paths[path]["post"]["responses"]["200"]["content"];
+            assert!(variants["application/json"]["schema"].is_object());
+            assert!(variants["application/vnd.rocketmq-sre.alert-ingestion.v2+json"]["schema"].is_object());
+        }
         assert_eq!(
             paths["/v1/integrations/events"]["post"]["requestBody"]["content"]["application/json"]["schema"]["$ref"],
             "#/components/schemas/IntegrationEventRequest"

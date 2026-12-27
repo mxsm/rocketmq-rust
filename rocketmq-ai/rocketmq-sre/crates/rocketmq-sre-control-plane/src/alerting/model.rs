@@ -142,6 +142,7 @@ pub(crate) struct IntegrationEventRequest {
     #[serde(default)]
     pub evidence_ids: Vec<rocketmq_sre_contracts::EvidenceId>,
     pub sequence: u64,
+    pub starts_at: Option<DateTime<Utc>>,
     pub occurred_at: DateTime<Utc>,
 }
 
@@ -203,6 +204,29 @@ pub(crate) struct AlertIngestionReceipt {
     pub severity: AlertSeverity,
     pub partial: bool,
     pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReceiptOutcome {
+    Linked,
+    Unmatched,
+    Historical,
+    Replayed,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct AlertOccurrenceReceipt {
+    pub schema_version: &'static str,
+    pub occurrence_id: uuid::Uuid,
+    pub outcome: ReceiptOutcome,
+    pub original_outcome: ReceiptOutcome,
+    pub created: bool,
+    pub recurrence: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incident_id: Option<IncidentId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<uuid::Uuid>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -295,12 +319,6 @@ pub(super) struct CorrelationResult {
     pub occurrence_count: u32,
     pub owner: String,
     pub severity: AlertSeverity,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct StoredAlert {
-    pub event: AlertEvent,
-    pub persisted_id: rocketmq_sre_contracts::AlertEventId,
 }
 
 // Contains private endpoint and receipt material. Never derive Debug.
@@ -551,6 +569,7 @@ mod tests {
             summary: "Broker unavailable".into(),
             labels: BTreeMap::new(),
             evidence_ids: Vec::new(),
+            starts_at: None,
             sequence: 1,
             occurred_at: Utc::now(),
         };

@@ -56,7 +56,6 @@ use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
 use crate::ControlPlaneRequestFailure;
-use crate::alerting::AlertIngestionReceipt;
 use crate::alerting::AlertmanagerWebhook;
 use crate::alerting::IncidentNoteRequest;
 use crate::alerting::IncidentTopologyView;
@@ -112,7 +111,6 @@ use crate::workflow::InvestigationView;
 use crate::workflow::PromoteInvestigationRequest;
 use crate::workflow::RecommendationDispositionRequest;
 use crate::workflow::UnifiedEventEntryRequest;
-use crate::workflow::UnifiedEventEntryResult;
 use crate::workflow::UnifiedEventEntryService;
 use crate::workflow::WorkflowListQuery;
 use crate::workflow::WorkflowPage;
@@ -812,42 +810,90 @@ async fn get_incident(
     state.workflow.incident(&auth, parse_incident_id(&id)?).await.map(Json)
 }
 
+const ALERT_RECEIPT_V2: &str = "application/vnd.rocketmq-sre.alert-ingestion.v2+json";
+
+// Only an explicit, unambiguous media type opts into the new write path.
+// Do not downgrade an unsupported or mixed vendor request to v1.
+fn alert_receipt_v2(headers: &HeaderMap) -> Result<bool, ControlPlaneRequestFailure> {
+    let values = headers.get_all(header::ACCEPT);
+    let mut vendor = false;
+    for value in &values {
+        let accept = value.to_str().map_err(|_| unsupported_alert_receipt())?.trim();
+        if accept.eq_ignore_ascii_case(ALERT_RECEIPT_V2) {
+            vendor = true;
+        } else if accept
+            .to_ascii_lowercase()
+            .contains("application/vnd.rocketmq-sre.alert-ingestion")
+        {
+            return Err(unsupported_alert_receipt());
+        }
+    }
+    if vendor && values.iter().count() != 1 {
+        return Err(unsupported_alert_receipt());
+    }
+    Ok(vendor)
+}
+
+fn unsupported_alert_receipt() -> ControlPlaneRequestFailure {
+    ControlPlaneRequestFailure::validation(
+        "unsupported_alert_receipt",
+        "use one supported alert receipt media type",
+    )
+}
+
+fn alert_receipt_response(receipt: impl Serialize, media_type: &'static str) -> Response {
+    (
+        [(header::CONTENT_TYPE, media_type), (header::VARY, "Accept")],
+        Json(receipt),
+    )
+        .into_response()
+}
+
 async fn ingest_alertmanager(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(request): Json<AlertmanagerWebhook>,
-) -> Result<Json<Vec<AlertIngestionReceipt>>, ControlPlaneRequestFailure> {
+) -> Result<Response, ControlPlaneRequestFailure> {
     let auth = state.auth.authorize(&headers, Some(request.cluster_id)).await?;
-    state
-        .alerting
-        .ingest_alertmanager(&auth, &request, correlation_id(&headers))
-        .await
-        .map(Json)
+    let id = correlation_id(&headers);
+    if alert_receipt_v2(&headers)? {
+        let receipts = state.alerting.ingest_alertmanager_v2(&auth, &request, id).await?;
+        return Ok(alert_receipt_response(receipts, ALERT_RECEIPT_V2));
+    }
+    let receipts = state.alerting.ingest_alertmanager(&auth, &request, id).await?;
+    Ok(alert_receipt_response(receipts, "application/json"))
 }
 
 async fn ingest_integration_event(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(request): Json<IntegrationEventRequest>,
-) -> Result<Json<AlertIngestionReceipt>, ControlPlaneRequestFailure> {
+) -> Result<Response, ControlPlaneRequestFailure> {
     let auth = state.auth.authorize(&headers, Some(request.cluster_id)).await?;
-    state
-        .alerting
-        .ingest_integration_event(&auth, &request, correlation_id(&headers))
-        .await
-        .map(Json)
+    let id = correlation_id(&headers);
+    if alert_receipt_v2(&headers)? {
+        let receipt = state.alerting.ingest_integration_v2(&auth, &request, id, None).await?;
+        return Ok(alert_receipt_response(receipt, ALERT_RECEIPT_V2));
+    }
+    let receipt = state.alerting.ingest_integration_event(&auth, &request, id).await?;
+    Ok(alert_receipt_response(receipt, "application/json"))
 }
 
 async fn ingest_unified_event_entry(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(request): Json<UnifiedEventEntryRequest>,
-) -> Result<Json<UnifiedEventEntryResult>, ControlPlaneRequestFailure> {
+) -> Result<Response, ControlPlaneRequestFailure> {
     let auth = state.auth.authorize(&headers, Some(request.cluster_id)).await?;
-    UnifiedEventEntryService::new(state.repository.clone(), state.workflow.clone(), state.alerting.clone())
-        .ingest(&auth, &request, correlation_id(&headers))
-        .await
-        .map(Json)
+    let service =
+        UnifiedEventEntryService::new(state.repository.clone(), state.workflow.clone(), state.alerting.clone());
+    let id = correlation_id(&headers);
+    if alert_receipt_v2(&headers)? {
+        let receipt = service.ingest_alert_v2(&auth, &request, id).await?;
+        return Ok(alert_receipt_response(receipt, ALERT_RECEIPT_V2));
+    }
+    let receipt = service.ingest(&auth, &request, id).await?;
+    Ok(alert_receipt_response(receipt, "application/json"))
 }
 
 async fn get_incident_timeline(
@@ -1303,6 +1349,30 @@ fn parse_recommendation_id(value: &str) -> Result<RecommendationId, ControlPlane
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alert_receipt_requires_an_explicit_supported_media_type() {
+        let mut headers = HeaderMap::new();
+        assert!(!alert_receipt_v2(&headers).unwrap());
+        for ordinary in ["*/*", "application/json", "application/json, */*;q=0.8"] {
+            headers.insert(header::ACCEPT, ordinary.parse().unwrap());
+            assert!(!alert_receipt_v2(&headers).unwrap());
+        }
+        headers.insert(header::ACCEPT, ALERT_RECEIPT_V2.parse().unwrap());
+        assert!(alert_receipt_v2(&headers).unwrap());
+        let response = alert_receipt_response(json!([]), ALERT_RECEIPT_V2);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], ALERT_RECEIPT_V2);
+        assert_eq!(response.headers()[header::VARY], "Accept");
+        headers.append(header::ACCEPT, "application/json".parse().unwrap());
+        assert!(alert_receipt_v2(&headers).is_err());
+        for invalid in [format!("{ALERT_RECEIPT_V2};q=0"), ALERT_RECEIPT_V2.replace("v2", "v3")] {
+            headers.insert(header::ACCEPT, invalid.parse().unwrap());
+            assert_eq!(
+                alert_receipt_v2(&headers).unwrap_err().code(),
+                "unsupported_alert_receipt"
+            );
+        }
+    }
 
     #[test]
     fn message_identifier_is_pseudonymized_and_control_characters_are_rejected() {

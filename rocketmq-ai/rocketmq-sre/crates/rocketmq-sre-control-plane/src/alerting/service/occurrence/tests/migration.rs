@@ -18,6 +18,8 @@ use super::*;
 use crate::alerting::service::occurrence::shadow::record;
 use crate::workflow::WorkflowEventBus;
 
+mod atomic;
+
 struct Fixture {
     admin: sqlx::PgPool,
     db: PostgresRepository,
@@ -210,7 +212,7 @@ async fn postgres_shadow_migration_keeps_legacy_ids_without_guessing_cycles_or_r
 #[tokio::test]
 #[ignore = "requires ROCKETMQ_SRE_TEST_DATABASE_URL pointing to an isolated PostgreSQL database"]
 async fn postgres_shadow_service_opt_in_shares_legacy_receipts_without_duplicate_correlation_or_notification() {
-    let f = Fixture::new(79).await;
+    let f = Fixture::new(82).await;
     let pool = &f.db.pool;
     let workflow = WorkflowService::new(f.db.clone(), WorkflowEventBus::new(16));
     let service = AlertingService::new(f.db.clone(), workflow).unwrap();
@@ -275,7 +277,7 @@ async fn postgres_shadow_service_opt_in_shares_legacy_receipts_without_duplicate
 #[tokio::test]
 #[ignore = "requires ROCKETMQ_SRE_TEST_DATABASE_URL pointing to an isolated PostgreSQL database"]
 async fn postgres_shadow_generation_lock_does_not_block_legacy_batch_or_disable_future_capture() {
-    let f = Fixture::new(79).await;
+    let f = Fixture::new(82).await;
     f.enable().await;
     let workflow = WorkflowService::new(f.db.clone(), WorkflowEventBus::new(16));
     let service = AlertingService::new(f.db.clone(), workflow).unwrap();

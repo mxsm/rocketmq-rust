@@ -82,6 +82,7 @@ async fn five_event_sources_create_replay_and_isolate_workflow_targets() {
                 summary: "Broker readiness failed".to_owned(),
                 labels: BTreeMap::from([("owner".to_owned(), "messaging".to_owned())]),
                 evidence_ids: Vec::new(),
+                starts_at: None,
                 sequence: 1,
             },
         },

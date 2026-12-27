@@ -45,6 +45,8 @@ use event_entry_model::EventEntryWorkflowTarget;
 pub(crate) use event_entry_model::UnifiedEventEntryRequest;
 pub(crate) use event_entry_model::UnifiedEventEntryResult;
 use event_entry_model::UnifiedEventPayload;
+pub(crate) use event_entry_repository::AlertEntry;
+pub(crate) use event_entry_repository::ExistingAlertEntry;
 pub(crate) use event_entry_service::UnifiedEventEntryService;
 pub(crate) use events::WorkflowEventBus;
 pub(crate) use events::WorkflowStreamEvent;

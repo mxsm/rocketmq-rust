@@ -66,7 +66,27 @@ const MAX_CHANGE_EVENTS: i64 = 64;
 const MAX_NOTIFICATION_TARGETS: i64 = 8;
 const NOTIFICATION_MAX_ATTEMPTS: u16 = 4;
 
+pub(super) enum CorrelationOrigin {
+    Legacy,
+    Occurrence {
+        id: Uuid,
+        cycle: String,
+        prior: Option<IncidentId>,
+        same_cycle: bool,
+    },
+}
+
+impl CorrelationOrigin {
+    fn recurrence_key(&self, event: &AlertEvent) -> String {
+        match self {
+            Self::Legacy => event.id.to_string(),
+            Self::Occurrence { cycle, .. } => format!("{}:{cycle}", event.id),
+        }
+    }
+}
+
 impl PostgresRepository {
+    #[cfg(test)]
     pub(super) async fn correlate_alert(
         &self,
         auth: &AuthContext,
@@ -75,9 +95,32 @@ impl PostgresRepository {
         correlation_id: CorrelationId,
         public_base_url: &str,
     ) -> Result<CorrelationResult, ControlPlaneRequestFailure> {
-        enforce_auth_scope(auth, event.tenant_id, event.cluster_id)?;
         let mut transaction = self.pool.begin().await?;
-        ensure_cluster_scope(&mut transaction, auth.tenant_id, event.cluster_id).await?;
+        let result = Self::correlate_alert_in(
+            &mut transaction,
+            auth,
+            event,
+            persisted_alert_id,
+            correlation_id,
+            public_base_url,
+            CorrelationOrigin::Legacy,
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(result)
+    }
+
+    pub(super) async fn correlate_alert_in(
+        transaction: &mut Transaction<'_, Postgres>,
+        auth: &AuthContext,
+        event: &AlertEvent,
+        persisted_alert_id: rocketmq_sre_contracts::AlertEventId,
+        correlation_id: CorrelationId,
+        public_base_url: &str,
+        origin: CorrelationOrigin,
+    ) -> Result<CorrelationResult, ControlPlaneRequestFailure> {
+        enforce_auth_scope(auth, event.tenant_id, event.cluster_id)?;
+        ensure_cluster_scope(transaction, auth.tenant_id, event.cluster_id).await?;
 
         let exact_key = correlation_key_digest(event);
         let lock_scope = format!(
@@ -89,40 +132,66 @@ impl PostgresRepository {
         );
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(lock_scope)
-            .execute(&mut *transaction)
+            .execute(&mut **transaction)
             .await?;
 
-        let latest_link = linked_incident(&mut transaction, event, persisted_alert_id).await?;
-        let exact_incident = exact_incident(&mut transaction, event, &exact_key).await?;
-        let mut recurrence_from = None;
-        let selected = match latest_link.or(exact_incident) {
-            Some(candidate) if candidate.terminal && event.status == AlertStatus::Firing => {
-                recurrence_from = Some(candidate.id);
-                None
-            }
-            Some(candidate) => Some(candidate),
-            // Topology can connect two consumers through one topic. A lag observation
-            // belongs only to its exact pair, even within the same correlation window.
-            None if event.affected_resource.kind == rocketmq_sre_contracts::ResourceKind::ConsumerGroup
-                && rocketmq_sre_contracts::ConsumerLagTarget::parse(&event.affected_resource.key).is_some() =>
-            {
-                None
-            }
-            None => topology_candidate(&mut transaction, event).await?,
+        // A promoted stream takes its predecessor from the verified ledger,
+        // never from the last arrival timestamp or a topic-only alias.
+        let linked = match &origin {
+            CorrelationOrigin::Legacy => linked_incident(transaction, event, persisted_alert_id)
+                .await?
+                .map(|c| c.id),
+            CorrelationOrigin::Occurrence { prior, .. } => *prior,
         };
-
-        let owner_resolution = resolve_owner(&mut transaction, event).await?;
+        let candidate = match linked {
+            Some(id) => Some(id),
+            None => match exact_incident(transaction, event, &exact_key).await? {
+                Some(c) => Some(c.id),
+                // A lag observation belongs only to its exact pair.
+                None if event.affected_resource.kind == rocketmq_sre_contracts::ResourceKind::ConsumerGroup
+                    && rocketmq_sre_contracts::ConsumerLagTarget::parse(&event.affected_resource.key).is_some() =>
+                {
+                    None
+                }
+                None => topology_candidate(transaction, event).await?.map(|c| c.id),
+            },
+        };
+        let mut recurrence_from = None;
+        let mut selected = None;
+        if let Some(id) = candidate {
+            // Re-read status under the incident lock after the source and
+            // correlation-scope locks. A concurrent human close wins here.
+            let row = sqlx::query(
+                "SELECT id, status FROM sre_incidents
+                 WHERE id = $1 AND tenant_id = $2 AND cluster_id = $3 FOR UPDATE",
+            )
+            .bind(id.as_uuid())
+            .bind(event.tenant_id.as_uuid())
+            .bind(event.cluster_id.as_uuid())
+            .fetch_one(&mut **transaction)
+            .await?;
+            let candidate = incident_candidate(&row)?;
+            if candidate.terminal
+                && event.status == AlertStatus::Firing
+                && !matches!(origin, CorrelationOrigin::Occurrence { same_cycle: true, .. })
+            {
+                recurrence_from = Some(id);
+            } else {
+                selected = Some(candidate);
+            }
+        }
+        let owner_resolution = resolve_owner(transaction, event).await?;
         let (incident_id, created) = match selected {
             Some(candidate) => (candidate.id, false),
             None => {
                 let id = IncidentId::new();
                 let correlation_key = if recurrence_from.is_some() {
-                    format!("{exact_key}:recurrence:{}", event.id)
+                    format!("{exact_key}:recurrence:{}", origin.recurrence_key(event))
                 } else {
                     exact_key.clone()
                 };
                 insert_correlated_incident(
-                    &mut transaction,
+                    transaction,
                     auth,
                     event,
                     id,
@@ -147,15 +216,18 @@ impl PostgresRepository {
         .bind(event.tenant_id.as_uuid())
         .bind(event.cluster_id.as_uuid())
         .bind(event.received_at)
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await?;
 
-        let timeline_id = deterministic_uuid(&format!(
-            "alert-occurrence:{}:{}:{}",
-            persisted_alert_id, event.sequence, incident_id
-        ));
+        let timeline_id = match origin {
+            CorrelationOrigin::Legacy => deterministic_uuid(&format!(
+                "alert-occurrence:{}:{}:{}",
+                persisted_alert_id, event.sequence, incident_id
+            )),
+            CorrelationOrigin::Occurrence { id, .. } => deterministic_uuid(&format!("occurrence:{id}:{incident_id}")),
+        };
         append_alert_timeline(
-            &mut transaction,
+            transaction,
             auth,
             event,
             incident_id,
@@ -164,11 +236,11 @@ impl PostgresRepository {
             correlation_id,
         )
         .await?;
-        append_recent_changes(&mut transaction, auth, event, incident_id, correlation_id).await?;
+        append_recent_changes(transaction, auth, event, incident_id, correlation_id).await?;
 
-        let occurrence_count = count_incident_occurrences(&mut transaction, incident_id).await?;
+        let occurrence_count = count_incident_occurrences(transaction, incident_id).await?;
         update_incident_aggregate(
-            &mut transaction,
+            transaction,
             event,
             incident_id,
             &owner_resolution.owner,
@@ -177,19 +249,19 @@ impl PostgresRepository {
         .await?;
 
         if let Some(previous) = recurrence_from {
-            insert_recurrence_relation(&mut transaction, event, previous, incident_id, auth, correlation_id).await?;
+            insert_recurrence_relation(transaction, event, previous, incident_id, auth, correlation_id).await?;
         }
 
         enqueue_incident_notifications(
-            &mut transaction,
+            transaction,
             event,
             incident_id,
             &owner_resolution.target_ids,
             public_base_url,
         )
         .await?;
-        transaction.commit().await?;
 
+        Self::append_health_in(transaction, auth, event.cluster_id, incident_id, correlation_id).await?;
         Ok(CorrelationResult {
             incident_id,
             created,
@@ -1396,7 +1468,7 @@ async fn append_workflow_event(
     Ok(())
 }
 
-async fn ensure_cluster_scope(
+pub(super) async fn ensure_cluster_scope(
     transaction: &mut Transaction<'_, Postgres>,
     tenant_id: TenantId,
     cluster_id: ClusterId,

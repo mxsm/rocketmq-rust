@@ -124,6 +124,33 @@ const dateTime = {
   type: "string",
   format: "date-time",
 };
+const alertReceiptMediaType = "application/vnd.rocketmq-sre.alert-ingestion.v2+json";
+const alertCycleStart = {
+  ...dateTime,
+  description: "Verified cycle start, required for v2 alert receipts. Must not follow occurred_at.",
+};
+
+function alertOccurrenceReceipt(unified) {
+  return {
+    oneOf: ["linked", "unmatched", "historical"].flatMap((original) =>
+      [false, true].map((replayed) => {
+        const linked = original === "linked";
+        const properties = {
+          schema_version: { type: "string", const: "rocketmq-sre.alert-ingestion.v2" },
+          occurrence_id: uuid,
+          outcome: { type: "string", const: replayed ? "replayed" : original },
+          original_outcome: { type: "string", const: original },
+          created: linked && !replayed ? { type: "boolean" } : { type: "boolean", const: false },
+          recurrence: linked ? { type: "boolean" } : { type: "boolean", const: false },
+          ...(linked ? { incident_id: uuid } : {}),
+          ...(unified ? { entry_id: uuid } : {}),
+        };
+        return { type: "object", additionalProperties: false, required: Object.keys(properties), properties };
+      }),
+    ),
+  };
+}
+
 const inspectionTemplate = { $ref: "#/components/schemas/InspectionTemplate" };
 const eventEntryCommonProperties = {
   schema_version: {
@@ -255,6 +282,7 @@ Object.assign(document.components.schemas, {
     ],
     properties: {
       cluster_id: uuid,
+      starts_at: alertCycleStart,
       source: {
         $ref: "#/components/schemas/IntegrationAlertSource",
       },
@@ -362,6 +390,7 @@ Object.assign(document.components.schemas, {
         type: "string",
         const: "alert",
       },
+      starts_at: alertCycleStart,
       source: {
         $ref: "#/components/schemas/UnifiedAlertSource",
       },
@@ -577,6 +606,8 @@ Object.assign(document.components.schemas, {
       accepted_at: dateTime,
     },
   },
+  AlertOccurrenceReceipt: alertOccurrenceReceipt(false),
+  UnifiedAlertOccurrenceReceipt: alertOccurrenceReceipt(true),
   AlertIngestionOutcome: {
     type: "object",
     additionalProperties: false,
@@ -1276,6 +1307,23 @@ document.paths["/v1/event-entries"] = {
     },
   },
 };
+
+for (const [path, schema, requirements] of [
+  ["/v1/integrations/alertmanager/events",
+    { type: "array", minItems: 1, maxItems: 128, items: { $ref: "#/components/schemas/AlertOccurrenceReceipt" } },
+    "Each resolved item needs endsAt. Each item commits independently."],
+  ["/v1/integrations/events",
+    { $ref: "#/components/schemas/AlertOccurrenceReceipt" },
+    "Provide starts_at and occurred_at."],
+  ["/v1/event-entries",
+    { $ref: "#/components/schemas/UnifiedAlertOccurrenceReceipt" },
+    "Only source_kind=alert supports v2. Provide starts_at and occurred_at."],
+]) {
+  const operation = document.paths[path].post;
+  operation.description = `For a promoted source send exactly Accept: ${alertReceiptMediaType}. ${requirements} Other sources retain application/json.`;
+  operation.responses[200].content[alertReceiptMediaType] = { schema };
+  operation.responses[409] = { description: "Writer version mismatch, paused source or conflicting alert identity." };
+}
 
 document.paths["/v1/integrations/webhook/test"] = {
   post: {

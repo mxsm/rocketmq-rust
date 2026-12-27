@@ -42,6 +42,30 @@ impl UnifiedEventEntryService {
         }
     }
 
+    pub(crate) async fn ingest_alert_v2(
+        &self,
+        auth: &AuthContext,
+        request: &UnifiedEventEntryRequest,
+        correlation_id: CorrelationId,
+    ) -> Result<crate::alerting::AlertOccurrenceReceipt, ControlPlaneRequestFailure> {
+        request.validate()?;
+        authorize_cluster(auth, request.cluster_id)?;
+        let alert = request
+            .alert_request()
+            .filter(|_| request.occurred_at.is_some())
+            .ok_or_else(|| {
+                ControlPlaneRequestFailure::validation(
+                    "invalid_alert_entry",
+                    "v2 receipts require an alert entry with explicit occurred_at",
+                )
+            })?;
+        let hash = request.request_hash()?;
+        let entry = super::AlertEntry { request, hash: &hash };
+        self.alerting
+            .ingest_integration_v2(auth, &alert, correlation_id, Some(&entry))
+            .await
+    }
+
     pub(crate) async fn ingest(
         &self,
         auth: &AuthContext,
@@ -51,17 +75,13 @@ impl UnifiedEventEntryService {
         request.validate()?;
         authorize_cluster(auth, request.cluster_id)?;
         let request_hash = request.request_hash()?;
-        if let Some(existing) = self.repository.event_entry(auth, request, &request_hash).await? {
-            return Ok(existing);
-        }
-
         let result = if let Some(alert_request) = request.alert_request() {
-            let receipt = self
-                .alerting
-                .ingest_unified_alert_event(auth, &alert_request, correlation_id)
-                .await?;
-            self.repository
-                .record_alert_event_entry(auth, request, &request_hash, receipt.incident_id, correlation_id)
+            let entry = super::AlertEntry {
+                request,
+                hash: &request_hash,
+            };
+            self.alerting
+                .ingest_unified_alert_event(auth, &alert_request, correlation_id, &entry)
                 .await?
         } else {
             self.repository
