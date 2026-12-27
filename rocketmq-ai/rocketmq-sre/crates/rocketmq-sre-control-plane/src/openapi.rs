@@ -243,6 +243,46 @@ mod tests {
     }
 
     #[test]
+    fn diagnosis_success_discriminates_completed_and_historical_receipts() {
+        let document = document();
+        let post = &document["paths"]["/v1/incidents/{id}/diagnose"]["post"];
+        assert_eq!(post["operationId"], "diagnoseIncident");
+        assert_eq!(
+            post["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/DiagnosisReceipt"
+        );
+        let schemas = &document["components"]["schemas"];
+        let alternatives = schemas["DiagnosisReceipt"]["oneOf"].as_array().unwrap();
+        assert_eq!(alternatives.len(), 2);
+        let fixtures: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/diagnosis/receipts.v1.json")).unwrap();
+        for (name, sample) in [("DiagnosisResponse", "synchronous"), ("DiagnosisDispatch", "queued")] {
+            let schema = &schemas[name];
+            assert!(
+                alternatives
+                    .iter()
+                    .any(|a| a["$ref"] == format!("#/components/schemas/{name}"))
+            );
+            assert_eq!(
+                schema["properties"]["schema_version"]["const"],
+                fixtures[sample]["schema_version"]
+            );
+            assert_ne!(
+                schema["properties"]["schema_version"]["const"],
+                fixtures["unknownVersion"]["schema_version"]
+            );
+            assert_eq!(schema["additionalProperties"], false);
+            assert!(
+                schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|field| field == "schema_version")
+            );
+        }
+    }
+
+    #[test]
     fn duty_incidents_require_nullable_quality_without_changing_the_legacy_list() {
         let document = document();
         let paths = &document["paths"];

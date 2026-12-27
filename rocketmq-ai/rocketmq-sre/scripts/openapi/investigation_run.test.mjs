@@ -143,6 +143,10 @@ test("the standalone extender preserves existing conversation contracts, line en
       join(root, "scripts/openapi/workflow_pagination.mjs"),
       join(temporary, "scripts/openapi/workflow_pagination.mjs"),
     );
+    copyFileSync(
+      join(root, "scripts/openapi/diagnosis_receipt.mjs"),
+      join(temporary, "scripts/openapi/diagnosis_receipt.mjs"),
+    );
     for (const filename of [...Object.values(INVESTIGATION_RUN_SCHEMA_FILES), "incident.schema.json"]) {
       copyFileSync(join(root, "schemas", filename), join(temporary, "schemas", filename));
     }
@@ -150,6 +154,10 @@ test("the standalone extender preserves existing conversation contracts, line en
     for (const path of ["/v1/incidents", "/v1/investigations"]) {
       document.paths[path] = { get: { parameters: [{ $ref: "#/components/parameters/ClusterId" }] } };
     }
+    const historical = JSON.parse(readFileSync(join(root, "openapi/rocketmq-sre-phase03.openapi.json"), "utf8"));
+    const diagnose = "/v1/incidents/{id}/diagnose";
+    document.paths[diagnose] = historical.paths[diagnose];
+    document.components.schemas.DiagnosisDispatch = historical.components.schemas.DiagnosisDispatch;
     document.components.schemas.ConversationStreamEvent = {
       type: "object",
       description: "existing conversation contract",
@@ -160,6 +168,13 @@ test("the standalone extender preserves existing conversation contracts, line en
     execFileSync(process.execPath, [command]);
     const encoded = readFileSync(output, "utf8");
     const extended = JSON.parse(encoded);
+    assert.equal(extended.paths[diagnose].post.operationId, "diagnoseIncident");
+    assert.equal(extended.paths[diagnose].post.responses[200].content["application/json"].schema.$ref,
+      "#/components/schemas/DiagnosisReceipt");
+    assert.deepEqual(extended.components.schemas.DiagnosisReceipt.oneOf, [
+      { $ref: "#/components/schemas/DiagnosisResponse" },
+      { $ref: "#/components/schemas/DiagnosisDispatch" },
+    ]);
     assert.deepEqual(extended.paths["/existing"], document.paths["/existing"]);
     assert.equal(extended.paths["/v1/operations/duty-queue/incidents"].get.operationId, "listDutyIncidents");
     const page = extended.components.schemas.DutyIncidentPage;

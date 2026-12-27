@@ -3586,7 +3586,8 @@ export interface components {
             occurred_at: string;
         };
         DiagnosisDispatch: {
-            schema_version: string;
+            /** @constant */
+            schema_version: "rocketmq-sre.diagnosis-dispatch.v1";
             /** Format: uuid */
             incident_id: string;
             /** @constant */
@@ -13330,6 +13331,50 @@ export interface components {
             /** @description Opaque cursor to replay the first page of this frozen snapshot. Omitting the request cursor starts a new snapshot. */
             first_cursor?: string | null;
         };
+        DiagnosisRevision: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            incident_id: string;
+            revision: number;
+            status: components["schemas"]["Incident__IncidentStatus"];
+            rule_result: {
+                [key: string]: unknown;
+            };
+            hypotheses: unknown[];
+            evidence_ids: string[];
+            primary_model_invocation_id: string | null;
+            /** @constant */
+            execution_eligible: false;
+            partial: boolean;
+            /** Format: date-time */
+            created_at: string;
+        };
+        DiagnosisResponse: {
+            /** @constant */
+            schema_version: "rocketmq-sre.diagnosis.v1";
+            /** Format: uuid */
+            incident_id: string;
+            revision: components["schemas"]["DiagnosisRevision"];
+            pack_id: string;
+            /** @enum {string} */
+            mode: "rules_only" | "model_assisted";
+            reason: string;
+            budget: {
+                tool_calls_used: number;
+                tool_calls_limit: number;
+                query_retries_used: number;
+                query_retries_limit: number;
+                schema_repairs_used: number;
+                schema_repairs_limit: number;
+                model_input_tokens: number;
+                model_output_tokens: number;
+            };
+            /** @constant */
+            execution_eligible: false;
+        };
+        /** @description A completed revision or a historical queued dispatch. Verify the incident ID and revision owner before use. If the outcome is uncertain, read the authorized incident without replaying the POST. */
+        DiagnosisReceipt: components["schemas"]["DiagnosisResponse"] | components["schemas"]["DiagnosisDispatch"];
     };
     responses: {
         /** @description Successful scoped response */
@@ -14191,13 +14236,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Queued read-only diagnosis */
+            /** @description Completed diagnosis or queued read-only diagnosis */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DiagnosisDispatch"];
+                    "application/json": components["schemas"]["DiagnosisReceipt"];
                 };
             };
         };

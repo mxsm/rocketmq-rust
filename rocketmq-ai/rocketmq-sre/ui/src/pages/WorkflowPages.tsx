@@ -9,6 +9,7 @@ import {
   FileText,
   MessageSquareText,
   Play,
+  RefreshCw,
   SearchCheck,
   Send,
   ShieldCheck,
@@ -52,6 +53,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useSreData } from "@/data/SreDataContext";
 import { DiagnosisRevisionList } from "@/features/incidents/DiagnosisRevisionList";
+import { useIncidentDiagnosis } from "@/features/incidents/useIncidentDiagnosis";
 import {
   IncidentInboxTimeline,
   IncidentInboxFilters,
@@ -63,7 +65,7 @@ import { GithubWorkflowPanel, useGithubWorkflowContext } from "@/features/releas
 import { IncidentSummaryTool } from "@/features/incidents/IncidentSummaryTool";
 import { IncidentRouteHistory } from "@/features/incidents/IncidentRouteHistory";
 import { scopedIncidentTimeline } from "@/features/incidents/notificationAttempt";
-import { useWorkspaceScope } from "@/context/WorkspaceScopeContext";
+import { useOptionalWorkspaceScope, useWorkspaceScope } from "@/context/WorkspaceScopeContext";
 import { useAuth } from "@/auth/AuthContext";
 import { useIncidentInboxMessages } from "@/i18n/incidentInboxMessages";
 import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
@@ -1403,16 +1405,22 @@ function ScopedIncidentInbox({ reopen }: { reopen: () => void }) {
 
 export function IncidentDetailPage() {
   const { incidentId = "" } = useParams();
+  const scope = useOptionalWorkspaceScope();
+  const { status, session } = useAuth();
+  const owner = JSON.stringify([
+    incidentId, status, session?.tenantId, session?.subject,
+    [...(session?.roles ?? [])].sort(), [...(session?.clusterIds ?? [])].sort(),
+    scope?.scopeKey, scope?.invalid,
+  ]);
+  return <ScopedIncidentDetail key={owner} incidentId={incidentId} />;
+}
+
+function ScopedIncidentDetail({ incidentId }: { incidentId: string }) {
   const { api } = useSreData();
   const readinessMessages = useActionReadinessMessages();
-  const [dispatch, setDispatch] = useState<string>();
-  const [dispatching, setDispatching] = useState(false);
+  const diagnosis = useIncidentDiagnosis(incidentId);
+  const { resource } = diagnosis;
   const [candidateReadiness, setCandidateReadiness] = useState<ActionReadinessView>();
-  const load = useCallback(
-    (signal: AbortSignal) => api.getIncident(incidentId, signal),
-    [api, incidentId],
-  );
-  const resource = useAsyncResource(load);
   const topologyLoad = useCallback(
     (signal: AbortSignal) =>
       api.getIncidentTopology(incidentId, signal),
@@ -1425,7 +1433,7 @@ export function IncidentDetailPage() {
   const before = cursor?.scope === handoffScope ? cursor.before : undefined;
   const loadHandoffs = useCallback(async (signal: AbortSignal) => api.getIncidentHandoffs(incidentId, before, signal), [api, incidentId, before]);
   const handoffs = useAsyncResource(loadHandoffs);
-  const incident = resource.data?.incident;
+  const incident = diagnosis.denied ? undefined : resource.data?.incident;
   const loadedView = incident?.id === incidentId && !resource.error && !resource.loading ? resource.data : undefined;
   const github = useGithubWorkflowContext("incident", incident?.id === incidentId ? incident : undefined);
   const page = !handoffs.loading && !handoffs.error && handoffs.data?.incident_id === incidentId &&
@@ -1438,26 +1446,14 @@ export function IncidentDetailPage() {
     await Promise.all([reloadIncident(), reloadTopology()]);
   }, [reloadIncident, reloadTopology]);
   const progress = useWorkflowProgress(
-    resource.data?.incident.cluster_id ?? "",
-    reload,
+    incident?.cluster_id ?? "",
+    diagnosis.pauseRefresh ? undefined : reload,
     { aggregateType: "incident", aggregateId: incidentId },
   );
 
-  const diagnose = async () => {
-    setDispatching(true);
-    try {
-      const result = await api.diagnoseIncident(incidentId);
-      setDispatch(
-        `只读诊断已进入 ${result.status}；execution_eligible=${String(
-          result.execution_eligible,
-        )}`,
-      );
-    } catch {
-      setDispatch("诊断服务暂不可用，没有执行任何变更。");
-    } finally {
-      setDispatching(false);
-    }
-  };
+  if (diagnosis.denied) {
+    return <DataState loading={false} error={diagnosis.denied} empty={false} />;
+  }
 
   return (
     <ObjectScopeBoundary object={resource.data?.incident}>
@@ -1475,12 +1471,12 @@ export function IncidentDetailPage() {
           <>
             <LiveTransport transport={progress.transport} />
             <Button
-              disabled={dispatching || !resource.data}
-              onClick={() => void diagnose()}
+              disabled={diagnosis.disabled}
+              onClick={() => void diagnosis.run()}
               variant="outline"
             >
-              <Bot size={15} />
-              {dispatching ? "排队中…" : "运行只读诊断"}
+              {diagnosis.readOnly ? <RefreshCw size={15} /> : <Bot size={15} />}
+              {diagnosis.label}
             </Button>
             <Button asChild>
               <Link to={`/incidents/${incidentId}/postmortem`}>
@@ -1491,14 +1487,21 @@ export function IncidentDetailPage() {
           </>
         }
       />
-      {dispatch && <div className="inline-alert warning">{dispatch}</div>}
+      {diagnosis.notice && (
+        <div className={diagnosis.revisionId ? "inline-alert" : "inline-alert warning"} role="status">
+          {diagnosis.notice}{" "}
+          {diagnosis.revisionId && (
+            <a href={`#diagnosis-${diagnosis.revisionId}`}>{diagnosis.revisionLabel}</a>
+          )}
+        </div>
+      )}
       <DataState
         loading={resource.loading}
         error={resource.error}
         empty={!resource.loading && !resource.data}
-        onRetry={resource.reload}
+        onRetry={diagnosis.readOnly ? undefined : resource.reload}
       />
-      {resource.data && (
+      {resource.data && !(diagnosis.readOnly && resource.error) && (
         <>
           <section className="summary-strip phase1-summary incident-summary">
             <Summary

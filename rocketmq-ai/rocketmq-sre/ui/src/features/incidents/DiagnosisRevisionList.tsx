@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import type { DiagnosisRevision } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { useActionReadinessMessages } from "@/i18n/actionReadinessMessages";
+import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
 
 import { diagnosisAttribution } from "./incidentPresentation";
 
@@ -12,6 +13,7 @@ export function DiagnosisRevisionList({
   revisions: DiagnosisRevision[];
 }) {
   const m = useActionReadinessMessages();
+  const english = useOperatorPreferences().locale === "en-US";
   if (revisions.length === 0) {
     return <div className="state-message">尚无诊断 revision。</div>;
   }
@@ -20,8 +22,14 @@ export function DiagnosisRevisionList({
     <div className="diagnosis-list">
       {revisions.map((revision) => {
         const attribution = diagnosisAttribution(revision);
+        // The legacy display expects a fraction. Never multiply a structured
+        // confidence object or a percentage by 100 during a detail reread.
+        const displayable = revision.hypotheses.filter((item) =>
+          typeof item?.title === "string" && Number.isFinite(item.confidence) &&
+          item.confidence >= 0 && item.confidence <= 1,
+        );
         return (
-          <article key={revision.id}>
+          <article key={revision.id} id={`diagnosis-${revision.id}`} tabIndex={-1}>
             <header>
               <strong>Revision {revision.revision}</strong>
               <Badge
@@ -53,7 +61,10 @@ export function DiagnosisRevisionList({
               </div>
             </dl>
             <div className="hypothesis-list">
-              {revision.hypotheses.map((hypothesis) => (
+              {displayable.length !== revision.hypotheses.length && (
+                <p>{english ? "Some hypothesis scores are unavailable." : "部分假设评分暂不可用。"}</p>
+              )}
+              {displayable.map((hypothesis) => (
                 <div key={hypothesis.title}>
                   <span>{hypothesis.title}</span>
                   <strong>
@@ -90,13 +101,13 @@ export function DiagnosisRevisionList({
               <div>
                 <span>反证</span>
                 <p>
-                  {revision.hypotheses
+                  {displayable
                     .filter(
                       (hypothesis) =>
                         hypothesis.status === "contradicted",
                     )
                     .map((hypothesis) => hypothesis.title)
-                    .join(" · ") || "未记录反证"}
+                    .join(" · ") || (displayable.length !== revision.hypotheses.length ? "待核对" : "未记录反证")}
                 </p>
               </div>
               <div>

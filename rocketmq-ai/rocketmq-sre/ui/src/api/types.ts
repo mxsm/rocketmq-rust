@@ -1216,3 +1216,5 @@ export type RecommendationDispositionRequest =
   ApiSchemas["RecommendationDispositionRequest"];
 export type InspectionReport = ApiSchemas["InspectionReport"];
 export type DiagnosisDispatch = ApiSchemas["DiagnosisDispatch"];
+export type DiagnosisResponse = ApiSchemas["DiagnosisResponse"];
+export type DiagnosisReceipt = ApiSchemas["DiagnosisReceipt"];

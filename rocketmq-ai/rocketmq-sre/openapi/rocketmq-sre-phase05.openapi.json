@@ -1151,11 +1151,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Queued read-only diagnosis",
+            "description": "Completed diagnosis or queued read-only diagnosis",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DiagnosisDispatch"
+                  "$ref": "#/components/schemas/DiagnosisReceipt"
                 }
               }
             }
@@ -18270,7 +18270,8 @@
         ],
         "properties": {
           "schema_version": {
-            "type": "string"
+            "type": "string",
+            "const": "rocketmq-sre.diagnosis-dispatch.v1"
           },
           "incident_id": {
             "type": "string",
@@ -50424,6 +50425,191 @@
             "description": "Opaque cursor to replay the first page of this frozen snapshot. Omitting the request cursor starts a new snapshot."
           }
         }
+      },
+      "DiagnosisRevision": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "incident_id",
+          "revision",
+          "status",
+          "rule_result",
+          "hypotheses",
+          "evidence_ids",
+          "primary_model_invocation_id",
+          "execution_eligible",
+          "partial",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "incident_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "status": {
+            "$ref": "#/components/schemas/Incident__IncidentStatus"
+          },
+          "rule_result": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "hypotheses": {
+            "type": "array",
+            "items": {}
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "primary_model_invocation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "execution_eligible": {
+            "type": "boolean",
+            "const": false
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DiagnosisResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "incident_id",
+          "revision",
+          "pack_id",
+          "mode",
+          "reason",
+          "budget",
+          "execution_eligible"
+        ],
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "const": "rocketmq-sre.diagnosis.v1"
+          },
+          "incident_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/DiagnosisRevision"
+          },
+          "pack_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "rules_only",
+              "model_assisted"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "budget": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "tool_calls_used",
+              "tool_calls_limit",
+              "query_retries_used",
+              "query_retries_limit",
+              "schema_repairs_used",
+              "schema_repairs_limit",
+              "model_input_tokens",
+              "model_output_tokens"
+            ],
+            "properties": {
+              "tool_calls_used": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "tool_calls_limit": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "query_retries_used": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "query_retries_limit": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "schema_repairs_used": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "schema_repairs_limit": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "model_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "model_output_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              }
+            }
+          },
+          "execution_eligible": {
+            "type": "boolean",
+            "const": false
+          }
+        }
+      },
+      "DiagnosisReceipt": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/DiagnosisResponse"
+          },
+          {
+            "$ref": "#/components/schemas/DiagnosisDispatch"
+          }
+        ],
+        "description": "A completed revision or a historical queued dispatch. Verify the incident ID and revision owner before use. If the outcome is uncertain, read the authorized incident without replaying the POST."
       }
     }
   },
