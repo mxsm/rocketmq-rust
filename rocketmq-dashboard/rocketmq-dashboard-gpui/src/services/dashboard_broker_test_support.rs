@@ -62,6 +62,7 @@ pub(crate) struct FakeDashboardBrokerOperations {
     queues: Mutex<Queues>,
     calls: Mutex<DashboardBrokerCalls>,
     next_patch: Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>,
+    next_inventory: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     history_service: Mutex<Option<Arc<crate::services::dashboard::DashboardService>>>,
     history_health: Mutex<crate::infrastructure::history_health::HistoryCollectionHealth>,
 }
@@ -72,6 +73,13 @@ impl FakeDashboardBrokerOperations {
         let (release, gate) = tokio::sync::oneshot::channel();
         *self.next_patch.lock().expect("Broker patch gate") = Some((started, gate));
         (observed, release)
+    }
+
+    /// Holds the answer of the next Broker list read until the returned sender is used.
+    pub fn hold_next_inventory(&self) -> tokio::sync::oneshot::Sender<()> {
+        let (release, gate) = tokio::sync::oneshot::channel();
+        *self.next_inventory.lock().unwrap() = Some(gate);
+        release
     }
 
     pub fn use_history_service(&self, service: Arc<crate::services::dashboard::DashboardService>) {
@@ -299,7 +307,13 @@ impl DashboardBrokerOperations for FakeDashboardBrokerOperations {
             .inventory
             .pop_front()
             .unwrap_or_else(|| Ok(Vec::new()));
-        Box::pin(std::future::ready(result))
+        let gate = self.next_inventory.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
+            result
+        })
     }
 
     fn broker_runtime(

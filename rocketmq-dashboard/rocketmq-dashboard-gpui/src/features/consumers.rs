@@ -213,6 +213,8 @@ pub struct ConsumersView {
     access_task: Option<Task<()>>,
     revision: u64,
     pub store: ConsumersStore,
+    /// Filtering and sorting a large list takes longer than a frame, so `sync_table` keeps the result.
+    paging: Paging,
     keyword: Entity<InputState>,
     connection: Entity<Picker<Option<ConsumerConnectionFilter>>>,
     category: Entity<Picker<Option<ConsumerCategory>>>,
@@ -357,6 +359,7 @@ impl ConsumersView {
             access_task: None,
             revision,
             store: ConsumersStore::default(),
+            paging: Paging::EMPTY,
             keyword,
             connection,
             category,
@@ -697,6 +700,11 @@ impl ConsumersView {
 
     fn sync_table(&mut self, cx: &mut Context<Self>) {
         let page = self.store.page();
+        self.paging = Paging::Counted {
+            page: page.page,
+            pages: page.page_count,
+            matches: page.total,
+        };
         let loading = matches!(self.store.inventory.state, Loadable::InitialLoading);
         let sorted = match self.store.sort.key {
             ConsumerSortKey::Group => "group",
@@ -775,7 +783,6 @@ impl Render for ConsumersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         table_columns::fit(&self.table, self.detail_host.compact_list(window, cx), cx);
         let connection = self.services.connection_state().config.connection_snapshot();
-        let page = self.store.page();
         let partial = self
             .store
             .inventory
@@ -817,12 +824,7 @@ impl Render for ConsumersView {
                 }),
         );
         let owner = cx.weak_entity();
-        let pager = Paging::Counted {
-            page: page.page,
-            pages: page.page_count,
-            matches: page.total,
-        }
-        .render(
+        let pager = self.paging.render(
             ["consumer-prev-page", "consumer-next-page"],
             false,
             move |next, _, cx| {

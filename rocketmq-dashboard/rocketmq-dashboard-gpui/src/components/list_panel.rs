@@ -46,6 +46,12 @@ pub(crate) enum Paging {
 }
 
 impl Paging {
+    pub const EMPTY: Self = Self::Counted {
+        page: 1,
+        pages: 1,
+        matches: 0,
+    };
+
     fn label(self) -> String {
         match self {
             Self::Counted { page, pages, matches } => tr_format!(
