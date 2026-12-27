@@ -109,7 +109,7 @@ async fn embedded_security_denial_is_peerless_exactly_once_and_development_exemp
         Arc::new(TransportSecurity::secure_enforced(Some(policy.clone()), None)),
         Arc::new(AdmissionController::new(AdmissionLimits::default())),
     );
-    let outcome = dispatcher
+    let dispatch_with_deny_policy = dispatcher
         .dispatch_embedded(
             &fixture.task_group,
             Principal::new("trusted-broker"),
@@ -118,7 +118,7 @@ async fn embedded_security_denial_is_peerless_exactly_once_and_development_exemp
         )
         .await
         .expect("security denial becomes an embedded reply");
-    let EmbeddedDispatchResult::Reply(plan) = outcome else {
+    let EmbeddedDispatchResult::Reply(plan) = dispatch_with_deny_policy else {
         panic!("security denial must return a reply")
     };
     assert_safe_authorization_denial(&plan);
@@ -136,7 +136,7 @@ async fn embedded_security_denial_is_peerless_exactly_once_and_development_exemp
         Arc::new(TransportSecurity::development_insecure_loopback(None, None)),
         Arc::new(AdmissionController::new(AdmissionLimits::default())),
     );
-    let outcome = development
+    let dispatch_without_policy = development
         .dispatch_embedded(
             &fixture.task_group,
             Principal::new("trusted-broker"),
@@ -145,7 +145,7 @@ async fn embedded_security_denial_is_peerless_exactly_once_and_development_exemp
         )
         .await
         .expect("missing embedded policy fails closed with a denial reply");
-    let EmbeddedDispatchResult::Reply(plan) = outcome else {
+    let EmbeddedDispatchResult::Reply(plan) = dispatch_without_policy else {
         panic!("fail-closed security must return a reply")
     };
     assert_safe_authorization_denial(&plan);
