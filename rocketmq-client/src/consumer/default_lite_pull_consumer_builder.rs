@@ -352,7 +352,8 @@ impl DefaultLitePullConsumerBuilder {
         self
     }
 
-    /// Sets the lite pull RPC timeout in milliseconds (default: 10000ms).
+    /// Sets the RPC timeout in milliseconds for pulls without the suspend flag
+    /// (default 10,000 ms). Suspended pulls use `consumer_timeout_millis_when_suspend`.
     pub fn consumer_pull_timeout_millis(mut self, timeout: u64) -> Self {
         self.consumer_pull_timeout_millis = timeout;
         self
