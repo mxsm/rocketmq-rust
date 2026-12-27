@@ -679,6 +679,9 @@ const fn alert_status_name(status: AlertStatus) -> &'static str {
 }
 
 #[cfg(test)]
+mod occurrence;
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 

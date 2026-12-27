@@ -156,11 +156,78 @@ timeline from PostgreSQL.
 
 The following identities make retries and restarts safe:
 
-- canonical alert ID: deterministic from tenant, source and source event;
+- canonical alert ID: deterministic from tenant, cluster, source and source event;
 - occurrence timeline ID: deterministic from alert and Incident;
 - change timeline ID: deterministic from Incident and Evidence/change event;
 - notification delivery key: unique per tenant and delivery semantics;
 - recurrence relation: unique per tenant, cluster and Incident pair.
+
+## Proposed occurrence ordering
+
+The decision model is compiled under `#[cfg(test)]`. Production ingestion,
+PostgreSQL writes, Incident correlation, receipts and notification delivery
+are unchanged. The current aggregate compares `last_sequence` numerically
+even when Alertmanager supplied no sequence. The model separates retry
+identity from event order so a derived identifier can never move an alert
+back to an earlier state.
+
+### Four identities
+
+| Identity | Key and scope | Retry and compatibility rules |
+| --- | --- | --- |
+| Source alert | Tenant, cluster, source and `source_event_id` | Preserve the upstream fingerprint when supplied. Keep a separate stable source and resource identity for matching across cycles when the legacy fallback includes the start time. |
+| Cycle | Source identity, verified source generation and `starts_at` | A later verified start identifies a new cycle. A five-minute correlation window or a later receipt time cannot establish recurrence. |
+| Occurrence | Cycle and a tagged explicit sequence or derived occurrence identifier | Compare canonical content separately, excluding receipt time. An identical retry reuses the original outcome. Different content under the same key requires review. |
+| Notification | Tenant and `incident:{incident_id}:target:{target_id}:severity:{severity}:status:{status}` | Keep the same `delivery_id` across retries. A `claim_token` only fences a worker's claim and never participates in deduplication. |
+
+For consumer lag without a fingerprint, bind the alert name and the validated
+consumer group and Topic within the source scope. For example, `billing/orders`
+and `search/orders` identify separate streams. Retain the old ID as an alias
+only when it maps to one verified target. Missing or conflicting parts and
+ambiguous aliases require review before correlation.
+
+### Ordering and replay decisions
+
+Choose one ordering mode per source generation before accepting observations.
+Changing modes requires an explicitly mapped generation. Preserve sequence
+provenance at ingestion because a stored numeric value alone cannot prove
+that the source issued it. Check for a known occurrence before comparing a
+new observation with the current state.
+
+| Input within one source | Decision |
+| --- | --- |
+| Unknown generation, missing cycle or incompatible ordering contexts | Hold for review. Keep the current state and do not infer a new Incident. |
+| Different verified cycle starts | Compare `starts_at` first. An older cycle contributes history only, even if its recovery occurred later. Only a genuine new firing cycle can start a recurrence after closure. |
+| Same cycle, strict sequence mode | Require a trusted explicit integer in `0..=9223372036854775807` (PostgreSQL `BIGINT`). Higher sequences advance the state. Lower unseen sequences add history only. Missing, malformed or overflowing values require review without falling back to a derived number. |
+| Same cycle, event-time mode | Compare source occurrence time, using the start for firing and the end for recovery. At an equal time, `resolved` wins over `firing`. Ignore sequence magnitude and arrival order. |
+| Recovery without a matching Incident | Return an internal `unmatched` result with no Incident ID. A late same-cycle firing cannot create a new Incident or notification for that recovery. |
+
+A future versioned receipt must distinguish linked, replayed and unmatched
+outcomes. A replay retains the original association, if any, with
+`created=false`. The existing `AlertIngestionReceipt` requires a real
+`incident_id`. Keep that contract until callers explicitly select a version
+that can represent an unmatched recovery. Recovery never closes an Incident
+on the operator's behalf.
+
+### Shared decision vectors
+
+The Alertmanager example uses 2026-12-01 UTC, one fingerprint, no explicit
+`rocketmq_sequence` and a common start at 00:00. Firing A has no end.
+Recovery B ends at 00:05. The existing derivation produces
+`7606981514402215883` for A and `6719037203356261147` for B. The later
+observation has the smaller identifier.
+
+| Observations | Expected result |
+| --- | --- |
+| A → B or B → A | Both finish resolved. If B arrives first without an Incident, its unmatched outcome persists and A adds history only. |
+| A → B → A | Two distinct observations. Replaying A preserves its original result and leaves B current. |
+| Firing and recovery both at 00:00, in either order | Resolved wins the time tie. |
+| New firing starts 00:10, then a recovery for the 00:00 cycle ends at 00:15 | The 00:10 cycle stays firing. |
+| Explicit sequence 8 followed by 7, then a retry of 8 with changed content | 7 is historical. Conflicting reuse of 8 requires review. |
+| Strict mode receives a derived identifier or `9223372036854775808` | No state advance and no automatic Incident creation. |
+| Same observation under a different tenant, cluster, group or cycle | Distinct keys. A shared legacy alias cannot merge two groups. |
+| Firing with two different future expiry times | Preserve both derived identifiers. Extending expiry alone adds history without advancing source time. |
+| Two different brokers with identical extra group and Topic labels | The brokers remain distinct. A conflicting consumer lag symptom requires review. |
 
 ## Verification
 
