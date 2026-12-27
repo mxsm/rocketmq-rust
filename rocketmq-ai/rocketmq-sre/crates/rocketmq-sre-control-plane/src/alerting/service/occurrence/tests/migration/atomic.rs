@@ -20,6 +20,8 @@ use crate::alerting::model::ReceiptOutcome;
 use crate::workflow::UnifiedEventEntryRequest;
 use crate::workflow::UnifiedEventEntryService;
 
+mod recovery;
+
 impl Fixture {
     fn alerting(&self) -> AlertingService {
         let workflow = WorkflowService::new(self.db.clone(), WorkflowEventBus::new(32));
