@@ -73,6 +73,7 @@ use crate::base::client_options::ClientOptions;
 use crate::consumer::allocate_message_queue_strategy::AllocateMessageQueueStrategy;
 use crate::consumer::consumer_impl::assigned_message_queue::AssignedMessageQueue;
 use crate::consumer::consumer_impl::lite_pull_consume_request::LitePullConsumeRequest;
+use crate::consumer::consumer_impl::process_queue::ProcessQueue;
 use crate::consumer::consumer_impl::pull_api_wrapper::PullAPIWrapper;
 use crate::consumer::consumer_impl::re_balance::rebalance_lite_pull_impl::RebalanceLitePullImpl;
 use crate::consumer::consumer_impl::re_balance::Rebalance;
@@ -2536,14 +2537,14 @@ impl DefaultLitePullConsumerImpl {
     /// Seeks to the specified offset for the given message queue.
     pub async fn seek(&self, message_queue: &MessageQueue, offset: i64) -> ClientResult<()> {
         self.make_sure_state_ok()?;
-        self.ensure_message_queue_assigned(message_queue).await?;
+        self.assigned_process_queue(message_queue).await?;
         self.seek_internal(message_queue, offset, true).await
     }
 
     /// Seeks to the beginning of the message queue.
     pub async fn seek_to_begin(&self, message_queue: &MessageQueue) -> ClientResult<()> {
         self.make_sure_state_ok()?;
-        self.ensure_message_queue_assigned(message_queue).await?;
+        self.assigned_process_queue(message_queue).await?;
         let begin = self.min_offset(message_queue).await?;
         self.seek_internal(message_queue, begin, false).await
     }
@@ -2551,7 +2552,7 @@ impl DefaultLitePullConsumerImpl {
     /// Seeks to the end of the message queue.
     pub async fn seek_to_end(&self, message_queue: &MessageQueue) -> ClientResult<()> {
         self.make_sure_state_ok()?;
-        self.ensure_message_queue_assigned(message_queue).await?;
+        self.assigned_process_queue(message_queue).await?;
         let end = self.max_offset(message_queue).await?;
         self.seek_internal(message_queue, end, false).await
     }
@@ -2584,16 +2585,11 @@ impl DefaultLitePullConsumerImpl {
         }
 
         // Check again under the queue lock in case rebalance changed assignment after offset lookup.
-        self.ensure_message_queue_assigned(message_queue).await?;
-
-        // Check if ProcessQueue is dropped
-        if let Some(pq) = self.assigned_message_queue.get_process_queue(message_queue).await {
-            if pq.is_dropped() {
-                return Err(crate::mq_client_err!(format!(
-                    "ProcessQueue is dropped for message queue: {:?}",
-                    message_queue
-                )));
-            }
+        if self.assigned_process_queue(message_queue).await?.is_dropped() {
+            return Err(crate::mq_client_err!(format!(
+                "ProcessQueue is dropped for message queue: {:?}",
+                message_queue
+            )));
         }
 
         let _poll_guard = self.poll_lock.lock().await;
@@ -2617,10 +2613,9 @@ impl DefaultLitePullConsumerImpl {
         Ok(())
     }
 
-    async fn ensure_message_queue_assigned(&self, message_queue: &MessageQueue) -> ClientResult<()> {
-        let assigned = self.assigned_message_queue.message_queues().await;
-        if assigned.contains(message_queue) {
-            return Ok(());
+    async fn assigned_process_queue(&self, message_queue: &MessageQueue) -> ClientResult<Arc<ProcessQueue>> {
+        if let Some(queue) = self.assigned_message_queue.get_process_queue(message_queue).await {
+            return Ok(queue);
         }
 
         let subscription_type = *self.subscription_type.read().await;
