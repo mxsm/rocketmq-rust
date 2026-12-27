@@ -1317,11 +1317,11 @@ async fn server_requests_correlate_by_session_owner_and_fail_on_disconnect_and_d
     }
     assert!(!registry.contains(first_session));
     assert!(registry.server_request_sender(first_session).is_none());
-    let retired_outcome = first_sender
+    let request_result_after_session_removal = first_sender
         .request(consumer_status_request(), Duration::from_secs(1))
         .await
         .expect("retained sender rejection must not fail operationally");
-    assert!(matches!(retired_outcome, ServerRequestResult::SessionClosed));
+    assert!(matches!(request_result_after_session_removal, ServerRequestResult::SessionClosed));
 
     let pending = first_sender.pending_usage();
     assert_eq!(pending.count, 0);
