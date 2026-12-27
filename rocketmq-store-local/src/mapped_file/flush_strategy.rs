@@ -72,18 +72,9 @@ pub enum FlushStrategy {
     /// **Typical use case**: High-volume logging, where some data loss is acceptable
     Async,
 
-    /// Flush synchronously after every write operation.
-    ///
-    /// **Use when**: You need absolute durability guarantees
-    /// (e.g., financial transactions, metadata updates).
-    ///
-    /// **Trade-offs**:
-    /// - Lowest throughput (~100-1000x slower)
-    /// - Highest durability (every write is persisted)
-    /// - High I/O load
-    ///
-    /// **Warning**: Can severely impact performance. Consider using
-    /// `EveryNPages(1)` instead.
+    /// Represents a request for synchronous flushing. Selecting this variant on
+    /// `DefaultMappedFile` does not trigger a flush after each write.
+    /// `MappedFileBuilder` currently accepts only `Async`.
     Sync,
 
     /// Never flush (for testing or in-memory use cases).
@@ -192,11 +183,7 @@ impl FlushStrategy {
         Self::Hybrid { pages, duration }
     }
 
-    /// Checks if this strategy requires immediate flushing.
-    ///
-    /// # Returns
-    ///
-    /// `true` if the strategy is `Sync`, which requires flush after every write
+    /// Returns true if the configured variant is Sync.
     #[inline]
     pub fn is_sync(&self) -> bool {
         matches!(self, Self::Sync)
