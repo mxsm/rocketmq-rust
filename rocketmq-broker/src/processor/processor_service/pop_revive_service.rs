@@ -52,6 +52,7 @@ use tracing::error;
 use tracing::info;
 use tracing::warn;
 
+use super::pop_checkpoint_key::PopCheckpointKey;
 use crate::processor::pop_message_processor::capability::PopReviveContext;
 use crate::processor::pop_message_processor::PopMessageProcessor;
 use crate::store_read::decode_read_result;
@@ -536,19 +537,7 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
                     // Set revive_offset BEFORE inserting into map
                     point.revive_offset = message_ext.meta.queue_offset;
 
-                    map.insert(
-                        format!(
-                            "{}{}{}{}{}{}",
-                            point.topic,
-                            point.cid,
-                            point.queue_id,
-                            point.start_offset,
-                            point.pop_time,
-                            point.broker_name.clone().unwrap_or_default()
-                        )
-                        .into(),
-                        point.clone(),
-                    );
+                    map.insert(PopCheckpointKey::from_checkpoint(&point), point.clone());
                     if let Some(metrics) = self.context.metrics.as_ref() {
                         metrics.inc_pop_revive_ck_get_count(point.cid.as_str(), point.topic.as_str(), self.queue_id);
                     }
@@ -597,15 +586,7 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
                             self.queue_id,
                         );
                     }
-                    let merge_key = CheetahString::from_string(format!(
-                        "{}{}{}{}{}{}",
-                        ack_msg.topic,
-                        ack_msg.consumer_group,
-                        ack_msg.queue_id,
-                        ack_msg.start_offset,
-                        ack_msg.pop_time,
-                        ack_msg.broker_name
-                    ));
+                    let merge_key = PopCheckpointKey::from_ack(&ack_msg);
                     if let Some(point) = map.get_mut(&merge_key) {
                         let index_of_ack = point.index_of_ack(ack_msg.ack_offset());
                         if index_of_ack > -1 {
@@ -664,15 +645,7 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
                             self.queue_id,
                         );
                     }
-                    let merge_key = CheetahString::from_string(format!(
-                        "{}{}{}{}{}{}",
-                        b_ack_msg.ack_msg.topic,
-                        b_ack_msg.ack_msg.consumer_group,
-                        b_ack_msg.ack_msg.queue_id,
-                        b_ack_msg.ack_msg.start_offset,
-                        b_ack_msg.ack_msg.pop_time,
-                        b_ack_msg.ack_msg.broker_name
-                    ));
+                    let merge_key = PopCheckpointKey::from_ack(&b_ack_msg);
                     if let Some(point) = map.get_mut(&merge_key) {
                         for ack_offset in &b_ack_msg.ack_offset_list {
                             let index_of_ack = point.index_of_ack(*ack_offset);
@@ -707,8 +680,8 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
         &self,
         message_ext: &StoredMessage,
         ack_msg: &(impl AckMessage + std::fmt::Debug),
-        merge_key: &CheetahString,
-        mock_point_map: &mut HashMap<CheetahString, PopCheckPoint>,
+        merge_key: &PopCheckpointKey,
+        mock_point_map: &mut HashMap<PopCheckpointKey, PopCheckPoint>,
     ) -> bool {
         let now = current_millis();
         let ack_wait_time = now.saturating_sub(revive_delivery_time(message_ext));
@@ -1146,7 +1119,7 @@ fn is_offset_illegal_or_unmatched(status: GetStatus) -> bool {
 }
 
 struct ConsumeReviveObj {
-    map: HashMap<CheetahString, PopCheckPoint>,
+    map: HashMap<PopCheckpointKey, PopCheckPoint>,
     sort_list: Option<Vec<PopCheckPoint>>,
     old_offset: i64,
     end_time: i64,
@@ -1471,6 +1444,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn revive_keeps_pop_checkpoints_with_distinct_topic_and_group_boundaries() {
+        use crate::broker_runtime::{BrokerMessageStore, BrokerRuntime};
+        use crate::processor::pop_message_processor::revive_append;
+        use rocketmq_store::BrokerReadStore;
+
+        let mut runtime = BrokerRuntime::new_timer_commit_log_readback_test("pop-revive-identities").await;
+        runtime.seed_pop_topic_and_group_for_test("Orders", "Group");
+        runtime.seed_pop_topic_and_group_for_test("Order", "sGroup");
+        runtime.start_message_store_for_test().await.unwrap();
+        let admin = runtime.admin_runtime_for_test();
+        let policy = runtime.pop_revive_context_for_test().policy.snapshot();
+        let revive_topic = CheetahString::from_string(PopAckConstants::build_cluster_revive_topic("test"));
+        let pending = PopCheckPoint {
+            topic: "Orders".into(),
+            cid: "Group".into(),
+            num: 1,
+            queue_offset_diff: vec![0],
+            pop_time: current_millis() as i64 - 60_000,
+            invisible_time: 30_000,
+            broker_name: Some(policy.broker_name.clone()),
+            ..Default::default()
+        };
+        let acknowledged = PopCheckPoint {
+            topic: "Order".into(),
+            cid: "sGroup".into(),
+            ..pending.clone()
+        };
+        for point in [&pending, &acknowledged] {
+            let source = crate::test_support::append_message(
+                point.topic.clone(),
+                bytes::Bytes::copy_from_slice(point.topic.as_bytes()),
+            );
+            assert!(admin.put_message(source).await.unwrap().is_ok());
+            let checkpoint = PopMessageProcessor::<BrokerMessageStore>::build_ck_msg(
+                policy.store_host,
+                point,
+                0,
+                revive_topic.clone(),
+            )
+            .unwrap();
+            assert!(admin.put_message(checkpoint).await.unwrap().is_ok());
+        }
+        let batch = BatchAckMsg {
+            ack_msg: AckMsg {
+                topic: acknowledged.topic.clone(),
+                consumer_group: acknowledged.cid.clone(),
+                pop_time: acknowledged.pop_time,
+                broker_name: policy.broker_name.clone(),
+                ..Default::default()
+            },
+            ack_offset_list: vec![0],
+        };
+        let ack = revive_append(
+            revive_topic.clone(),
+            0,
+            policy.store_host,
+            bytes::Bytes::from(serde_json::to_vec(&batch).unwrap()),
+            PopAckConstants::BATCH_ACK_TAG,
+            acknowledged.get_revive_time() as u64,
+            "batch-ack".into(),
+        )
+        .unwrap();
+        assert!(admin.put_message(ack).await.unwrap().is_ok());
+        runtime.reput_message_store_once_for_test().await;
+
+        let service = Arc::new(PopReviveService::new(
+            revive_topic,
+            0,
+            runtime.pop_revive_context_for_test(),
+        ));
+        service.set_should_run_pop_revive(true);
+        let before = admin.message_store().unwrap().get_max_phy_offset();
+        let mut scan = ConsumeReviveObj::new();
+        service.consume_revive_message(&mut scan).await;
+        PopReviveService::merge_and_revive(service.clone(), &mut scan)
+            .await
+            .unwrap();
+        let store = admin.message_store().unwrap();
+        let retry = store.look_stored_message_by_offset(before);
+        let appended = store.get_max_phy_offset() - before;
+        drop(store);
+        drop(service);
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
+
+        let retry = retry.expect("the first checkpoint has no ACK and must be redelivered");
+        assert_eq!(scan.map.len(), 2);
+        assert_eq!(retry.body.as_deref(), Some(b"Orders".as_slice()));
+        assert_eq!(appended, i64::from(retry.meta.store_size), "only one retry");
+    }
+
+    #[tokio::test]
     async fn revive_lag_drops_to_zero_after_a_scan_without_checkpoints() {
         use crate::broker_runtime::BrokerRuntime;
 
@@ -1625,11 +1690,12 @@ mod tests {
             ..Default::default()
         };
         let ck2 = PopCheckPoint {
+            queue_id: 1,
             revive_offset: 5,
             ..Default::default()
         };
-        obj.map.insert(CheetahString::from("key1"), ck1.clone());
-        obj.map.insert(CheetahString::from("key2"), ck2.clone());
+        obj.map.insert(PopCheckpointKey::from_checkpoint(&ck1), ck1);
+        obj.map.insert(PopCheckpointKey::from_checkpoint(&ck2), ck2);
 
         let sorted_list = obj.gen_sort_list();
         assert_eq!(sorted_list.len(), 2);
@@ -1645,11 +1711,12 @@ mod tests {
             ..Default::default()
         };
         let ck2 = PopCheckPoint {
+            queue_id: 1,
             revive_offset: 5,
             ..Default::default()
         };
-        obj.map.insert(CheetahString::from("key1"), ck1.clone());
-        obj.map.insert(CheetahString::from("key2"), ck2.clone());
+        obj.map.insert(PopCheckpointKey::from_checkpoint(&ck1), ck1);
+        obj.map.insert(PopCheckpointKey::from_checkpoint(&ck2), ck2);
 
         let _ = obj.gen_sort_list();
         let sorted_list = obj.gen_sort_list();
@@ -1776,12 +1843,7 @@ mod tests {
             broker_name: CheetahString::from("broker-a"),
         };
 
-        // Merge key format: topic + consumerGroup + queueId + startOffset + popTime + brokerName
-        let merge_key = format!(
-            "{}{}{}{}{}{}",
-            ack.topic, ack.consumer_group, ack.queue_id, ack.start_offset, ack.pop_time, ack.broker_name
-        );
-
+        let merge_key = PopCheckpointKey::from_ack(&ack).to_string();
         let expected = "test_topictest_group501000broker-a";
         assert_eq!(merge_key, expected, "Merge key format should match Java");
     }

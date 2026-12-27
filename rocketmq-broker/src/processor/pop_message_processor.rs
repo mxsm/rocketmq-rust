@@ -1485,13 +1485,69 @@ mod tests {
         runtime.finish_commit_log_readback_test().await;
     }
 
-    async fn pop_from_queue<MS: BrokerReadWriteStore>(
-        processor: &PopMessageProcessor<MS>,
-        topic: &CheetahString,
-        group: &CheetahString,
-        order: bool,
-    ) -> (GetMessageResult, i64, String) {
+    #[tokio::test]
+    async fn pop_across_queues_keeps_distinct_queue_and_start_offset_pairs() {
+        let topic = CheetahString::from_static_str("orders");
+        let group = CheetahString::from_static_str("group");
+        let mut runtime = BrokerRuntime::new_commit_log_readback_test("pop-queue-offset-pairs").await;
+        runtime.seed_pop_topic_and_group_for_test(&topic, &group);
+        runtime.start_message_store_for_test().await.unwrap();
+        let admin = runtime.admin_runtime_for_test();
+        // Both queues share the POP time. Concatenating the queue ID and start offset gives "123" for both.
+        let queues = [(1, 23), (12, 3)];
+        for (queue_id, offset) in queues {
+            for _ in 0..=offset {
+                let mut message = crate::test_support::append_message(topic.clone(), Bytes::from_static(b"body"));
+                message.metadata_mut().queue_id = queue_id;
+                assert!(admin.put_message(message).await.unwrap().is_ok());
+            }
+        }
+        runtime.reput_message_store_once_for_test().await;
+        let processor = runtime.pop_message_processor_for_test();
+        let mut expected_starts = String::new();
+        for (queue_id, offset) in queues {
+            processor
+                .context
+                .offsets
+                .commit_offset("test".into(), &group, &topic, queue_id, offset);
+            ExtraInfoUtil::build_start_offset_info(&mut expected_starts, &topic, queue_id, offset);
+        }
         let header = PopMessageRequestHeader {
+            queue_id: -1,
+            ..pop_header(&topic, &group, false)
+        };
+        let mut result = GetMessageResult::new();
+        let mut starts = String::new();
+        let remaining = processor
+            .pop_msg_from_topic(
+                &TopicConfig::with_queues("orders", 13, 13),
+                false,
+                &mut result,
+                &header,
+                0,
+                PopCallerHost::Retained(&"test".into()),
+                current_millis(),
+                None,
+                &mut starts,
+                &mut String::new(),
+                &mut String::new(),
+                0,
+                None,
+                0,
+            )
+            .await;
+        let delivered = result.message_count();
+        drop(result);
+        drop(processor);
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
+
+        assert_eq!(delivered, 2);
+        assert_eq!(remaining, 0);
+        assert_eq!(starts, expected_starts);
+    }
+    fn pop_header(topic: &CheetahString, group: &CheetahString, order: bool) -> PopMessageRequestHeader {
+        PopMessageRequestHeader {
             consumer_group: group.clone(),
             topic: topic.clone(),
             queue_id: 0,
@@ -1505,7 +1561,16 @@ mod tests {
             order: Some(order),
             attempt_id: None,
             topic_request_header: None,
-        };
+        }
+    }
+
+    async fn pop_from_queue<MS: BrokerReadWriteStore>(
+        processor: &PopMessageProcessor<MS>,
+        topic: &CheetahString,
+        group: &CheetahString,
+        order: bool,
+    ) -> (GetMessageResult, i64, String) {
+        let header = pop_header(topic, group, order);
         let mut result = GetMessageResult::new();
         let mut start_offset_info = String::new();
         let rest_num = processor
