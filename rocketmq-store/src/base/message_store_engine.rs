@@ -715,7 +715,9 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
     /// Get last mapped file and return last file first Offset
     fn get_last_file_from_offset(&self) -> i64;
 
-    /// Get last mapped file
+    /// Returns whether the store obtained a CommitLog mapped file for appending.
+    /// The local file store may create a file when the queue is empty or the last
+    /// file is full. The call returns `false` if no file was obtained.
     fn get_last_mapped_file(&self, start_offset: i64) -> bool;
 
     /// Set physical offset
