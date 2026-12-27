@@ -1,0 +1,402 @@
+{
+  "confirmed": {
+    "readiness": {
+      "binding": {
+        "diagnosis_revision_id": "00000000-0000-0000-0000-000000000015",
+        "incident_id": "00000000-0000-0000-0000-00000000000a"
+      },
+      "diagnosis": {
+        "is_complete": true,
+        "is_confirmed": true,
+        "is_current": true,
+        "primary_model_lineage_valid": true,
+        "reason_codes": []
+      }
+    },
+    "revision": {
+      "created_at": "2026-12-01T00:01:00Z",
+      "evidence_ids": [
+        "00000000-0000-0000-0000-000000000001"
+      ],
+      "execution_eligible": true,
+      "hypotheses": [
+        {
+          "confidence": {
+            "band": "medium",
+            "explanation": "Two samples available",
+            "percent": 72
+          },
+          "evidence": [
+            {
+              "confidence_percent": 72,
+              "evidence_id": "00000000-0000-0000-0000-000000000001",
+              "rationale": "E-1: the second lag sample is lower",
+              "relation": "contradicts"
+            }
+          ],
+          "execution_eligible": false,
+          "id": "lag_cleared-1",
+          "missing_evidence": [],
+          "read_only_recommendation": "Review the cited evidence and follow the validated runbook; no cluster change was generated.",
+          "statement": "Consumer backlog is growing",
+          "status": "rejected"
+        }
+      ],
+      "id": "00000000-0000-0000-0000-000000000015",
+      "incident_id": "00000000-0000-0000-0000-00000000000a",
+      "partial": false,
+      "primary_model_invocation_id": "00000000-0000-0000-0000-00000000001e",
+      "revision": 3,
+      "rule_result": {
+        "diagnosis_mode": "model_assisted",
+        "execution_confirmation": {
+          "confirmed_at": "2026-12-01T00:01:00Z",
+          "confirmed_by": "fixture-operator",
+          "confirmed_revision_id": "00000000-0000-0000-0000-000000000015",
+          "reason": "Reviewed both lag samples",
+          "schema_version": "rocketmq-sre.diagnosis-execution-confirmation.v1",
+          "source_revision_id": "00000000-0000-0000-0000-000000000014"
+        },
+        "execution_eligible": false,
+        "findings": [
+          {
+            "confidence": {
+              "band": "medium",
+              "explanation": "Two samples available",
+              "percent": 72
+            },
+            "counter_evidence": [
+              {
+                "confidence_percent": 72,
+                "evidence_id": "00000000-0000-0000-0000-000000000001",
+                "rationale": "E-1: the second lag sample is lower",
+                "relation": "contradicts"
+              }
+            ],
+            "missing_evidence": [],
+            "outcome": "healthy",
+            "reason_code": "lag_cleared",
+            "root_cause": "Consumer backlog is growing",
+            "severity": "info",
+            "supporting_evidence": []
+          }
+        ],
+        "follow_up_queries": [],
+        "missing_optional_evidence": [],
+        "missing_required_evidence": [],
+        "mode": "rules_only",
+        "pack_id": "consumer-lag.v2",
+        "pack_version": "2.0.0",
+        "reason": "RulesOnlyDiagnosisNotExecutable",
+        "schema": {
+          "family": "rocketmq-sre.diagnostic-result",
+          "major": 1,
+          "minor": 0,
+          "required_features": []
+        },
+        "status": "healthy"
+      },
+      "status": "monitoring"
+    }
+  },
+  "forbidden": {
+    "code": "forbidden",
+    "correlation_id": "00000000-0000-0000-0000-000000000029",
+    "message": "request is forbidden",
+    "retryable": false,
+    "schema_version": "rocketmq-sre.error.v1"
+  },
+  "inconclusive": {
+    "budget": {
+      "model_input_tokens": 0,
+      "model_output_tokens": 0,
+      "query_retries_limit": 2,
+      "query_retries_used": 0,
+      "schema_repairs_limit": 1,
+      "schema_repairs_used": 0,
+      "tool_calls_limit": 12,
+      "tool_calls_used": 1
+    },
+    "execution_eligible": false,
+    "incident_id": "00000000-0000-0000-0000-00000000000a",
+    "mode": "rules_only",
+    "pack_id": "consumer-lag.v2",
+    "reason": "RulesOnlyDiagnosisNotExecutable",
+    "revision": {
+      "created_at": "2026-12-01T00:00:00Z",
+      "evidence_ids": [],
+      "execution_eligible": false,
+      "hypotheses": [],
+      "id": "00000000-0000-0000-0000-000000000014",
+      "incident_id": "00000000-0000-0000-0000-00000000000a",
+      "partial": true,
+      "primary_model_invocation_id": null,
+      "revision": 2,
+      "rule_result": {
+        "execution_eligible": false,
+        "findings": [],
+        "follow_up_queries": [],
+        "missing_optional_evidence": [],
+        "missing_required_evidence": [],
+        "mode": "rules_only",
+        "pack_id": "consumer-lag.v2",
+        "pack_version": "2.0.0",
+        "reason": "RulesOnlyDiagnosisNotExecutable",
+        "schema": {
+          "family": "rocketmq-sre.diagnostic-result",
+          "major": 1,
+          "minor": 0,
+          "required_features": []
+        },
+        "status": "inconclusive"
+      },
+      "status": "needs_evidence"
+    },
+    "schema_version": "rocketmq-sre.diagnosis.v1"
+  },
+  "partial": {
+    "budget": {
+      "model_input_tokens": 0,
+      "model_output_tokens": 0,
+      "query_retries_limit": 2,
+      "query_retries_used": 0,
+      "schema_repairs_limit": 1,
+      "schema_repairs_used": 0,
+      "tool_calls_limit": 12,
+      "tool_calls_used": 1
+    },
+    "execution_eligible": false,
+    "incident_id": "00000000-0000-0000-0000-00000000000a",
+    "mode": "rules_only",
+    "pack_id": "consumer-lag.v2",
+    "reason": "RulesOnlyDiagnosisNotExecutable",
+    "revision": {
+      "created_at": "2026-12-01T00:00:00Z",
+      "evidence_ids": [],
+      "execution_eligible": false,
+      "hypotheses": [],
+      "id": "00000000-0000-0000-0000-000000000014",
+      "incident_id": "00000000-0000-0000-0000-00000000000a",
+      "partial": true,
+      "primary_model_invocation_id": null,
+      "revision": 2,
+      "rule_result": {
+        "execution_eligible": false,
+        "findings": [],
+        "follow_up_queries": [],
+        "missing_optional_evidence": [],
+        "missing_required_evidence": [
+          "consumer-lag"
+        ],
+        "mode": "rules_only",
+        "pack_id": "consumer-lag.v2",
+        "pack_version": "2.0.0",
+        "reason": "RulesOnlyDiagnosisNotExecutable",
+        "schema": {
+          "family": "rocketmq-sre.diagnostic-result",
+          "major": 1,
+          "minor": 0,
+          "required_features": []
+        },
+        "status": "inconclusive"
+      },
+      "status": "needs_evidence"
+    },
+    "schema_version": "rocketmq-sre.diagnosis.v1"
+  },
+  "queued": {
+    "correlation_id": "00000000-0000-0000-0000-000000000028",
+    "execution_eligible": false,
+    "incident_id": "00000000-0000-0000-0000-00000000000a",
+    "schema_version": "rocketmq-sre.diagnosis-dispatch.v1",
+    "status": "queued"
+  },
+  "synchronous": {
+    "budget": {
+      "model_input_tokens": 0,
+      "model_output_tokens": 0,
+      "query_retries_limit": 2,
+      "query_retries_used": 0,
+      "schema_repairs_limit": 1,
+      "schema_repairs_used": 0,
+      "tool_calls_limit": 12,
+      "tool_calls_used": 1
+    },
+    "execution_eligible": false,
+    "incident_id": "00000000-0000-0000-0000-00000000000a",
+    "mode": "rules_only",
+    "pack_id": "consumer-lag.v2",
+    "reason": "RulesOnlyDiagnosisNotExecutable",
+    "revision": {
+      "created_at": "2026-12-01T00:00:00Z",
+      "evidence_ids": [
+        "00000000-0000-0000-0000-000000000001"
+      ],
+      "execution_eligible": false,
+      "hypotheses": [
+        {
+          "confidence": {
+            "band": "medium",
+            "explanation": "Two samples available",
+            "percent": 72
+          },
+          "evidence": [
+            {
+              "confidence_percent": 72,
+              "evidence_id": "00000000-0000-0000-0000-000000000001",
+              "rationale": "E-1: the second lag sample is lower",
+              "relation": "contradicts"
+            }
+          ],
+          "execution_eligible": false,
+          "id": "lag_cleared-1",
+          "missing_evidence": [],
+          "read_only_recommendation": "Review the cited evidence and follow the validated runbook; no cluster change was generated.",
+          "statement": "Consumer backlog is growing",
+          "status": "rejected"
+        }
+      ],
+      "id": "00000000-0000-0000-0000-000000000014",
+      "incident_id": "00000000-0000-0000-0000-00000000000a",
+      "partial": false,
+      "primary_model_invocation_id": null,
+      "revision": 2,
+      "rule_result": {
+        "execution_eligible": false,
+        "findings": [
+          {
+            "confidence": {
+              "band": "medium",
+              "explanation": "Two samples available",
+              "percent": 72
+            },
+            "counter_evidence": [
+              {
+                "confidence_percent": 72,
+                "evidence_id": "00000000-0000-0000-0000-000000000001",
+                "rationale": "E-1: the second lag sample is lower",
+                "relation": "contradicts"
+              }
+            ],
+            "missing_evidence": [],
+            "outcome": "healthy",
+            "reason_code": "lag_cleared",
+            "root_cause": "Consumer backlog is growing",
+            "severity": "info",
+            "supporting_evidence": []
+          }
+        ],
+        "follow_up_queries": [],
+        "missing_optional_evidence": [],
+        "missing_required_evidence": [],
+        "mode": "rules_only",
+        "pack_id": "consumer-lag.v2",
+        "pack_version": "2.0.0",
+        "reason": "RulesOnlyDiagnosisNotExecutable",
+        "schema": {
+          "family": "rocketmq-sre.diagnostic-result",
+          "major": 1,
+          "minor": 0,
+          "required_features": []
+        },
+        "status": "healthy"
+      },
+      "status": "monitoring"
+    },
+    "schema_version": "rocketmq-sre.diagnosis.v1"
+  },
+  "unknownVersion": {
+    "budget": {
+      "model_input_tokens": 0,
+      "model_output_tokens": 0,
+      "query_retries_limit": 2,
+      "query_retries_used": 0,
+      "schema_repairs_limit": 1,
+      "schema_repairs_used": 0,
+      "tool_calls_limit": 12,
+      "tool_calls_used": 1
+    },
+    "execution_eligible": false,
+    "incident_id": "00000000-0000-0000-0000-00000000000a",
+    "mode": "rules_only",
+    "pack_id": "consumer-lag.v2",
+    "reason": "RulesOnlyDiagnosisNotExecutable",
+    "revision": {
+      "created_at": "2026-12-01T00:00:00Z",
+      "evidence_ids": [
+        "00000000-0000-0000-0000-000000000001"
+      ],
+      "execution_eligible": false,
+      "hypotheses": [
+        {
+          "confidence": {
+            "band": "medium",
+            "explanation": "Two samples available",
+            "percent": 72
+          },
+          "evidence": [
+            {
+              "confidence_percent": 72,
+              "evidence_id": "00000000-0000-0000-0000-000000000001",
+              "rationale": "E-1: the second lag sample is lower",
+              "relation": "contradicts"
+            }
+          ],
+          "execution_eligible": false,
+          "id": "lag_cleared-1",
+          "missing_evidence": [],
+          "read_only_recommendation": "Review the cited evidence and follow the validated runbook; no cluster change was generated.",
+          "statement": "Consumer backlog is growing",
+          "status": "rejected"
+        }
+      ],
+      "id": "00000000-0000-0000-0000-000000000014",
+      "incident_id": "00000000-0000-0000-0000-00000000000a",
+      "partial": false,
+      "primary_model_invocation_id": null,
+      "revision": 2,
+      "rule_result": {
+        "execution_eligible": false,
+        "findings": [
+          {
+            "confidence": {
+              "band": "medium",
+              "explanation": "Two samples available",
+              "percent": 72
+            },
+            "counter_evidence": [
+              {
+                "confidence_percent": 72,
+                "evidence_id": "00000000-0000-0000-0000-000000000001",
+                "rationale": "E-1: the second lag sample is lower",
+                "relation": "contradicts"
+              }
+            ],
+            "missing_evidence": [],
+            "outcome": "healthy",
+            "reason_code": "lag_cleared",
+            "root_cause": "Consumer backlog is growing",
+            "severity": "info",
+            "supporting_evidence": []
+          }
+        ],
+        "follow_up_queries": [],
+        "missing_optional_evidence": [],
+        "missing_required_evidence": [],
+        "mode": "rules_only",
+        "pack_id": "consumer-lag.v2",
+        "pack_version": "2.0.0",
+        "reason": "RulesOnlyDiagnosisNotExecutable",
+        "schema": {
+          "family": "rocketmq-sre.diagnostic-result",
+          "major": 1,
+          "minor": 0,
+          "required_features": []
+        },
+        "status": "healthy"
+      },
+      "status": "monitoring"
+    },
+    "schema_version": "rocketmq-sre.diagnosis.v99"
+  }
+}

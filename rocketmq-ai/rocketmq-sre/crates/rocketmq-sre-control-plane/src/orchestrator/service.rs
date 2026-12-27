@@ -60,6 +60,7 @@ use crate::observability::SreObservability;
 use crate::workflow::IncidentView;
 use crate::workflow::WorkflowService;
 
+const DIAGNOSIS_SCHEMA: &str = "rocketmq-sre.diagnosis.v1";
 const RULES_ONLY_REASON: &str = "RulesOnlyDiagnosisNotExecutable";
 
 /// Stable response for a completed, bounded read-only diagnosis.
@@ -251,7 +252,7 @@ impl OrchestratorService {
             .await?;
 
         Ok(DiagnosisResponse {
-            schema_version: "rocketmq-sre.diagnosis.v1",
+            schema_version: DIAGNOSIS_SCHEMA,
             incident_id,
             revision,
             pack_id: report.pack_id,
@@ -752,6 +753,9 @@ const fn evidence_relation_name(relation: EvidenceRelation) -> &'static str {
         EvidenceRelation::Contradicts => "contradicts",
     }
 }
+
+#[cfg(test)]
+mod receipts;
 
 #[cfg(test)]
 mod tests {
