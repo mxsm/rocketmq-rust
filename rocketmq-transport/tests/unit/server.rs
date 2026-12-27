@@ -1321,7 +1321,10 @@ async fn server_requests_correlate_by_session_owner_and_fail_on_disconnect_and_d
         .request(consumer_status_request(), Duration::from_secs(1))
         .await
         .expect("retained sender rejection must not fail operationally");
-    assert!(matches!(request_result_after_session_removal, ServerRequestResult::SessionClosed));
+    assert!(matches!(
+        request_result_after_session_removal,
+        ServerRequestResult::SessionClosed
+    ));
 
     let pending = first_sender.pending_usage();
     assert_eq!(pending.count, 0);
