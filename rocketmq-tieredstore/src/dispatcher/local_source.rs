@@ -14,7 +14,7 @@
 
 //! Local data needed by a queue-based dispatcher. No read falls back to tiered storage.
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use rocketmq_store_api::StoreError;
 
 /// A snapshot of the local queue's half-open logical offset range.
@@ -33,7 +33,7 @@ pub struct LocalCqUnit {
     pub tags_code: i64,
 }
 
-/// A complete encoded CommitLog record and its index fields.
+/// An encoded CommitLog record and its index fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalMessage {
     pub unit: LocalCqUnit,
@@ -41,6 +41,27 @@ pub struct LocalMessage {
     pub keys: Option<String>,
     pub uniq_key: Option<String>,
     pub bytes: Bytes,
+}
+
+/// Copies records of one queue into an upload buffer.
+pub trait LocalRecordReader {
+    /// Appends the record to `log` and returns its index fields with empty `bytes`. Returns None
+    /// if local retention removed the record.
+    ///
+    /// The caller discards whatever a missing or rejected record left in `log`.
+    fn append(&mut self, unit: &LocalCqUnit, log: &mut BytesMut) -> Result<Option<LocalMessage>, StoreError>;
+}
+
+struct SingleReads<'a, S: ?Sized>(&'a S);
+
+impl<S: LocalQueueSource + ?Sized> LocalRecordReader for SingleReads<'_, S> {
+    fn append(&mut self, unit: &LocalCqUnit, log: &mut BytesMut) -> Result<Option<LocalMessage>, StoreError> {
+        let Some(mut message) = self.0.read_message(unit)? else {
+            return Ok(None);
+        };
+        log.extend_from_slice(&std::mem::take(&mut message.bytes));
+        Ok(Some(message))
+    }
 }
 
 /// Synchronous reads of the broker's local consume queues and CommitLog.
@@ -66,6 +87,16 @@ pub trait LocalQueueSource: Send + Sync {
     /// Retention can remove the physical record after its unit was read.
     /// Return None in that case so the dispatcher can handle the gap.
     fn read_message(&self, unit: &LocalCqUnit) -> Result<Option<LocalMessage>, StoreError>;
+
+    /// Opens a reader for records in ascending physical order that all end at or before `end`.
+    ///
+    /// The dispatcher reads an upload group this way. A source can keep local data open between
+    /// two records. It releases that data after the last record before `end`, so a caller that
+    /// passes zero never leaves any open. The caller drops the reader before it waits or calls
+    /// the source again.
+    fn open_reader(&self, _end: i64) -> Box<dyn LocalRecordReader + '_> {
+        Box::new(SingleReads(self))
+    }
 
     /// Exclusive physical bound for uploads. Sources without a volatile
     /// tail expose only durable, confirmed entries.

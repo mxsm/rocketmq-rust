@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use bytes::Bytes;
+use rocketmq_runtime::TaskGroup;
 use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
 
@@ -49,6 +50,15 @@ impl ProviderKind {
 }
 
 impl TieredStoreProvider for ProviderKind {
+    fn bind_task_group(&mut self, owner: &TaskGroup) -> Result<(), StoreError> {
+        match self {
+            Self::Posix(provider) => provider.bind_task_group(owner),
+            Self::Memory(provider) => provider.bind_task_group(owner),
+            Self::LimitedPosix(provider) => provider.bind_task_group(owner),
+            Self::LimitedMemory(provider) => provider.bind_task_group(owner),
+        }
+    }
+
     async fn create_segment(
         &self,
         _operation: StoreOperation,

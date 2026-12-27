@@ -124,17 +124,17 @@ impl Builder {
         let capacity = entries.len().min((h.max_index_items - h.item_count) as usize);
         let mut tail = BytesMut::with_capacity(capacity.saturating_mul(ITEM_HEADER_SIZE));
         let mut undo = Vec::with_capacity(capacity);
-        let mut hash_input = String::new();
+        // The entries of a group share their topic.
+        let mut topic = ("", topic_hash(""));
         let mut encoded = Ok(());
         for entry in entries {
             if h.item_count == h.max_index_items || h.occupied_slot_count == h.hash_slot_count {
                 break;
             }
-            hash_input.clear();
-            hash_input.push_str(&entry.topic);
-            hash_input.push('#');
-            hash_input.push_str(&entry.key);
-            let hash_code = java_positive_hash(&hash_input);
+            if topic.0 != entry.topic {
+                topic = (&entry.topic, topic_hash(&entry.topic));
+            }
+            let hash_code = key_hash(topic.1, &entry.key);
             let slot = hash_code as usize % h.hash_slot_count as usize;
             let previous_offset = self.heads.replace(slot, self.length + tail.len() as u64);
             undo.push((slot, previous_offset));

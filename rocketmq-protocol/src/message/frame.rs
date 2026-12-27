@@ -197,16 +197,28 @@ pub fn frame_properties(input: &[u8]) -> Result<&str, FrameError> {
     str::from_utf8(&input[layout.properties]).map_err(|_| FrameError::InvalidUtf8("properties"))
 }
 
+/// Reads the sections and metadata of exactly one CommitLog record without copying or retaining it.
+///
+/// The body CRC and the encoding of the topic and properties are left to the caller.
+///
+/// # Errors
+///
+/// Returns an error for invalid framing, host ports or trailing bytes.
+pub fn parse_frame(input: &[u8]) -> Result<(FrameLayout, StoreMeta), FrameError> {
+    let (layout, meta) = FrameLayout::parse(input)?;
+    if input.len() != meta.store_size as usize {
+        return Err(FrameError::InvalidSize);
+    }
+    Ok((layout, meta))
+}
+
 /// Reads the store timestamp of an index-selected record without decoding its body or properties.
 ///
 /// # Errors
 ///
 /// Returns an error for invalid framing, a non-UTF-8 topic or trailing bytes in the selection.
 pub fn frame_store_timestamp(input: &[u8]) -> Result<i64, FrameError> {
-    let (layout, meta) = FrameLayout::parse(input)?;
-    if input.len() != meta.store_size as usize {
-        return Err(FrameError::InvalidSize);
-    }
+    let (layout, meta) = parse_frame(input)?;
     str::from_utf8(&input[layout.topic]).map_err(|_| FrameError::InvalidUtf8("topic"))?;
     Ok(meta.store_timestamp)
 }

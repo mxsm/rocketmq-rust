@@ -460,13 +460,8 @@ impl LocalFileMessageStore {
             telemetry.tiered_store().clone(),
             runtime_scope.clone(),
             |log| {
-                let source = crate::tieredstore::local_queue_source::StoreLocalQueueSource::new(
-                    &consume_queue_store,
-                    log,
-                    message_store_config.clone(),
-                    max_delay_level,
-                    delay_level_table.clone(),
-                );
+                let source =
+                    crate::tieredstore::local_queue_source::StoreLocalQueueSource::new(&consume_queue_store, log);
                 (
                     Arc::new(source),
                     consume_queue_store.get_consume_queue_table(),
@@ -2490,13 +2485,7 @@ mod tiered_reader_tests {
         let root = tempfile::tempdir().unwrap();
         let mut store = load_with(&root, None).await;
         let log = store.commit_log.read_handle();
-        let source = Arc::new(StoreLocalQueueSource::new(
-            &store.consume_queue_store,
-            log.clone(),
-            store.message_store_config.clone(),
-            store.max_delay_level,
-            store.delay_level_table.clone(),
-        ));
+        let source = Arc::new(StoreLocalQueueSource::new(&store.consume_queue_store, log.clone()));
         let mut config = tiered_config(&root, Some(1 << 20));
         config.group_commit_count = 128;
         let provider = PausedProvider::default();

@@ -223,11 +223,13 @@ where
 
     fn build(
         config: TieredStoreConfig,
-        provider: P,
+        mut provider: P,
         provider_descriptor: Option<TieredProviderDescriptor>,
         metrics: TieredStoreMetricsRecorder,
         parent_task_group: TaskGroup,
     ) -> Result<Self, StoreError> {
+        // Before the first clone, so that every component shares the bound provider.
+        provider.bind_task_group(&parent_task_group)?;
         let config = Arc::new(config);
         let shutdown = CancellationToken::new();
         let metadata_store = Arc::new(
