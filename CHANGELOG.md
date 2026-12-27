@@ -233,6 +233,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(client):** Retry a failed LitePull request from the requested seek position until a pull result advances the offset ([#16076](https://github.com/mxsm/rocketmq-rust/issues/16076)).
 - **fix(client):** Let a zero-timeout LitePull poll skip dropped queues and return the next available cached batch without waiting ([#16165](https://github.com/mxsm/rocketmq-rust/issues/16165)).
 - **fix(client):** Reject unassigned LitePull queues before looking up the earliest or latest broker offset ([#16005](https://github.com/mxsm/rocketmq-rust/issues/16005)).
+- **test(sre):** Serialize schema drops in the alert migration tests to avoid exhausting the PostgreSQL lock table during concurrent cleanup ([#16252](https://github.com/mxsm/rocketmq-rust/issues/16252)).
 - **fix(client):** Keep endpoint-derived namespace prefixes on topics when clients clone or reset their configuration ([#15427](https://github.com/mxsm/rocketmq-rust/issues/15427)).
 - **fix(model):** `KeyBuilder::parse_group` returns a topic without the retry prefix unchanged instead of panicking on short input or dropping its first seven bytes.
 - **fix(store):** Skip a delay level whose milliseconds overflow `i64` instead of panicking in debug builds or wrapping to a wrong delay in release builds. The Store parser now matches the checked parsing of the Broker and of `StringUtils::parse_delay_level` ([#15448](https://github.com/mxsm/rocketmq-rust/issues/15448)).
