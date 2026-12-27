@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import receipts from "../../../tests/fixtures/diagnosis/receipts.v1.json";
 
 import {
   ConversationSseDecoder,
@@ -9,6 +10,61 @@ import {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe("incident diagnosis receipts", () => {
+  const { synchronous, queued, unknownVersion, inconclusive, partial } = receipts;
+  const { incident_id: id, revision } = synchronous;
+
+  it.each([synchronous, queued, inconclusive, partial])(
+    "recognizes $schema_version through the scoped POST",
+    async (receipt) => {
+      const send = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(receipt));
+      const signal = new AbortController().signal;
+      await expect(createHttpSreApi().diagnoseIncident(id, signal)).resolves.toEqual(receipt);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(
+        `/v1/incidents/${id}/diagnose`,
+        expect.objectContaining({ method: "POST", body: "{}", signal }),
+      );
+    },
+  );
+
+  it.each([
+    ["unknown version", unknownVersion],
+    ["wrong incident", { ...synchronous, incident_id: revision.id }],
+    ["other revision owner", { ...synchronous, revision: { ...revision, incident_id: revision.id } }],
+    ["other queued incident", { ...queued, incident_id: revision.id }],
+    ["missing budget field", { ...synchronous, budget: { ...synchronous.budget, tool_calls_used: undefined } }],
+    ["absent revision id", { ...synchronous, revision: { ...revision, id: undefined } }],
+    ["invalid revision", { ...synchronous, revision: { ...revision, revision: 0 } }],
+    ["invalid time", { ...synchronous, revision: { ...revision, created_at: "2026" } }],
+    ["extra field", { ...queued, extra: true }],
+    ["unknown mode", { ...synchronous, mode: "unknown" }],
+    ["ambiguous completion", { ...synchronous, status: "queued" }],
+    ["ambiguous dispatch", { ...queued, revision }],
+    ["invalid dispatch", { ...queued, status: "completed" }],
+    ["missing correlation", { ...queued, correlation_id: null }],
+    ["executable response", { ...synchronous, execution_eligible: true }],
+    ["empty response", null],
+  ])("rejects %s without replaying the POST", async (_, receipt) => {
+    const send = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(receipt));
+    await expect(createHttpSreApi().diagnoseIncident(id)).rejects.toMatchObject({
+      status: 502, code: "invalid_diagnosis_receipt",
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry a lost response or conceal an authorization failure", async () => {
+    const send = vi.spyOn(globalThis, "fetch")
+      .mockRejectedValueOnce(new TypeError("network interrupted"))
+      .mockResolvedValueOnce(Response.json(receipts.forbidden, { status: 403 }));
+    const api = createHttpSreApi();
+    await expect(api.diagnoseIncident(id)).rejects.toThrow("network interrupted");
+    expect(send).toHaveBeenCalledTimes(1);
+    await expect(api.diagnoseIncident(id)).rejects.toMatchObject({ status: 403 });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("incident pagination", () => {

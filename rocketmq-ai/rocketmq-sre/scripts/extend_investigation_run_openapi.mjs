@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { extendInvestigationRunContracts, extendInvestigationRunTransport } from "./openapi/investigation_run.mjs";
+import { extendDiagnosisReceipt } from "./openapi/diagnosis_receipt.mjs";
 import { extendDutyIncidents, extendWorkflowPagination } from "./openapi/workflow_pagination.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -21,6 +22,7 @@ extendInvestigationRunContracts({
 extendInvestigationRunTransport({ document });
 extendWorkflowPagination(document);
 extendDutyIncidents(document, JSON.parse(readFileSync(join(root, "schemas", "incident.schema.json"), "utf8")));
+extendDiagnosisReceipt(document);
 
 const eol = raw.includes("\r\n") ? "\r\n" : "\n";
 const output = `${JSON.stringify(document, null, 2)}\n`.replace(/\n/g, eol);

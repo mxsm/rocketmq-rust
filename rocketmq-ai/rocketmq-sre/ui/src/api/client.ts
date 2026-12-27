@@ -1,5 +1,6 @@
 import type { ApiRequestContext } from "@/auth/AuthContext";
 import { createKnowledgeClient, type KnowledgeSreApi } from "./knowledgeClient";
+import { isDiagnosisReceipt } from "./diagnosisReceipt";
 
 import type {
   AssetSnapshot,
@@ -37,7 +38,7 @@ import type {
   CreateConversationRequest,
   CreatePostmortemRequest,
   CreateInspectionRequest,
-  DiagnosisDispatch,
+  DiagnosisReceipt,
   DrReadinessReport,
   EvidenceRecord,
   FleetHealthReport,
@@ -623,7 +624,7 @@ export interface SreApi extends KnowledgeSreApi {
   diagnoseIncident: (
     id: string,
     signal?: AbortSignal,
-  ) => Promise<DiagnosisDispatch>;
+  ) => Promise<DiagnosisReceipt>;
   listInspections: (
     clusterId: string,
     signal?: AbortSignal,
@@ -1032,12 +1033,21 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
         input,
         signal,
       ),
-    diagnoseIncident: (id, signal) =>
-      post<DiagnosisDispatch>(
+    diagnoseIncident: async (id, signal) => {
+      const receipt = await post<unknown>(
         `/v1/incidents/${encodeURIComponent(id)}/diagnose`,
         {},
         signal,
-      ),
+      );
+      if (!isDiagnosisReceipt(receipt, id)) {
+        throw new ApiError(
+          502,
+          "invalid_diagnosis_receipt",
+          "Diagnosis result could not be verified",
+        );
+      }
+      return receipt;
+    },
     listInspections: async (clusterId, signal) =>
       collection(
         await get<CollectionEnvelope<InspectionView> | InspectionView[]>(
