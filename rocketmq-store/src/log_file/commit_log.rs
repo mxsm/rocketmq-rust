@@ -1460,7 +1460,7 @@ impl CommitLog {
     ///
     /// Performance improvements:
     /// - Batched message reading (64KB chunks) reduces syscalls
-    /// - Zero-copy parsing using memory-mapped regions
+    /// - Frames are parsed from bytes copied out of the mapped file
     /// - Pre-allocated buffers reduce allocation overhead
     /// - Optimized iteration pattern minimizes redundant checks
     ///
@@ -1871,7 +1871,7 @@ impl CommitLog {
     /// Performance improvements:
     /// - Fast checkpoint-based file scanning
     /// - Batched message reading (64KB chunks)
-    /// - Zero-copy validation using mmap regions
+    /// - Frames are parsed from bytes copied out of the mapped file
     /// - Reduced lock contention through buffered dispatch
     ///
     /// Runs optimized abnormal recovery and reports whether destructive completion succeeded.
