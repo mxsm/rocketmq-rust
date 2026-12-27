@@ -310,7 +310,7 @@ impl PublishedTerminalWinner {
     }
 
     fn publish(self, state: &ResponseState) {
-        let outcome = match self {
+        let terminal_transition_result = match self {
             Self::SessionClosed => {
                 state.close_with_reason(crate::dispatch::deferred_response::DeferredSystemCloseReason::SESSION_CLOSED)
             }
@@ -323,7 +323,7 @@ impl PublishedTerminalWinner {
             ),
         };
         assert_eq!(
-            outcome,
+            terminal_transition_result,
             Ok(ResponseTransitionResult::Applied(())),
             "{self:?} must publish the sole response terminal winner"
         );
