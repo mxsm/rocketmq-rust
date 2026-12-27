@@ -581,11 +581,12 @@ fn identity_exhaustion_recovers_the_uninvoked_builder_and_exact_parts() {
     let registry = DeferredRegistry::<u64>::with_test_sequence(Arc::new(AtomicU64::new(u64::MAX)));
     let builder_called = Arc::new(AtomicBool::new(false));
     let observed = Arc::clone(&builder_called);
-    let outcome = registry.register_with(harness.parts::<u64>(original), move |_| {
+    let registration_result_with_exhausted_ids = registry.register_with(harness.parts::<u64>(original), move |_| {
         observed.store(true, Ordering::SeqCst);
         Ok::<_, BuilderFailure>(3)
     });
-    let DeferredRegistrationResult::IdentityExhausted(DeferredRegistryRecovery::Builder { builder, parts }) = outcome
+    let DeferredRegistrationResult::IdentityExhausted(DeferredRegistryRecovery::Builder { builder, parts }) =
+        registration_result_with_exhausted_ids
     else {
         panic!("identity exhaustion must return the uninvoked builder and parts")
     };
