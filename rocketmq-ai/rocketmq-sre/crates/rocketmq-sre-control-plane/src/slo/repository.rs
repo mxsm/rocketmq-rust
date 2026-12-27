@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use chrono::DateTime;
 use chrono::Utc;
 use rocketmq_sre_contracts::ClusterHealthReport;
 use rocketmq_sre_contracts::ClusterId;
@@ -40,6 +41,20 @@ pub(crate) struct FleetHealthRecord {
     pub(crate) region: String,
     pub(crate) report: Option<ClusterHealthReport>,
 }
+
+// Preserve the metadata of the actual row separately from the JSON payload.
+// A corrupt or unsupported snapshot must not invalidate other quality results.
+pub(crate) struct FleetHealthSnapshot {
+    pub(super) cluster_id: ClusterId,
+    pub(super) external_cluster_key: String,
+    pub(super) region: String,
+    pub(super) report_id: Option<Uuid>,
+    pub(super) report_algorithm: Option<String>,
+    pub(super) report_observed_at: Option<DateTime<Utc>>,
+    pub(super) report: Option<Value>,
+}
+
+const MAX_FLEET_CLUSTERS: i64 = 500;
 
 impl PostgresRepository {
     pub(crate) async fn store_health_snapshot(
@@ -117,16 +132,36 @@ impl PostgresRepository {
         auth: &AuthContext,
         region: Option<&str>,
     ) -> Result<Vec<FleetHealthRecord>, ControlPlaneRequestFailure> {
+        self.fleet_health_snapshots(auth, region)
+            .await?
+            .into_iter()
+            .map(|row| {
+                Ok(FleetHealthRecord {
+                    cluster_id: row.cluster_id,
+                    external_cluster_key: row.external_cluster_key,
+                    region: row.region,
+                    report: row.report.map(parse_health_report).transpose()?,
+                })
+            })
+            .collect()
+    }
+
+    pub(super) async fn fleet_health_snapshots(
+        &self,
+        auth: &AuthContext,
+        region: Option<&str>,
+    ) -> Result<Vec<FleetHealthSnapshot>, ControlPlaneRequestFailure> {
         let clusters = auth
             .clusters
             .iter()
             .map(|cluster_id| cluster_id.as_uuid())
             .collect::<Vec<_>>();
         let rows = sqlx::query(
-            "SELECT c.id, c.external_cluster_key, c.region, latest.report
+            "SELECT c.id, c.external_cluster_key, c.region, latest.report,
+                    latest.id AS report_id, latest.algorithm_version, latest.observed_at
              FROM clusters c
              LEFT JOIN LATERAL (
-                 SELECT h.report
+                 SELECT h.id, h.algorithm_version, h.observed_at, h.report
                  FROM cluster_health_snapshots h
                  WHERE h.tenant_id = $1 AND h.cluster_id = c.id
                  ORDER BY h.observed_at DESC, h.id DESC
@@ -136,25 +171,32 @@ impl PostgresRepository {
                AND c.id = ANY($3)
                AND c.onboarding_state <> 'offboarded'
                AND ($4::TEXT IS NULL OR c.region = $4)
-             ORDER BY c.region, c.external_cluster_key, c.id",
+             ORDER BY c.region, c.external_cluster_key, c.id
+             LIMIT $5",
         )
         .bind(auth.tenant_id.as_uuid())
         .bind(auth.tenant_id.to_string())
         .bind(clusters)
         .bind(region)
+        .bind(MAX_FLEET_CLUSTERS + 1)
         .fetch_all(&self.pool)
         .await?;
+        if rows.len() > MAX_FLEET_CLUSTERS as usize {
+            return Err(ControlPlaneRequestFailure::validation(
+                "output_too_large",
+                "fleet health is bounded to 500 clusters",
+            ));
+        }
         rows.iter()
             .map(|row| {
-                let report = row
-                    .try_get::<Option<Value>, _>("report")?
-                    .map(parse_health_report)
-                    .transpose()?;
-                Ok(FleetHealthRecord {
+                Ok(FleetHealthSnapshot {
                     cluster_id: ClusterId::from_uuid(row.try_get("id")?),
                     external_cluster_key: row.try_get("external_cluster_key")?,
                     region: row.try_get("region")?,
-                    report,
+                    report_id: row.try_get("report_id")?,
+                    report_algorithm: row.try_get("algorithm_version")?,
+                    report_observed_at: row.try_get("observed_at")?,
+                    report: row.try_get("report")?,
                 })
             })
             .collect()
@@ -273,6 +315,9 @@ fn deterministic_uuid(material: &str) -> Uuid {
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     Uuid::from_bytes(bytes)
 }
+
+#[cfg(test)]
+mod quality_tests;
 
 #[cfg(test)]
 mod tests {
