@@ -2681,6 +2681,8 @@ impl DefaultLitePullConsumerImpl {
         self.assigned_message_queue
             .remove_assigned_message_queue(topic.as_str())
             .await;
+        self.consume_requests
+            .retain(|request| !request.process_queue.is_dropped());
 
         Ok(())
     }
@@ -4942,8 +4944,8 @@ mod tests {
         assert_eq!(consumer.assigned_message_queue.get_consume_offset(&mq).await, 2);
     }
 
-    #[test]
-    fn overload_rejects_excess_lite_pull_consume_requests_without_queue_growth() {
+    #[tokio::test]
+    async fn lite_pull_limits_pending_requests_and_releases_capacity_on_unsubscribe() {
         let impl_ = DefaultLitePullConsumerImpl::try_new(
             crate::runtime::test_client_runtime("lite-pull-overload-test"),
             Arc::new(ClientConfig::default()),
@@ -4954,16 +4956,21 @@ mod tests {
             }),
         )
         .expect("lite pull consumer budget");
-        let mq = MessageQueue::from_parts("topic-lite-pull-overload", "broker-a", 0);
-        let process_queue = Arc::new(crate::consumer::consumer_impl::process_queue::ProcessQueue::new());
+        let orders = MessageQueue::from_parts("orders", "broker-a", 0);
+        let payments = MessageQueue::from_parts("payments", "broker-a", 0);
+        for mq in [&orders, &payments] {
+            impl_.assigned_message_queue.put(mq.clone()).await;
+        }
 
         for offset in 0..4 {
+            let mq = if offset == 0 { &orders } else { &payments };
+            let process_queue = impl_.assigned_message_queue.get_process_queue(mq).await.unwrap();
             let result = impl_.enqueue_consume_request(LitePullConsumeRequest::new(
                 vec![Arc::new(
                     crate::consumer::consumer_impl::process_queue::fixture_message(offset),
                 )],
                 mq.clone(),
-                process_queue.clone(),
+                process_queue,
             ));
             assert_eq!(result.is_ok(), offset < 2);
         }
@@ -4972,6 +4979,13 @@ mod tests {
         assert_eq!(snapshot.depth, 2);
         assert_eq!(snapshot.reserved_count, 2);
         assert_eq!(snapshot.rejected_count, 2);
+
+        impl_.unsubscribe("orders").await.unwrap();
+        let snapshot = impl_.consume_request_queue_snapshot();
+        assert_eq!(snapshot.depth, 1);
+        assert_eq!(snapshot.reserved_count, 1);
+        let (remaining, _, _) = impl_.consume_requests.try_pop_budgeted().unwrap().into_parts();
+        assert_eq!(remaining.message_queue, payments);
     }
 
     #[tokio::test]
