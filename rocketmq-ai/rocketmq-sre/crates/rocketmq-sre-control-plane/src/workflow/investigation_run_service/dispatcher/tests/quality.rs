@@ -136,12 +136,14 @@ async fn postgres_large_bounded_evidence_is_materialized_and_null_fields_remain_
         .investigation_run_revision(&fixture.auth, run.id, pressure.run_revision_id)
         .await
         .unwrap();
-    assert!(
-        revision
-            .requirements
-            .iter()
-            .any(|requirement| requirement.required && requirement.missing_fields.contains(&"ready".to_owned()))
-    );
+    let metrics = revision
+        .requirements
+        .iter()
+        .find(|requirement| requirement.id == "broker-metrics")
+        .expect("persisted broker metrics requirement");
+    assert!(metrics.required);
+    assert_eq!(metrics.reason_code, "required_fields_missing");
+    assert_eq!(metrics.missing_fields, ["ready"]);
     let HypothesisAssessmentConclusion::Inconclusive {
         considered_evidence_ids,
         missing_requirements,
