@@ -442,6 +442,74 @@ test("an operator losing the selected cluster cannot receive a pending HTTP queu
 });
 
 test.describe("manual pages without browser support", () => {
+  for (const [locale, group, next, previous, mode, all] of [
+    ["en-US", "Critical unacknowledged", "Next page", "Previous page", "Duty time range", "All dates ·"],
+    ["zh-CN", "严重未接手", "下一页", "上一页", "值班时间范围", "全部日期 ·"],
+  ] as const) {
+    test("duty snapshots preserve keyboard paging and the detail return in " + locale, async ({ page, baseURL }) => {
+      const http = await installWebMcpData(page, baseURL!, locale);
+      try {
+        const id = (n: number) => "33333333-3333-4333-8333-" + String(n).padStart(12, "0");
+        const token = (n: number) => "dq1." + id(1000 + n);
+        const now = Date.now();
+        const observed = new Date(now).toISOString();
+        const calls: URLSearchParams[] = [];
+        await page.route("**/v1/operations/duty-queue?*", async route => {
+          const query = new URL(route.request().url()).searchParams;
+          calls.push(query);
+          const cursor = query.get("cursor");
+          const tail = cursor === token(3);
+          const unrestricted = query.get("mode") === "all";
+          const indexes = tail ? [9] : [1,2,3,4,5,6,7,8];
+          await route.fulfill({ json: {
+            schema_version: "rocketmq-sre.duty-queue.v1", cluster_id: DEMO_CLUSTER_ID, view: "overview",
+            mode: query.get("mode"), history: false, observed_at: observed,
+            window_start: unrestricted ? null : new Date(now - 86_400_000).toISOString(),
+            window_end: unrestricted ? null : observed, expires_at: new Date(now + 120_000).toISOString(),
+            first_cursor: cursor ? token(2) : token(1), next_cursor: tail ? null : token(3),
+            incidents_cursor: token(4), partial: false, warnings: [],
+            counts: [{ group: "critical_unacked", total: 9, carry_over: false, first_cursor: token(2) }],
+            items: indexes.map(n => ({
+              id: n === 9 ? incidentId : id(n), title: "Duty item " + n, status: "new", kind: "incident",
+              group: "critical_unacked", severity: "critical", updated_at: observed, due_at: null,
+              resource: "topic/demo", owner: "operator", carry_over: false, diagnosis_summary: null,
+            })),
+          } });
+        });
+        await page.goto("/?cluster_id=" + DEMO_CLUSTER_ID);
+        const rows = page.locator(".duty-results tbody tr");
+        await expect(rows).toHaveCount(8);
+        const titles = await rows.getByRole("link").allTextContents();
+        expect(calls[0].get("mode")).toBe("follow");
+        await page.getByRole("link", { name: new RegExp(group + ".*9") }).focus();
+        await page.keyboard.press("Enter");
+        await expect(page).toHaveURL(/\/incidents\?.*duty_group=critical_unacked/);
+        await expect(rows).toHaveCount(8);
+        await expect(rows.getByRole("link")).toHaveText(titles);
+        expect(calls.at(-1)?.get("cursor")).toBe(token(2));
+        await page.getByRole("button", { name: next, exact: true }).focus();
+        await page.keyboard.press("Enter");
+        const ninth = page.getByRole("link", { name: "Duty item 9" });
+        await expect(ninth).toBeVisible();
+        expect(page.url()).not.toContain("dq1.");
+        await ninth.focus();
+        await page.keyboard.press("Enter");
+        await expect(page).toHaveURL(new RegExp("/incidents/" + incidentId));
+        expect(new URL(page.url()).searchParams.get("window_end")).toBe(observed);
+        await page.goBack();
+        await expect(ninth).toBeVisible();
+        expect(calls.at(-1)?.get("cursor")).toBe(token(3));
+        await page.getByRole("button", { name: previous, exact: true }).focus();
+        await page.keyboard.press("Enter");
+        await expect(rows).toHaveCount(8);
+        await page.getByRole("combobox", { name: mode }).selectOption("all");
+        await expect(page.getByText(all, { exact: false })).toBeVisible();
+        await expect.poll(() => calls.at(-1)?.get("mode")).toBe("all");
+        expect(page.url()).not.toContain("dq1.");
+      } finally { await http.dispose(); }
+    });
+  }
+
   for (const [locale, width, none, unknown] of [
     ["zh-CN", 390, "尚无修订", "修订数未知"],
     ["en-US", 1280, "No revisions", "Revision count unknown"],

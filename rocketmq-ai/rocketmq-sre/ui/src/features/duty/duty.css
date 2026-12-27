@@ -1,0 +1,104 @@
+.duty-snapshot {
+  min-width: 0;
+}
+.duty-snapshot :is(a, button, select, input):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+.duty-actions, .duty-toolbar, .duty-toolbar form, .duty-groups {
+  display: flex;
+  align-items: center;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+}
+.duty-actions {
+  font-size: 13px;
+}
+.duty-toolbar, .duty-groups, .duty-explainer {
+  margin: 0;
+  padding: 12px 16px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.duty-toolbar, .duty-toolbar form {
+  gap: 10px;
+  align-items: flex-end;
+}
+.duty-toolbar {
+  border-block-end: 1px solid var(--border);
+  background: var(--muted);
+}
+.duty-toolbar label {
+  display: grid;
+  gap: 5px;
+}
+.duty-toolbar :is(input, select) {
+  width: auto;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background-color: var(--card);
+  color: var(--foreground);
+  font-size: 13px;
+}
+.duty-groups:empty {
+  display: none;
+}
+.duty-groups :is(a, span) {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-block: 3px;
+  border-bottom: 2px solid transparent;
+}
+.duty-groups a {
+  color: var(--primary);
+}
+.duty-groups [aria-current], .duty-groups a:hover {
+  border-color: var(--primary);
+  color: var(--foreground);
+}
+.duty-groups b {
+  color: var(--foreground);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.duty-groups em, .duty-snapshot .duty-carry {
+  font-style: normal;
+  color: var(--warning);
+}
+.duty-groups small {
+  flex-basis: 100%;
+  font-size: 12px;
+}
+.duty-results {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.duty-results table {
+  width: 100%;
+}
+.duty-results td small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.duty-results td:nth-child(2) {
+  min-width: 14rem;
+  overflow-wrap: anywhere;
+}
+.duty-results td:nth-child(4):not(:last-child) {
+  max-width: 12rem;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.duty-results [data-severity="critical"] .duty-priority {
+  color: var(--destructive);
+  font-weight: 600;
+}
+.duty-results tbody tr:hover {
+  background: var(--muted);
+}

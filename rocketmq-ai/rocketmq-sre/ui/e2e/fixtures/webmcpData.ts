@@ -65,6 +65,8 @@ export async function installWebMcpData(page: Page, baseURL: string, locale = "e
     const { pathname } = call.url;
     if (call.method === "GET") {
       if (pathname === "/v1/clusters") return { body: demoClusters };
+      // The compatibility suite models a server with only the older duty list.
+      if (pathname === "/v1/operations/duty-queue") return { status: 404, body: { code: "not_found" } };
       if (pathname === dutyPath && call.url.searchParams.get("cluster_id") === DEMO_CLUSTER_ID)
         return { body: dutyPage() };
       if (pathname === "/v1/incidents" && call.url.searchParams.get("cluster_id") === DEMO_CLUSTER_ID)

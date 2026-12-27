@@ -1,3 +1,4 @@
+import { dutyQueryParameters, validDutyPage } from "./dutyQueue";
 import type { ApiRequestContext } from "@/auth/AuthContext";
 import { createKnowledgeClient, type KnowledgeSreApi } from "./knowledgeClient";
 import { isDiagnosisReceipt } from "./diagnosisReceipt";
@@ -23,6 +24,8 @@ import type {
   ClusterForecastReport,
   CollectionEnvelope,
   DutyIncidentPage,
+  DutyQueuePage,
+  DutyQueueQuery,
   AnswerInvestigationPreview,
   CreateInvestigationRequest,
   ConversationView,
@@ -548,6 +551,7 @@ export interface SreApi extends KnowledgeSreApi {
     signal?: AbortSignal,
     options?: WorkflowListOptions,
   ) => Promise<CollectionEnvelope<IncidentView>>;
+  listDutyQueue?: (query: DutyQueueQuery, signal?: AbortSignal) => Promise<DutyQueuePage>;
   listDutyIncidents?: (
     clusterId: string,
     signal?: AbortSignal,
@@ -915,6 +919,15 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
         input,
         signal,
       ),
+    listDutyQueue: async (query, signal) => {
+      const params = dutyQueryParameters(query);
+      if (!params) throw new ApiError(400, "invalid_request", "Invalid duty query.");
+      const page = await get<DutyQueuePage>(apiQuery("/v1/operations/duty-queue", params), signal);
+      if (!validDutyPage(page, query)) {
+        throw new ApiError(502, "source_unavailable", "Invalid duty queue response.");
+      }
+      return page;
+    },
     listDutyIncidents: async (clusterId, signal, options) => {
       const { cursor, limit } = options ?? {};
       if ((cursor !== undefined && !cursor.startsWith("duty.")) ||
