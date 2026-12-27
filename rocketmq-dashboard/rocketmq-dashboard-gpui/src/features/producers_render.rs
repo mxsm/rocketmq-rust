@@ -107,7 +107,7 @@ impl ProducersView {
             })
     }
 
-    fn render_groups(&self, page: ProducerPage, cx: &mut Context<Self>) -> Div {
+    fn render_groups(&self, page: &ProducerPage, cx: &mut Context<Self>) -> Div {
         let palette = cx.palette();
         let header = div()
             .flex()

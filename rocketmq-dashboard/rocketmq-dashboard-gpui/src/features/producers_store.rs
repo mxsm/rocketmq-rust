@@ -49,6 +49,8 @@ pub struct ProducersStore {
     pub topics: ResourceSlot<rocketmq_dashboard_common::ProducerTopicCandidates>,
     pub filter: ProducerFilterDraft,
     pub page: usize,
+    /// The filtered and sorted page. Computing it for each frame is too slow for a large list.
+    listed: ProducerPage,
     pub draft_query: ProducerConnectionQueryDraft,
     /// The Topic and group that `connections` belongs to.
     pub applied_query: Option<ProducerConnectionQuery>,
@@ -63,6 +65,7 @@ impl Default for ProducersStore {
             topics: ResourceSlot::default(),
             filter: ProducerFilterDraft::default(),
             page: 1,
+            listed: filter_page_producers(&[], &ProducerFilterDraft::default(), 1),
             draft_query: ProducerConnectionQueryDraft::default(),
             applied_query: None,
             connections: ResourceSlot::default(),
@@ -93,28 +96,34 @@ impl ProducersStore {
             }),
         );
         if accepted {
-            self.page = self.page().page;
+            self.list();
         }
         accepted
     }
 
-    pub fn page(&self) -> ProducerPage {
+    pub fn page(&self) -> &ProducerPage {
+        &self.listed
+    }
+
+    fn list(&mut self) {
         let groups = self
             .inventory
             .state
             .value()
             .map_or(&[][..], |inventory| inventory.groups.as_slice());
-        filter_page_producers(groups, &self.filter, self.page)
+        self.listed = filter_page_producers(groups, &self.filter, self.page);
+        self.page = self.listed.page;
     }
 
     pub fn search(&mut self, keyword: String) {
         self.filter.keyword = keyword;
         self.page = 1;
+        self.list();
     }
 
     pub fn set_page(&mut self, page: usize) {
         self.page = page.max(1);
-        self.page = self.page().page;
+        self.list();
     }
 
     /// Freezes the entered Topic and group as one identity. A repeated query keeps its clients
@@ -187,6 +196,7 @@ impl ProducersStore {
 
     pub fn clear_for_revision(&mut self) {
         self.inventory.clear();
+        self.list();
         self.topics.clear();
         self.clear_query();
     }
@@ -265,5 +275,11 @@ mod tests {
         let failure = UiError::new("Unavailable", crate::state::UiErrorCode::Connection, true);
         assert!(store.finish_inventory(request, 1, Err(failure)));
         assert_eq!(store.page().total, 1);
+        store.search("payments".into());
+        assert_eq!(store.page().total, 0);
+        store.search(String::new());
+        assert_eq!(store.page().total, 1);
+        store.clear_for_revision();
+        assert_eq!(store.page().total, 0);
     }
 }
