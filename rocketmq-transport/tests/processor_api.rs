@@ -163,9 +163,12 @@ fn assert_error_contract<T: std::error::Error>() {}
 
 fn assert_debug_contract<T: std::fmt::Debug>() {}
 
-fn assert_embedded_dispatch_contract(outcome: Option<EmbeddedDispatchResult>, error: Option<TransportError>) {
-    if let Some(outcome) = outcome {
-        match outcome {
+fn assert_embedded_dispatch_contract(
+    maybe_dispatch_result: Option<EmbeddedDispatchResult>,
+    error: Option<TransportError>,
+) {
+    if let Some(dispatch_result) = maybe_dispatch_result {
+        match dispatch_result {
             EmbeddedDispatchResult::Reply(plan) => assert_remoting_response_contract(Some(plan)),
             EmbeddedDispatchResult::OneWay { request_id } | EmbeddedDispatchResult::Deferred { request_id } => {
                 let _: RequestId = request_id;
@@ -271,7 +274,7 @@ fn assert_deferred_registry_contract<R, E, F>(
     id: Option<DeferredId>,
     parts: Option<DeferredParts>,
     request: Option<DeferredRequest<R>>,
-    outcome: Option<DeferredRegistrationResult<R, E, F>>,
+    maybe_registration_result: Option<DeferredRegistrationResult<R, E, F>>,
 ) where
     R: Send + 'static,
     E: std::error::Error + Send + Sync + 'static,
@@ -294,8 +297,8 @@ fn assert_deferred_registry_contract<R, E, F>(
         let _: &mut R = request.resume_mut();
         let _: (R, DeferredParts) = request.into_resume_and_parts();
     }
-    if let Some(outcome) = outcome {
-        match outcome {
+    if let Some(registration_result) = maybe_registration_result {
+        match registration_result {
             DeferredRegistrationResult::Registered(registration) => {
                 let _: DeferredId = registration.deferred_id();
                 let _: RequestId = registration.request_id();
