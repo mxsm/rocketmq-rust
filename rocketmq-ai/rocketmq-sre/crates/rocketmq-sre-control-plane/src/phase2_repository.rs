@@ -68,6 +68,17 @@ pub trait Phase2Repository: Clone + Send + Sync + 'static {
 impl Phase2Repository for PostgresRepository {
     async fn store_alert(&self, event: &AlertEvent) -> Result<Uuid, ControlPlaneRequestFailure> {
         let mut transaction = self.pool.begin().await?;
+        let source = enum_value(&event.source)?;
+        // A concurrent first insert can hit the deterministic UUID primary
+        // key before PostgreSQL handles the scoped ON CONFLICT index. Lock
+        // the source identity even when there is no aggregate row to lock.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!(
+                "alert-source:{}:{}:{}:{}",
+                event.tenant_id, event.cluster_id, source, event.source_event_id
+            ))
+            .execute(&mut *transaction)
+            .await?;
         let alert_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO alert_events (
                 id, tenant_id, cluster_id, source, source_event_id, fingerprint,
@@ -122,7 +133,7 @@ impl Phase2Repository for PostgresRepository {
         .bind(event.id.as_uuid())
         .bind(event.tenant_id.as_uuid())
         .bind(event.cluster_id.as_uuid())
-        .bind(enum_value(&event.source)?)
+        .bind(source)
         .bind(&event.source_event_id)
         .bind(&event.fingerprint)
         .bind(json_value(&event.correlation_key)?)

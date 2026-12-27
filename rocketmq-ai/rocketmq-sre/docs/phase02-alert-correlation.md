@@ -162,14 +162,64 @@ The following identities make retries and restarts safe:
 - notification delivery key: unique per tenant and delivery semantics;
 - recurrence relation: unique per tenant, cluster and Incident pair.
 
-## Proposed occurrence ordering
+## Shadow comparison of occurrence ordering
 
-The decision model is compiled under `#[cfg(test)]`. Production ingestion,
-PostgreSQL writes, Incident correlation, receipts and notification delivery
-are unchanged. The current aggregate compares `last_sequence` numerically
-even when Alertmanager supplied no sequence. The model separates retry
-identity from event order so a derived identifier can never move an alert
-back to an earlier state.
+Migration 0079 adds independent comparison tables. The legacy aggregate
+continues to compare `last_sequence` numerically and remains authoritative
+for correlation, receipts, notifications and SSE. Shadow results describe
+what the new ordering would select. They never trigger these effects.
+
+### Enabling a comparison
+
+No generation is enabled on installation. In an isolated test database,
+a database operator can enable one verified source configuration using
+bound parameters for the tenant, cluster and generation number.
+
+```sql
+INSERT INTO alert_shadow_generations
+    (tenant_id, cluster_id, source, generation, ordering_mode, enabled)
+VALUES ($1, $2, 'alertmanager', $3, 'event_time', true);
+```
+
+Use `strict_sequence` only for a source that guarantees ordered integer
+sequences. A generation with streams retains its comparator. Disable the old
+generation before enabling another and reconcile their mappings separately.
+The integration and unified envelopes lack a verified cycle start. These
+inputs receive a `missing_context` review when enabled. No ordering is guessed.
+
+After the existing business commit, comparison uses a separate transaction
+and locks the scoped stream before reading its head. The whole webhook shares
+two seconds of comparison time. Each comparison sets a 250 ms lock timeout
+and a 1.5 second statement timeout. An error or timeout stops comparison for
+the remaining batch and leaves the legacy receipt available. The comparison
+can therefore have gaps. It is unsuitable as a delivery guarantee.
+
+### Reviewing results and stopping collection
+
+```sql
+SELECT generation, reason, total
+FROM alert_shadow_differences
+WHERE tenant_id = $1 AND cluster_id = $2 AND source = 'alertmanager'
+ORDER BY generation, reason;
+
+SELECT legacy_source_event_id, stream_id, reason
+FROM alert_shadow_alias_resolution
+WHERE tenant_id = $1 AND cluster_id = $2 AND source = 'alertmanager'
+  AND generation = $3;
+```
+
+The migration imports existing occurrence IDs into `alert_shadow_legacy`
+with unknown ordering and no assigned cycle. The database operator can run
+`SELECT backfill_alert_shadow_legacy()` again after older writers drain.
+It scans all tenants and returns the number of added rows. Schedule this
+work with capacity for the history scan and added storage. It leaves the
+original rows and their IDs intact. A verified replay can remove an item
+from the unknown count while preserving the historical record. An ambiguous
+alias returns a null stream ID. Never use it to pick an Incident.
+
+To stop collection, set `enabled = false` on the affected generation. Leave
+the migration and the comparison data in place. A binary that only knows
+migrations through 0078 can reject the newer migration ledger.
 
 ### Four identities
 
