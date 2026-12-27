@@ -3,7 +3,24 @@ import receipts from "../../../tests/fixtures/diagnosis/receipts.v1.json";
 
 describe("shared incident diagnosis receipts", () => {
   it("keeps the historical queued dispatch distinct from a completed response", () => {
-    const dispatch = specification.components.schemas.DiagnosisDispatch;
+    const schemas = specification.components.schemas;
+    const response = specification.paths["/v1/incidents/{id}/diagnose"].post.responses[200];
+    expect(response.content["application/json"].schema.$ref).toBe(
+      "#/components/schemas/DiagnosisReceipt",
+    );
+    expect(schemas.DiagnosisReceipt.oneOf).toEqual([
+      { $ref: "#/components/schemas/DiagnosisResponse" },
+      { $ref: "#/components/schemas/DiagnosisDispatch" },
+    ]);
+    const dispatch = schemas.DiagnosisDispatch;
+    expect(dispatch.properties.schema_version.const).toBe(receipts.queued.schema_version);
+    const completed = schemas.DiagnosisResponse;
+    expect(completed.properties.schema_version.const).toBe(receipts.synchronous.schema_version);
+    for (const sample of [receipts.synchronous, receipts.inconclusive, receipts.partial]) {
+      expect(Object.keys(sample).sort()).toEqual([...completed.required].sort());
+      expect(Object.keys(sample.revision).sort()).toEqual([...schemas.DiagnosisRevision.required].sort());
+      expect(Object.keys(sample.budget).sort()).toEqual([...completed.properties.budget.required].sort());
+    }
     expect(Object.keys(receipts.queued).sort()).toEqual(
       [...dispatch.required].sort(),
     );

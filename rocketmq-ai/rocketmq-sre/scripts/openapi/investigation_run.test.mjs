@@ -23,6 +23,7 @@ import {
   INVESTIGATION_RUN_SCHEMA_FILES,
 } from "./investigation_run.mjs";
 import { extendDutyIncidents } from "./workflow_pagination.mjs";
+import { extendFleetHealthQuality } from "./fleet_health_quality.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const readSchema = (filename) =>
@@ -78,12 +79,111 @@ test("committed investigation components match the Rust-exported schemas", () =>
   extendInvestigationRunContracts({ schemas: regenerated.components.schemas, readSchema });
   extendInvestigationRunTransport({ document: regenerated });
   extendDutyIncidents(regenerated, readSchema("incident.schema.json"));
+  extendFleetHealthQuality(regenerated);
   assert.deepEqual(
     regenerated.components.schemas,
     published.components.schemas,
     "regenerate the investigation components from Rust schemas",
   );
   assert.deepEqual(regenerated.paths, published.paths);
+});
+
+test("duty queue uses distinct snapshot cursors for authorized views and group pages", () => {
+  const document = existing();
+  extendDutyIncidents(document, readSchema("incident.schema.json"));
+  const path = document.paths["/v1/operations/duty-queue"];
+  assert.deepEqual(Object.keys(path), ["get"]);
+  const { operationId, parameters, security, responses } = path.get;
+  assert.equal(operationId, "listDutyQueue");
+  assert.deepEqual(security, [{ oidc: ["rocketmq:read"] }]);
+  assert.deepEqual(parameters[0], { $ref: "#/components/parameters/ClusterId" });
+  assert.deepEqual(parameters.slice(1).map(({ name }) => name),
+    ["limit", "view", "mode", "from", "to", "owner", "resource", "severity", "status", "history", "cursor"]);
+  const query = Object.fromEntries(parameters.slice(1).map(({ name, schema }) => [name, schema]));
+  assert.deepEqual(query.limit, { type: "integer", minimum: 1, maximum: 200 });
+  assert.equal(query.view.default, "overview");
+  assert.equal(query.mode.default, "all");
+  assert.deepEqual(query.mode.enum, ["all", "follow", "absolute", "calendar"]);
+  assert.equal(query.history.default, false);
+  for (const field of ["from", "to"]) assert.equal(query[field].format, "date-time");
+  for (const field of ["resource", "owner"]) {
+    assert.deepEqual(query[field], { type: "string", minLength: 1, maxLength: 512 });
+  }
+  assert.deepEqual(Object.keys(responses), ["200", "400", "401", "403", "409", "503"]);
+  assert.equal(responses[200].headers["Cache-Control"].schema.const, "private, no-store");
+  assert.equal(responses[200].content["application/json"].schema.$ref, "#/components/schemas/DutyQueuePage");
+  const { DutyQueuePage: page, DutyQueueCount: count, DutyQueueRow: row } = document.components.schemas;
+  for (const schema of [page, count, row]) {
+    assert.equal(schema.additionalProperties, false);
+    assert.deepEqual(schema.required, Object.keys(schema.properties));
+  }
+  assert.equal(page.properties.items.items.$ref, "#/components/schemas/DutyQueueRow");
+  assert.equal(page.properties.counts.items.$ref, "#/components/schemas/DutyQueueCount");
+  assert.deepEqual(count.required, ["group", "carry_over", "total", "first_cursor"]);
+  const uuid = "01234567-89ab-4cde-8fab-abcdef012345";
+  const shape = new RegExp(query.cursor.pattern);
+  assert.ok(shape.test("dq1." + uuid));
+  for (const invalid of [uuid, "duty." + uuid, "dq1." + uuid + "0"]) assert.ok(!shape.test(invalid));
+  assert.equal(page.properties.expires_at.format, "date-time");
+  for (const field of ["first_cursor", "incidents_cursor"]) {
+    assert.equal(page.properties[field].type, "string");
+    assert.equal(page.properties[field].pattern, query.cursor.pattern);
+  }
+  assert.deepEqual(count.properties.first_cursor.anyOf, [query.cursor, { type: "null" }]);
+  assert.deepEqual(page.properties.next_cursor.anyOf, [query.cursor, { type: "null" }]);
+  assert.deepEqual(row.properties.group, count.properties.group);
+  assert.deepEqual(row.properties.group.enum,
+    ["critical_unacked", "ack_overdue", "resolve_overdue", "unacked", "needs_evidence", "other", "history"]);
+  assert.deepEqual(row.properties.status, query.status);
+  assert.deepEqual(row.properties.severity.anyOf[0], query.severity);
+  assert.equal(row.properties.diagnosis_summary.anyOf[0].$ref, "#/components/schemas/DutyDiagnosisSummary");
+  for (const [schema, fields] of [
+    [page, ["window_start", "window_end", "next_cursor"]],
+    [row, ["owner", "severity", "resource", "due_at", "diagnosis_summary"]],
+  ]) {
+    for (const field of fields) assert.deepEqual(schema.properties[field].anyOf[1], { type: "null" });
+  }
+});
+
+test("fleet quality preserves legacy read scope and requires explicit unknown capacity and nullable source times", () => {
+  const document = JSON.parse(readFileSync(join(root, "openapi/rocketmq-sre-phase05.openapi.json"), "utf8"));
+  const legacy = structuredClone(document.paths["/v1/fleet/health"]);
+  const report = structuredClone(document.components.schemas.FleetHealthReport);
+  extendFleetHealthQuality(document);
+  assert.deepEqual(document.paths["/v1/fleet/health"], legacy);
+  assert.deepEqual(document.components.schemas.FleetHealthReport, report);
+  const path = document.paths["/v1/fleet/health/quality"];
+  assert.deepEqual(Object.keys(path), ["get"]);
+  const { operationId, parameters, security, responses } = path.get;
+  assert.equal(operationId, "getFleetHealthQuality");
+  assert.deepEqual(parameters, legacy.get.parameters);
+  assert.deepEqual(security, [{ oidc: ["rocketmq:read"] }]);
+  assert.deepEqual(security, legacy.get.security);
+  assert.deepEqual(Object.keys(responses), ["200", "400", "401", "403", "503"]);
+  assert.equal(responses[200].headers["Cache-Control"].schema.const, "private, no-store");
+  assert.equal(responses[200].content["application/json"].schema.$ref, "#/components/schemas/FleetHealthQuality");
+  const { FleetHealthQuality: fleet, ClusterHealthQuality: cluster } = document.components.schemas;
+  assert.deepEqual(fleet.required, ["schema_version", "evaluated_at", "policy_version", "partial", "clusters"]);
+  assert.equal(fleet.properties.schema_version.const, "rocketmq-sre.fleet-health-quality.v1");
+  assert.equal(fleet.properties.clusters.items.$ref, "#/components/schemas/ClusterHealthQuality");
+  assert.deepEqual(cluster.required, [
+    "cluster_id", "external_cluster_key", "region", "report_present", "report_observed_at",
+    "source_observed_at", "capacity_state", "partial", "missing_reasons",
+  ]);
+  for (const schema of [fleet, cluster]) {
+    assert.equal(schema.additionalProperties, false);
+    assert.deepEqual(schema.required, Object.keys(schema.properties));
+  }
+  for (const key of ["report_observed_at", "source_observed_at"]) {
+    assert.deepEqual(cluster.properties[key].anyOf, [{ type: "string", format: "date-time" }, { type: "null" }]);
+  }
+  const { capacity_state: state, missing_reasons: reasons } = cluster.properties;
+  assert.deepEqual(referenced(document, state.$ref).enum, ["risk", "clear", "unknown"]);
+  assert.equal(reasons.uniqueItems, true);
+  assert.deepEqual(referenced(document, reasons.items.$ref).enum, [
+    "report_missing", "report_invalid", "policy_mismatch", "capacity_missing",
+    "window_missing", "window_invalid", "window_partial", "window_stale",
+  ]);
 });
 
 test("run concurrency counters preserve decimal-string precision in components", () => {
@@ -143,6 +243,14 @@ test("the standalone extender preserves existing conversation contracts, line en
       join(root, "scripts/openapi/workflow_pagination.mjs"),
       join(temporary, "scripts/openapi/workflow_pagination.mjs"),
     );
+    copyFileSync(
+      join(root, "scripts/openapi/diagnosis_receipt.mjs"),
+      join(temporary, "scripts/openapi/diagnosis_receipt.mjs"),
+    );
+    copyFileSync(
+      join(root, "scripts/openapi/fleet_health_quality.mjs"),
+      join(temporary, "scripts/openapi/fleet_health_quality.mjs"),
+    );
     for (const filename of [...Object.values(INVESTIGATION_RUN_SCHEMA_FILES), "incident.schema.json"]) {
       copyFileSync(join(root, "schemas", filename), join(temporary, "schemas", filename));
     }
@@ -150,6 +258,12 @@ test("the standalone extender preserves existing conversation contracts, line en
     for (const path of ["/v1/incidents", "/v1/investigations"]) {
       document.paths[path] = { get: { parameters: [{ $ref: "#/components/parameters/ClusterId" }] } };
     }
+    const historical = JSON.parse(readFileSync(join(root, "openapi/rocketmq-sre-phase03.openapi.json"), "utf8"));
+    document.security = historical.security;
+    document.paths["/v1/fleet/health"] = historical.paths["/v1/fleet/health"];
+    const diagnose = "/v1/incidents/{id}/diagnose";
+    document.paths[diagnose] = historical.paths[diagnose];
+    document.components.schemas.DiagnosisDispatch = historical.components.schemas.DiagnosisDispatch;
     document.components.schemas.ConversationStreamEvent = {
       type: "object",
       description: "existing conversation contract",
@@ -160,7 +274,17 @@ test("the standalone extender preserves existing conversation contracts, line en
     execFileSync(process.execPath, [command]);
     const encoded = readFileSync(output, "utf8");
     const extended = JSON.parse(encoded);
+    assert.equal(extended.paths[diagnose].post.operationId, "diagnoseIncident");
+    assert.equal(extended.paths[diagnose].post.responses[200].content["application/json"].schema.$ref,
+      "#/components/schemas/DiagnosisReceipt");
+    assert.deepEqual(extended.components.schemas.DiagnosisReceipt.oneOf, [
+      { $ref: "#/components/schemas/DiagnosisResponse" },
+      { $ref: "#/components/schemas/DiagnosisDispatch" },
+    ]);
     assert.deepEqual(extended.paths["/existing"], document.paths["/existing"]);
+    assert.deepEqual(extended.paths["/v1/fleet/health"], historical.paths["/v1/fleet/health"]);
+    assert.deepEqual(extended.paths["/v1/fleet/health/quality"].get.security, historical.security);
+    assert.equal(extended.paths["/v1/operations/duty-queue"].get.operationId, "listDutyQueue");
     assert.equal(extended.paths["/v1/operations/duty-queue/incidents"].get.operationId, "listDutyIncidents");
     const page = extended.components.schemas.DutyIncidentPage;
     assert(!page.required.includes("first_cursor"));

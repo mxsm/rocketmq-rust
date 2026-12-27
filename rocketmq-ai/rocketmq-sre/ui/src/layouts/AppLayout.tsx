@@ -47,6 +47,8 @@ function WorkspaceShell() {
     path: location.pathname,
     expanded: activeGroup.id,
   });
+  const [menuPath, setMenuPath] = useState<string>();
+  const menuOpen = menuPath === location.pathname;
   const expandedGroup =
     navigation.path === location.pathname ? navigation.expanded : activeGroup.id;
 
@@ -55,7 +57,12 @@ function WorkspaceShell() {
       <a className="skip-link" href="#workspace-content">
         {english ? "Skip to workspace" : "跳到工作区"}
       </a>
-      <aside className="shell-sidebar">
+      <aside className="shell-sidebar" data-open={menuOpen}>
+        <button className="compact-nav-toggle" type="button" aria-expanded={menuOpen}
+          aria-controls="shell-sections" onClick={() => setMenuPath(menuOpen ? undefined : location.pathname)}>
+          {english ? "Menu" : "导航"} <span>{m[activeGroup.label]}</span>
+          {menuOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+        </button>
         <div className="shell-brand">
           <Share2 aria-hidden="true" size={36} strokeWidth={1.65} />
           <span>
@@ -63,7 +70,7 @@ function WorkspaceShell() {
             <small>Rust AI SRE</small>
           </span>
         </div>
-        <nav aria-label={english ? "Workspaces" : "主导航"} className="shell-sections">
+        <nav id="shell-sections" aria-label={english ? "Workspaces" : "主导航"} className="shell-sections">
           {workspaceNavigation.map(({ id, label, icon: Icon, to, items }) => {
             const expanded = expandedGroup === id;
             return (
@@ -73,7 +80,7 @@ function WorkspaceShell() {
                 >
                   <Link
                     aria-current={activeGroup.id === id ? "location" : undefined}
-                    onClick={() => setNavigation({ path: to, expanded: id })}
+                    onClick={() => { setMenuPath(undefined); setNavigation({ path: to, expanded: id }); }}
                     to={{ pathname: to, search: scope.invalid ? "" : scope.searchFor() }}
                   >
                     <Icon aria-hidden="true" size={18} strokeWidth={1.6} />
@@ -98,6 +105,7 @@ function WorkspaceShell() {
                         `shell-subnav-link${isActive ? " is-active" : ""}`
                       }
                       end={"end" in rest ? rest.end : false}
+                      onClick={() => setMenuPath(undefined)}
                       key={to}
                       to={to}
                     >

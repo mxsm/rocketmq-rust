@@ -189,11 +189,11 @@ async fn terminal_stop_priority_is_cancel_then_session_close_then_deadline() {
     let (_deadline_sender, mut deadline_receiver) = terminal();
     deadline_receiver.attach_control(deadline_control, false);
     tokio::time::advance(Duration::from_millis(1)).await;
-    let deadline_outcome = deadline_receiver
+    let deadline_only_result = deadline_receiver
         .receive()
         .await
         .expect("deadline is a source-free terminal outcome");
-    assert!(matches!(deadline_outcome, EmbeddedDispatchResult::DeadlineExceeded));
+    assert!(matches!(deadline_only_result, EmbeddedDispatchResult::DeadlineExceeded));
 
     let closed_record = EmbeddedSessionRecord::new(92);
     let closed_meta = RequestMeta::new(Instant::now(), Some(RequestDeadline::after(Duration::ZERO)));
@@ -202,11 +202,14 @@ async fn terminal_stop_priority_is_cancel_then_session_close_then_deadline() {
     let (_closed_sender, mut closed_receiver) = terminal();
     closed_receiver.attach_control(closed_control, false);
     closed_record.close();
-    let closed_outcome = closed_receiver
+    let close_and_deadline_result = closed_receiver
         .receive()
         .await
         .expect("session close is a source-free terminal outcome");
-    assert!(matches!(closed_outcome, EmbeddedDispatchResult::SessionClosed));
+    assert!(matches!(
+        close_and_deadline_result,
+        EmbeddedDispatchResult::SessionClosed
+    ));
 
     let cancelled_record = EmbeddedSessionRecord::new(93);
     let cancelled_meta = RequestMeta::new(Instant::now(), Some(RequestDeadline::after(Duration::ZERO)));
@@ -220,11 +223,14 @@ async fn terminal_stop_priority_is_cancel_then_session_close_then_deadline() {
     cancelled_record.close();
     fixture.task_group.cancel();
 
-    let outcome = cancelled_receiver
+    let cancel_close_and_deadline_result = cancelled_receiver
         .receive()
         .await
         .expect("parent cancellation is a source-free terminal outcome");
-    assert!(matches!(outcome, EmbeddedDispatchResult::Cancelled));
+    assert!(matches!(
+        cancel_close_and_deadline_result,
+        EmbeddedDispatchResult::Cancelled
+    ));
     fixture.shutdown().await;
 }
 

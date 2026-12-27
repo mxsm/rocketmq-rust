@@ -3284,6 +3284,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/operations/duty-queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the prioritized duty queue for one authorized cluster
+         * @description Counts, rows and diagnosis summaries share a bounded snapshot. Each refresh without a cursor creates a snapshot. Only three are retained per tenant and subject. Active results exclude merged and suppressed incidents. Explicit windows filter update times using current status. Narrow the filters when partial is true.
+         */
+        get: operations["listDutyQueue"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/fleet/health/quality": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read capacity risk and evidence gaps for authorized clusters
+         * @description Version 1 evaluates only the Store disk_capacity signal across the fast, medium and slow window pairs.
+         */
+        get: operations["getFleetHealthQuality"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -3586,7 +3626,8 @@ export interface components {
             occurred_at: string;
         };
         DiagnosisDispatch: {
-            schema_version: string;
+            /** @constant */
+            schema_version: "rocketmq-sre.diagnosis-dispatch.v1";
             /** Format: uuid */
             incident_id: string;
             /** @constant */
@@ -13330,6 +13371,147 @@ export interface components {
             /** @description Opaque cursor to replay the first page of this frozen snapshot. Omitting the request cursor starts a new snapshot. */
             first_cursor?: string | null;
         };
+        DiagnosisRevision: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            incident_id: string;
+            revision: number;
+            status: components["schemas"]["Incident__IncidentStatus"];
+            rule_result: {
+                [key: string]: unknown;
+            };
+            hypotheses: unknown[];
+            evidence_ids: string[];
+            primary_model_invocation_id: string | null;
+            /** @constant */
+            execution_eligible: false;
+            partial: boolean;
+            /** Format: date-time */
+            created_at: string;
+        };
+        DiagnosisResponse: {
+            /** @constant */
+            schema_version: "rocketmq-sre.diagnosis.v1";
+            /** Format: uuid */
+            incident_id: string;
+            revision: components["schemas"]["DiagnosisRevision"];
+            pack_id: string;
+            /** @enum {string} */
+            mode: "rules_only" | "model_assisted";
+            reason: string;
+            budget: {
+                tool_calls_used: number;
+                tool_calls_limit: number;
+                query_retries_used: number;
+                query_retries_limit: number;
+                schema_repairs_used: number;
+                schema_repairs_limit: number;
+                model_input_tokens: number;
+                model_output_tokens: number;
+            };
+            /** @constant */
+            execution_eligible: false;
+        };
+        /** @description A completed revision or a historical queued dispatch. Verify the incident ID and revision owner before use. If the outcome is uncertain, read the authorized incident without replaying the POST. */
+        DiagnosisReceipt: components["schemas"]["DiagnosisResponse"] | components["schemas"]["DiagnosisDispatch"];
+        DutyQueueCount: {
+            /** @enum {string} */
+            group: "critical_unacked" | "ack_overdue" | "resolve_overdue" | "unacked" | "needs_evidence" | "other" | "history";
+            /** @description An active critical unacknowledged or overdue incident last updated before the window. */
+            carry_over: boolean;
+            total: number;
+            /** @description First page of this group and carry-over partition in the current view. Null if truncated before this group. */
+            first_cursor: string | null;
+        };
+        DutyQueueRow: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            kind: "incident" | "investigation";
+            /** @enum {string} */
+            group: "critical_unacked" | "ack_overdue" | "resolve_overdue" | "unacked" | "needs_evidence" | "other" | "history";
+            /** @description An active critical unacknowledged or overdue incident last updated before the window. */
+            carry_over: boolean;
+            title: string;
+            /** @enum {string} */
+            status: "new" | "open" | "collecting" | "diagnosing" | "needs_evidence" | "monitoring" | "resolved" | "escalated" | "closed" | "promoted";
+            owner: string | null;
+            severity: ("critical" | "error" | "warning" | "info") | null;
+            resource: string | null;
+            /** Format: date-time */
+            updated_at: string;
+            due_at: string | null;
+            diagnosis_summary: components["schemas"]["DutyDiagnosisSummary"] | null;
+        };
+        DutyQueuePage: {
+            /** @constant */
+            schema_version: "rocketmq-sre.duty-queue.v1";
+            /** Format: uuid */
+            cluster_id: string;
+            /** @enum {string} */
+            view: "overview" | "incidents";
+            /** @enum {string} */
+            mode: "all" | "follow" | "absolute" | "calendar";
+            history: boolean;
+            /** Format: date-time */
+            observed_at: string;
+            window_start: string | null;
+            window_end: string | null;
+            /** @description Disjoint counts across all authorized matches before the page limit, split by carry-over. */
+            counts: components["schemas"]["DutyQueueCount"][];
+            items: components["schemas"]["DutyQueueRow"][];
+            /** @description Snapshot truncated at 2,000 rows or 2 MiB. Narrow the filters. Ordinary pagination is complete. */
+            partial: boolean;
+            /**
+             * Format: date-time
+             * @description Exclusive snapshot expiry, at most 120 seconds after observed_at.
+             */
+            expires_at: string;
+            /** @description Replay the first page of this view and partition. */
+            first_cursor: string;
+            /** @description Open all incidents in this same snapshot using view=incidents. */
+            incidents_cursor: string;
+            /** @description Next page of this view and partition, or null at the end. */
+            next_cursor: string | null;
+            /** @description duty_snapshot_truncated_narrow_filters indicates a truncated snapshot. */
+            warnings: string[];
+        };
+        /**
+         * @description A valid trigger establishes risk even with other evidence missing. Clear requires every configured capacity window pair to be valid and negative. Otherwise the result is unknown.
+         * @enum {string}
+         */
+        CapacityQualityState: "risk" | "clear" | "unknown";
+        /** @enum {string} */
+        CapacityQualityReason: "report_missing" | "report_invalid" | "policy_mismatch" | "capacity_missing" | "window_missing" | "window_invalid" | "window_partial" | "window_stale";
+        ClusterHealthQuality: {
+            /** Format: uuid */
+            cluster_id: string;
+            external_cluster_key: string;
+            region: string;
+            /** @description Whether a stored report exists, independently of its validity. */
+            report_present: boolean;
+            /** @description Observation time of the stored report when available. */
+            report_observed_at: string | null;
+            /** @description Oldest known observation of an identified capacity sample. Null when no such observation is available. */
+            source_observed_at: string | null;
+            capacity_state: components["schemas"]["CapacityQualityState"];
+            partial: boolean;
+            missing_reasons: components["schemas"]["CapacityQualityReason"][];
+        };
+        FleetHealthQuality: {
+            /** @constant */
+            schema_version: "rocketmq-sre.fleet-health-quality.v1";
+            /**
+             * Format: date-time
+             * @description Server evaluation time in UTC.
+             */
+            evaluated_at: string;
+            /** @description Algorithm version of the effective SLO policy. */
+            policy_version: string;
+            partial: boolean;
+            clusters: components["schemas"]["ClusterHealthQuality"][];
+        };
     };
     responses: {
         /** @description Successful scoped response */
@@ -14191,13 +14373,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Queued read-only diagnosis */
+            /** @description Completed diagnosis or queued read-only diagnosis */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DiagnosisDispatch"];
+                    "application/json": components["schemas"]["DiagnosisReceipt"];
                 };
             };
         };
@@ -26113,6 +26295,155 @@ export interface operations {
             };
             /** @description Snapshot unavailable. Start a new read without a cursor. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    listDutyQueue: {
+        parameters: {
+            query: {
+                cluster_id: components["parameters"]["ClusterId"];
+                /** @description Defaults to 8 for overview and 50 for incidents. */
+                limit?: number;
+                /** @description Overview includes investigations. */
+                view?: "overview" | "incidents";
+                /** @description Follow covers the latest 24 hours. Supply both from and to only in absolute or calendar mode. */
+                mode?: "all" | "follow" | "absolute" | "calendar";
+                /** @description Inclusive start. Required in absolute and calendar modes. */
+                from?: string;
+                /** @description Required end, inclusive in absolute mode and exclusive in calendar mode. */
+                to?: string;
+                /** @description Exact incident owner. Assignment alone does not acknowledge an incident. */
+                owner?: string;
+                /** @description Exact resource key. */
+                resource?: string;
+                /** @description Incident severity. Investigations have no severity. */
+                severity?: "critical" | "error" | "warning" | "info";
+                /** @description Exact workflow status within the selected view and history setting. */
+                status?: "new" | "open" | "collecting" | "diagnosing" | "needs_evidence" | "monitoring" | "resolved" | "escalated" | "closed" | "promoted";
+                /** @description Select only resolved or escalated incidents and closed or promoted investigations. No carry-over. */
+                history?: boolean;
+                /** @description Opaque page handle. Repeat the same filters and view, except when using incidents_cursor. Omit limit to reuse the frozen page size. Refresh after expiry or a scope change. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authorized duty counts and snapshot page */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DutyQueuePage"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Snapshot expired, unknown cursor or query mismatch. Discard the cursor and start a fresh read. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getFleetHealthQuality: {
+        parameters: {
+            query?: {
+                region?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Capacity quality for the selected fleet region */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetHealthQuality"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

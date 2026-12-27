@@ -18,6 +18,7 @@ use rocketmq_sre_contracts::CorrelationId;
 use rocketmq_sre_contracts::DiagnosisRevision;
 use rocketmq_sre_contracts::DiagnosisRevisionId;
 use rocketmq_sre_contracts::EvidenceId;
+use rocketmq_sre_contracts::Incident;
 use rocketmq_sre_contracts::IncidentId;
 use rocketmq_sre_contracts::IncidentStatus;
 use rocketmq_sre_contracts::InspectionRunId;
@@ -264,7 +265,7 @@ impl WorkflowService {
     pub(crate) async fn transition_incident(
         &self,
         auth: &AuthContext,
-        id: IncidentId,
+        expected: &Incident,
         next: IncidentStatus,
         reason: &str,
         correlation_id: CorrelationId,
@@ -272,13 +273,13 @@ impl WorkflowService {
         authorize_operator(auth)?;
         let view = self
             .repository
-            .transition_incident(auth, id, next, reason, correlation_id)
+            .transition_incident(auth, expected, next, reason, correlation_id)
             .await?;
         self.events.publish(WorkflowStreamEvent {
             tenant_id: auth.tenant_id,
             cluster_id: view.incident.cluster_id,
             aggregate_type: "incident",
-            aggregate_id: id.to_string(),
+            aggregate_id: expected.id.to_string(),
             event_type: "incident_status_changed",
             payload: json!({"status": next, "reason": reason}),
             correlation_id,

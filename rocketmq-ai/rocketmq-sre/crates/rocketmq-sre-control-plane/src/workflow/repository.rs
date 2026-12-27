@@ -623,11 +623,12 @@ impl PostgresRepository {
     pub(crate) async fn transition_incident(
         &self,
         auth: &AuthContext,
-        id: IncidentId,
+        expected: &Incident,
         next: IncidentStatus,
         reason: &str,
         correlation_id: CorrelationId,
     ) -> Result<IncidentView, ControlPlaneRequestFailure> {
+        let id = expected.id;
         let mut transaction = self.pool.begin().await?;
         let row = sqlx::query(
             "SELECT id, tenant_id, cluster_id, investigation_id, title, resource,
@@ -645,6 +646,14 @@ impl PostgresRepository {
         .ok_or(ControlPlaneRequestFailure::not_found())?;
         let mut incident = incident_from_row(&row)?;
         enforce_auth_cluster(auth, incident.cluster_id)?;
+        // Reject a stale recovery even if the newly observed state would also
+        // allow the requested transition (for example Diagnosing → NeedsEvidence).
+        if incident.status != expected.status || incident.updated_at != expected.updated_at {
+            return Err(ControlPlaneRequestFailure::conflict_code(
+                "capability_mismatch",
+                "incident changed after diagnosis selection",
+            ));
+        }
         let investigation_id = row
             .try_get::<Option<Uuid>, _>("investigation_id")?
             .map(InvestigationId::from_uuid);

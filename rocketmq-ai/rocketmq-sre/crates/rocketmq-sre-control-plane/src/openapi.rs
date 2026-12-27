@@ -113,6 +113,7 @@ mod tests {
         "/v1/fleet/clusters/{id}/offboard",
         "/v1/fleet/compliance",
         "/v1/fleet/health",
+        "/v1/fleet/health/quality",
         "/v1/fleet/inspections",
         "/v1/fleet/inspections/{id}/progress",
         "/v1/fleet/onboarding/assess",
@@ -197,6 +198,7 @@ mod tests {
         "/v1/models/status",
         "/v1/openapi.json",
         "/v1/operations/analytics",
+        "/v1/operations/duty-queue",
         "/v1/operations/duty-queue/incidents",
         "/v1/operations/reports",
         "/v1/operations/shift-handoff",
@@ -240,6 +242,126 @@ mod tests {
 
         assert_eq!(actual, required);
         assert!(actual.iter().all(|path| !path.starts_with("/internal/")));
+    }
+
+    #[test]
+    fn diagnosis_success_discriminates_completed_and_historical_receipts() {
+        let document = document();
+        let post = &document["paths"]["/v1/incidents/{id}/diagnose"]["post"];
+        assert_eq!(post["operationId"], "diagnoseIncident");
+        assert_eq!(
+            post["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/DiagnosisReceipt"
+        );
+        let schemas = &document["components"]["schemas"];
+        let alternatives = schemas["DiagnosisReceipt"]["oneOf"].as_array().unwrap();
+        assert_eq!(alternatives.len(), 2);
+        let fixtures: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/diagnosis/receipts.v1.json")).unwrap();
+        for (name, sample) in [("DiagnosisResponse", "synchronous"), ("DiagnosisDispatch", "queued")] {
+            let schema = &schemas[name];
+            assert!(
+                alternatives
+                    .iter()
+                    .any(|a| a["$ref"] == format!("#/components/schemas/{name}"))
+            );
+            assert_eq!(
+                schema["properties"]["schema_version"]["const"],
+                fixtures[sample]["schema_version"]
+            );
+            assert_ne!(
+                schema["properties"]["schema_version"]["const"],
+                fixtures["unknownVersion"]["schema_version"]
+            );
+            assert_eq!(schema["additionalProperties"], false);
+            assert!(
+                schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|field| field == "schema_version")
+            );
+        }
+    }
+
+    #[test]
+    fn fleet_quality_preserves_legacy_scope_and_requires_nullable_observations() {
+        let document = document();
+        let legacy = &document["paths"]["/v1/fleet/health"]["get"];
+        let path = &document["paths"]["/v1/fleet/health/quality"];
+        assert_eq!(path.as_object().unwrap().len(), 1);
+        let get = &path["get"];
+        assert_eq!(get["operationId"], "getFleetHealthQuality");
+        assert_eq!(get["parameters"], legacy["parameters"]);
+        assert_eq!(
+            &get["security"],
+            legacy.get("security").unwrap_or(&document["security"])
+        );
+        assert_eq!(
+            get["responses"]["200"]["headers"]["Cache-Control"]["schema"]["const"],
+            "private, no-store"
+        );
+        for (op, name) in [(legacy, "FleetHealthReport"), (get, "FleetHealthQuality")] {
+            assert_eq!(
+                op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+                format!("#/components/schemas/{name}")
+            );
+        }
+        let schemas = &document["components"]["schemas"];
+        let cluster = &schemas["ClusterHealthQuality"];
+        for field in ["report_observed_at", "source_observed_at"] {
+            assert!(cluster["required"].as_array().unwrap().iter().any(|name| name == field));
+            assert!(
+                cluster["properties"][field]["anyOf"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|kind| kind["type"] == "null")
+            );
+        }
+        assert_eq!(
+            schemas["CapacityQualityState"]["enum"],
+            serde_json::json!(["risk", "clear", "unknown"])
+        );
+    }
+
+    #[test]
+    fn duty_queue_requires_scoped_snapshot_handles_separate_from_legacy_paging() {
+        let document = document();
+        let path = &document["paths"]["/v1/operations/duty-queue"];
+        assert_eq!(path.as_object().unwrap().len(), 1);
+        let get = &path["get"];
+        assert_eq!(get["operationId"], "listDutyQueue");
+        assert_eq!(get["security"][0]["oidc"], serde_json::json!(["rocketmq:read"]));
+        assert_eq!(get["parameters"][0]["$ref"], "#/components/parameters/ClusterId");
+        let response = &get["responses"]["200"];
+        assert_eq!(
+            response["headers"]["Cache-Control"]["schema"]["const"],
+            "private, no-store"
+        );
+        assert_eq!(
+            response["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/DutyQueuePage"
+        );
+        let params = get["parameters"].as_array().unwrap();
+        assert!(
+            params
+                .iter()
+                .all(|p| !matches!(p["name"].as_str(), Some("tenant_id" | "subject")))
+        );
+        let cursor = &params.iter().find(|p| p["name"] == "cursor").unwrap()["schema"];
+        assert!(cursor["pattern"].as_str().unwrap().starts_with("^dq1"));
+        assert!(get["responses"]["409"].is_object());
+        let schemas = &document["components"]["schemas"];
+        let page = &schemas["DutyQueuePage"]["properties"];
+        assert_eq!(page["next_cursor"]["anyOf"][0], *cursor);
+        assert_eq!(page["first_cursor"]["pattern"], cursor["pattern"]);
+        assert_eq!(page["incidents_cursor"]["pattern"], cursor["pattern"]);
+        assert_eq!(page["expires_at"]["format"], "date-time");
+        assert_eq!(
+            schemas["DutyQueueCount"]["properties"]["first_cursor"]["anyOf"][0],
+            *cursor
+        );
     }
 
     #[test]

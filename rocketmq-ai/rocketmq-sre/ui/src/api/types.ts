@@ -597,11 +597,8 @@ export interface DiagnosisRevision {
   revision: number;
   status: IncidentStatus | "confirmed";
   rule_result: Record<string, unknown>;
-  hypotheses: Array<{
-    title: string;
-    confidence: number;
-    status: "supported" | "contradicted" | "unknown";
-  }>;
+  /** Structured assessments and historical fractions are decoded in diagnosisFacts. */
+  hypotheses: unknown[];
   evidence_ids: string[];
   primary_model_invocation_id?: string;
   execution_eligible: boolean;
@@ -1216,3 +1213,5 @@ export type RecommendationDispositionRequest =
   ApiSchemas["RecommendationDispositionRequest"];
 export type InspectionReport = ApiSchemas["InspectionReport"];
 export type DiagnosisDispatch = ApiSchemas["DiagnosisDispatch"];
+export type DiagnosisResponse = ApiSchemas["DiagnosisResponse"];
+export type DiagnosisReceipt = ApiSchemas["DiagnosisReceipt"];

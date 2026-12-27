@@ -210,3 +210,40 @@ async fn postgres_notification_preflight_retries_are_bounded_and_respect_target_
     }
     fixture.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires isolated ROCKETMQ_SRE_TEST_DATABASE_URL and ROCKETMQ_SRE_TEST_NOTIFICATION_SECRET"]
+async fn postgres_notification_round_shares_one_budget_in_parallel_and_serial_modes() {
+    let fixture = OutboxFixture::new().await;
+    let repository = fixture.repository.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let worker = NotificationOutboxWorker::new(repository.clone()).unwrap();
+    // Unsupported transports settle locally and exercise repeated slot refills.
+    let targets = [
+        ("one", "email"),
+        ("two", "email"),
+        ("three", "email"),
+        ("four", "email"),
+        ("five", "email"),
+        ("six", "email"),
+    ];
+    for slots in [4, 1] {
+        for _ in 0..3 {
+            enqueue_targets(&repository, &listener, &targets).await;
+        }
+        let round = worker.clone().with_concurrency(slots);
+        for (cancelled, expected_pending) in [(true, 18_i64), (false, 2), (false, 0)] {
+            round.run_until_stopped(deadline(), || cancelled).await;
+            let counts: (i64, i64) = sqlx::query_as(
+                "SELECT count(*) FILTER (WHERE status='pending'),
+                        count(*) FILTER (WHERE status='delivering' OR claim_token IS NOT NULL)
+                   FROM notification_outbox",
+            )
+            .fetch_one(&repository.pool)
+            .await
+            .unwrap();
+            assert_eq!(counts, (expected_pending, 0), "concurrency {slots}");
+        }
+    }
+    fixture.close().await;
+}

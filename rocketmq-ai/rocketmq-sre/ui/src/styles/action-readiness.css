@@ -132,6 +132,16 @@
   margin-top: 16px;
 }
 
+.supervised-diagnosis-steps > article {
+  overflow-wrap: anywhere;
+}
+
+.supervised-diagnosis-steps > article > :is(.badge, [data-slot="badge"], .button, button) {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
+
 .supervised-diagnosis-steps article > p {
   color: var(--muted-foreground);
   font-size: 12px;
