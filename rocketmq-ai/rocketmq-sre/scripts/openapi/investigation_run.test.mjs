@@ -98,13 +98,15 @@ test("duty queue uses distinct snapshot cursors for authorized views and group p
   assert.deepEqual(security, [{ oidc: ["rocketmq:read"] }]);
   assert.deepEqual(parameters[0], { $ref: "#/components/parameters/ClusterId" });
   assert.deepEqual(parameters.slice(1).map(({ name }) => name),
-    ["limit", "view", "mode", "from", "to", "owner", "resource", "severity", "status", "history", "cursor"]);
+    ["limit", "view", "mode", "from", "to", "owner", "resource", "severity", "status", "history", "cursor", "compare", "preserve_cursor"]);
   const query = Object.fromEntries(parameters.slice(1).map(({ name, schema }) => [name, schema]));
   assert.deepEqual(query.limit, { type: "integer", minimum: 1, maximum: 200 });
   assert.equal(query.view.default, "overview");
   assert.equal(query.mode.default, "all");
   assert.deepEqual(query.mode.enum, ["all", "follow", "absolute", "calendar"]);
   assert.equal(query.history.default, false);
+  assert.deepEqual(query.compare, { type: "boolean", default: false });
+  assert.deepEqual(query.preserve_cursor, query.cursor);
   for (const field of ["from", "to"]) assert.equal(query[field].format, "date-time");
   for (const field of ["resource", "owner"]) {
     assert.deepEqual(query[field], { type: "string", minLength: 1, maxLength: 512 });
@@ -115,8 +117,9 @@ test("duty queue uses distinct snapshot cursors for authorized views and group p
   const { DutyQueuePage: page, DutyQueueCount: count, DutyQueueRow: row } = document.components.schemas;
   for (const schema of [page, count, row]) {
     assert.equal(schema.additionalProperties, false);
-    assert.deepEqual(schema.required, Object.keys(schema.properties));
+    assert.deepEqual(schema.required, Object.keys(schema.properties).filter(name => name !== "has_updates"));
   }
+  assert.equal(page.properties.has_updates.type, "boolean");
   assert.equal(page.properties.items.items.$ref, "#/components/schemas/DutyQueueRow");
   assert.equal(page.properties.counts.items.$ref, "#/components/schemas/DutyQueueCount");
   assert.deepEqual(count.required, ["group", "carry_over", "total", "first_cursor"]);

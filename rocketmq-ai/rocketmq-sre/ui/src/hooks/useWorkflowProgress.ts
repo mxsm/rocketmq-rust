@@ -13,11 +13,14 @@ interface ProgressState {
 interface EventTarget {
   aggregateType?: WorkflowStreamEvent["aggregate_type"];
   aggregateId?: string;
+  /** Opt in only for live foreground reads. The disconnect poll takes over on stream failure. */
+  reconcile?: boolean;
 }
 interface Listener extends EventTarget {
   active?: boolean;
   refreshing?: boolean;
   queued?: boolean;
+  stopTimer?: () => void;
   clusterId: string;
   update: (state: ProgressState) => void;
   poll?: () => void | Promise<void>;
@@ -35,7 +38,7 @@ interface Subscription {
 const subscriptions = new WeakMap<SreApi, Map<string, Subscription>>();
 
 function refresh(listener: Listener) {
-  if (!listener.active || !listener.poll) return;
+  if (!listener.active || !listener.poll || (listener.reconcile && document.hidden)) return;
   if (listener.refreshing) {
     listener.queued = true;
     return;
@@ -51,6 +54,39 @@ function refresh(listener: Listener) {
         refresh(listener);
       }
     });
+}
+
+// A silent but connected stream has no heartbeat guarantee. Use the same
+// single-flight queue for events, the foreground timer and wake-ups. The
+// 28-second interval leaves five seconds for an ordinary control-plane read.
+function reconcileVisiblePage(subscription: Subscription, listener: Listener) {
+  let timer: number | undefined;
+  const stop = () => {
+    if (timer !== undefined) window.clearInterval(timer);
+    timer = undefined;
+  };
+  const schedule = () => {
+    if (document.hidden || subscription.transport === "polling") return;
+    if (timer === undefined) timer = window.setInterval(() => refresh(listener), 28_000);
+  };
+  const wake = () => {
+    if (document.hidden) {
+      stop();
+      listener.queued = false;
+      return;
+    }
+    schedule();
+    refresh(listener);
+  };
+  listener.stopTimer = stop;
+  schedule();
+  window.addEventListener("focus", wake);
+  document.addEventListener("visibilitychange", wake);
+  return () => {
+    stop();
+    window.removeEventListener("focus", wake);
+    document.removeEventListener("visibilitychange", wake);
+  };
 }
 
 function listen(api: SreApi, tenantId: string, listener: Listener) {
@@ -73,6 +109,7 @@ function listen(api: SreApi, tenantId: string, listener: Listener) {
     const fallback = () => {
       if (owned.controller.signal.aborted || owned.timer !== undefined) return;
       owned.transport = "polling";
+      owned.listeners.forEach(item => item.stopTimer?.());
       const poll = () =>
         owned.listeners.forEach((item) => {
           item.update({ transport: "polling", events: item.events });
@@ -113,7 +150,9 @@ function listen(api: SreApi, tenantId: string, listener: Listener) {
   listener.update({ transport: subscription.transport, events: [] });
   if (subscription.transport === "polling") refresh(listener);
   const owned = subscription;
+  const dispose = listener.reconcile ? reconcileVisiblePage(owned, listener) : undefined;
   return () => {
+    dispose?.();
     listener.active = false;
     owned.listeners.delete(listener);
     if (!owned.listeners.size) {
@@ -135,6 +174,7 @@ export function useWorkflowProgress(
   const allowed = auth.hasClusterScope(clusterId);
   const aggregateType = target?.aggregateType;
   const aggregateId = target?.aggregateId;
+  const reconcile = target?.reconcile;
   const key = `${tenantId}:${clusterId}:${aggregateType ?? ""}:${aggregateId ?? ""}`;
   const [state, setState] = useState<
     ProgressState & { owner: SreApi; key: string }
@@ -145,6 +185,7 @@ export function useWorkflowProgress(
     return listen(api, tenantId, {
       clusterId,
       poll,
+      reconcile,
       aggregateType,
       aggregateId,
       events: [],
@@ -158,6 +199,7 @@ export function useWorkflowProgress(
     clusterId,
     key,
     poll,
+    reconcile,
     tenantId,
   ]);
   const current = state?.owner === api && state.key === key ? state : undefined;

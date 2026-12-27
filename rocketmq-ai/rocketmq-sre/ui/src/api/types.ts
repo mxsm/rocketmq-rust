@@ -631,6 +631,8 @@ export interface DutyQueueQuery {
   resource?: string;
   status?: DutyQueueRow["status"];
   severity?: NonNullable<DutyQueueRow["severity"]>;
+  compare?: boolean;
+  preserve_cursor?: string;
   cursor?: string;
   limit?: number;
 }

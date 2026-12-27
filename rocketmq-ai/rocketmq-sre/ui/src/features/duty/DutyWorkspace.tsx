@@ -90,6 +90,12 @@ function ScopedQueue({ home, legacy, read, initial, restart }: Props & {
           </div>
         )}
       </div>
+      {queue.updates && !queue.error && (
+        <div className="inline-alert warning" role="status">
+          <span>{m.updates}</span>
+          <Button size="sm" variant="outline" onClick={restart} disabled={queue.loading}>{m.latest}</Button>
+        </div>
+      )}
       <QueueNotice queue={queue} state={state} />
       <DutyGroups home={home} state={state} queue={queue} />
       <DutyRows home={home} queue={queue} />
@@ -124,6 +130,7 @@ function QueueNotice({ queue, state }: { queue: DutyQueueState; state: Selection
       : code === "duty_query_mismatch" ? m.mismatch : m.snapshotExpired;
     return <p role="alert" className="inline-alert warning">{label}</p>;
   }
+  if (queue.compareUnsupported) return <p role="status" className="inline-alert warning">{m.unsupported}</p>;
   if (error) return <p role="alert" className="inline-alert warning">{m.readError}</p>;
   if (!page) return <p role="status" className="duty-explainer">{m.loading}</p>;
   if (page.partial) return (

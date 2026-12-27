@@ -17213,6 +17213,26 @@
               "pattern": "^dq1[.][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
             "description": "Opaque page handle. Repeat the same filters and view, except when using incidents_cursor. Omit limit to reuse the frozen page size. Refresh after expiry or a scope change."
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "With a follow-mode cursor, compare the bounded result without allocating a snapshot or disclosing changes."
+          },
+          {
+            "name": "preserve_cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^dq1[.][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "description": "On a fresh active follow read, reauthorize and retain this same-filter root page within the three-snapshot limit. Does not extend its deadline. Cannot be combined with cursor, compare or history."
           }
         ],
         "responses": {
@@ -51262,6 +51282,10 @@
               "type": "string"
             },
             "description": "duty_snapshot_truncated_narrow_filters indicates a truncated snapshot."
+          },
+          "has_updates": {
+            "type": "boolean",
+            "description": "Only for compare=true. A visible count or projected item changed in this view and partition. Rows and observed_at remain frozen."
           }
         }
       },

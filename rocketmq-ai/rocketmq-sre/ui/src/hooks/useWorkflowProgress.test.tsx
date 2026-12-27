@@ -58,7 +58,79 @@ describe("shared workflow progress", () => {
       ),
     };
   });
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("uses one foreground timer, immediate wake-up and only the disconnect poll after a stream failure", async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const poll = vi.fn();
+    const observer = renderHook(() => useWorkflowProgress(A, poll, { reconcile: true }));
+    const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+    expect(vi.getTimerCount()).toBe(1);
+    await advance(27_999);
+    expect(poll).not.toHaveBeenCalled();
+    await advance(1);
+    expect(poll).toHaveBeenCalledTimes(1);
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(vi.getTimerCount()).toBe(0);
+    await advance(60_000);
+    expect(poll).toHaveBeenCalledTimes(1);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+    expect(poll).toHaveBeenCalledTimes(2);
+    window.dispatchEvent(new Event("focus"));
+    await flush();
+    expect(poll).toHaveBeenCalledTimes(3);
+    act(() => state.end?.());
+    await flush();
+    expect(observer.result.current.transport).toBe("polling");
+    expect(vi.getTimerCount()).toBe(1);
+    expect(poll).toHaveBeenCalledTimes(4);
+    await advance(29_999);
+    expect(poll).toHaveBeenCalledTimes(6);
+    await advance(1);
+    expect(poll).toHaveBeenCalledTimes(7);
+    observer.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    window.dispatchEvent(new Event("focus"));
+    await flush();
+    expect(poll).toHaveBeenCalledTimes(7);
+  });
+
+  it("coalesces timers, focus and stream bursts behind a single active read with one pending refresh", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const releases: Array<() => void> = [];
+    let active = 0;
+    let peak = 0;
+    const read = vi.fn(async () => {
+      peak = Math.max(peak, ++active);
+      await new Promise<void>(resolve => releases.push(resolve));
+      active--;
+    });
+    const observer = renderHook(() => useWorkflowProgress(A, read, { reconcile: true }));
+    for (let n = 0; n < 100; n++) {
+      act(() => state.emit?.(event({ event_id: "burst-" + n })));
+    }
+    await flush();
+    window.dispatchEvent(new Event("focus"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(read).toHaveBeenCalledTimes(1);
+    releases.shift()?.();
+    await flush();
+    expect(read).toHaveBeenCalledTimes(2);
+    releases.shift()?.();
+    await flush();
+    expect(peak).toBe(1);
+    expect(active).toBe(0);
+    expect(read).toHaveBeenCalledTimes(2);
+    observer.unmount();
+  });
 
   it("shares a stream, filters identity/object scope, and cancels after the last consumer", async () => {
     const a = vi.fn();

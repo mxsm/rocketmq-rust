@@ -467,6 +467,7 @@ test.describe("manual pages without browser support", () => {
             window_start: unrestricted ? null : new Date(now - 86_400_000).toISOString(),
             window_end: unrestricted ? null : observed, expires_at: new Date(now + 120_000).toISOString(),
             first_cursor: cursor ? token(2) : token(1), next_cursor: tail ? null : token(3),
+            ...(query.get("compare") === "true" && { has_updates: true }),
             incidents_cursor: token(4), partial: false, warnings: [],
             counts: [{ group: "critical_unacked", total: 9, carry_over: false, first_cursor: token(2) }],
             items: indexes.map(n => ({
@@ -492,6 +493,11 @@ test.describe("manual pages without browser support", () => {
         const ninth = page.getByRole("link", { name: "Duty item 9" });
         await expect(ninth).toBeVisible();
         expect(page.url()).not.toContain("dq1.");
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await expect(page.getByText(locale === "en-US" ? /New results available/ : /有新结果/)).toBeVisible();
+        await expect(ninth).toBeVisible();
+        expect(calls.at(-1)?.get("compare")).toBe("true");
+        expect(calls.at(-1)?.get("cursor")).toBe(token(3));
         await ninth.focus();
         await page.keyboard.press("Enter");
         await expect(page).toHaveURL(new RegExp("/incidents/" + incidentId));

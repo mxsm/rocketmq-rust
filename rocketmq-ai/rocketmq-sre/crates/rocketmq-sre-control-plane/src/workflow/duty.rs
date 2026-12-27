@@ -44,7 +44,7 @@ pub(crate) struct DutyQuery {
     pub cursor: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default, PartialEq)]
 struct DutyDiagnosisSummary {
     revision_count: Option<u64>,
     latest_diagnosis_partial: Option<bool>,
