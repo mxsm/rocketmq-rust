@@ -137,3 +137,23 @@ it.each(["POST", "GET"])("discards late %s data and aborts work on principal cha
   expect(document.body).not.toHaveTextContent(/诊断已完成|查看修订|Revision 2/);
   expect(methods()).toEqual(pending === "GET" ? ["GET", "POST", "GET", "GET"] : ["GET", "POST", "GET"]);
 });
+
+it("shows bounded scores and links only explicit, visible finding evidence", async () => {
+  const denied = "hidden-evidence-id";
+  const item = {
+    ...revision, evidence_ids: ["E-1"],
+    hypotheses: [...revision.hypotheses, {title:"Legacy reading", confidence:0.72, status:"contradicted"}],
+    rule_result: {findings:[{
+      supporting_evidence: [{evidence_id: denied,relation:"supports"}],
+      counter_evidence: [{evidence_id:"E-1",relation:"contradicts"},{evidence_id:denied,relation:"contradicts"}],
+    }]},
+  };
+  request.mockResolvedValueOnce(json(receipts.synchronous)).mockResolvedValueOnce(json({...detail, diagnosis_revisions:[item]}));
+  await start();
+  expect(await screen.findAllByText("72%")).toHaveLength(2);
+  expect(screen.getByText("Consumer backlog is growing")).toBeVisible();
+  expect(screen.getByRole("link", {name:"E-1"})).toHaveAttribute("href", `/evidence?evidence_id=E-1&cluster_id=${DEMO_CLUSTER_ID}`);
+  expect(document.body.innerHTML).not.toContain(denied);
+  expect(screen.getByText("反证").parentElement).not.toHaveTextContent("Legacy reading");
+  expect(screen.getByText("反证").parentElement).toHaveTextContent("E-1");
+});

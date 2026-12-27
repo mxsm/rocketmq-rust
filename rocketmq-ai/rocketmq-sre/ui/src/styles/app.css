@@ -3737,7 +3737,13 @@ td small {
   font-size: 11px;
 }
 
+.incident-summary .summary-item strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .diagnosis-list article > footer {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3807,13 +3813,14 @@ td small {
   background: var(--background);
 }
 
-.hypothesis-list span {
-  font-size: 10px;
+.hypothesis-list span, .diagnosis-evidence-summary span {
+  overflow-wrap: anywhere;
+  font-size: 12px;
 }
 
 .hypothesis-list strong {
   color: var(--info);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .diagnosis-evidence-summary {
@@ -3824,22 +3831,31 @@ td small {
 
 .diagnosis-evidence-summary > div {
   display: grid;
-  grid-template-columns: 92px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
   align-items: baseline;
   gap: 10px;
 }
 
 .diagnosis-evidence-summary span {
   color: var(--muted-foreground);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .diagnosis-evidence-summary p {
   margin: 0;
   overflow-wrap: anywhere;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 8px;
+  font-size: 12px;
   line-height: 1.55;
+}
+
+@media (max-width: 760px) {
+  .diagnosis-attribution-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .diagnosis-attribution-grid dd { white-space: normal; overflow-wrap: anywhere; }
+  .hypothesis-list > div { grid-template-columns: minmax(0, 1fr) auto; }
+  .hypothesis-list > div > span:first-child { grid-column: 1 / -1; }
+  .hypothesis-list .badge { justify-self: end; }
+  .diagnosis-evidence-summary > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
 
 .incident-topology {
