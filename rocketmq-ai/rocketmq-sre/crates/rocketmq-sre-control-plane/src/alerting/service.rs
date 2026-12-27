@@ -38,18 +38,23 @@ use super::model::AlertIngestionReceipt;
 use super::model::AlertmanagerAlert;
 use super::model::AlertmanagerWebhook;
 use super::model::ClusterIncidentHealth;
+use super::model::CorrelationResult;
 use super::model::IncidentNoteRequest;
 use super::model::IncidentTopologyView;
 use super::model::IntegrationEventRequest;
 use super::model::NotificationTestRequest;
 use super::model::NotificationTestResponse;
-use super::model::StoredAlert;
 use super::model::resource_kind_name;
+use super::repository::CorrelationOrigin;
 use crate::ControlPlaneError;
 use crate::ControlPlaneRequestFailure;
+#[cfg(test)]
 use crate::Phase2Repository;
 use crate::PostgresRepository;
 use crate::auth::AuthContext;
+use crate::workflow::AlertEntry;
+use crate::workflow::ExistingAlertEntry;
+use crate::workflow::UnifiedEventEntryResult;
 use crate::workflow::WorkflowService;
 use crate::workflow::WorkflowStreamEvent;
 
@@ -142,23 +147,28 @@ impl AlertingService {
         auth: &AuthContext,
         request: &IntegrationEventRequest,
         correlation_id: CorrelationId,
-    ) -> Result<AlertIngestionReceipt, ControlPlaneRequestFailure> {
+        entry: &AlertEntry<'_>,
+    ) -> Result<UnifiedEventEntryResult, ControlPlaneRequestFailure> {
         request.validate_unified_alert()?;
-        if !auth.clusters.contains(&request.cluster_id) {
-            return Err(ControlPlaneRequestFailure::forbidden(
-                "cluster_not_allowed",
-                "unified alert cluster is outside the authenticated scope",
-            ));
-        }
         let event = normalize_integration_event(auth, request)?;
-        self.persist_and_correlate(
-            auth,
-            event,
-            correlation_id,
-            None,
-            &mut occurrence::shadow::Batch::default(),
-        )
-        .await
+        let mut tx = self.repository.pool.begin().await?;
+        occurrence::atomic::require_legacy(&mut tx, auth, &event).await?;
+        match entry.lock(&mut tx, auth).await? {
+            Some(ExistingAlertEntry::Legacy(result)) => {
+                tx.commit().await?;
+                return Ok(result);
+            }
+            Some(ExistingAlertEntry::Occurrence { .. }) => return Err(occurrence::atomic::incompatible()),
+            None => {}
+        }
+        let (alert_id, result) = self.legacy_in(&mut tx, auth, &event, correlation_id).await?;
+        let linked = entry.link(&mut tx, auth, result.incident_id, correlation_id).await?;
+        tx.commit().await?;
+        self.publish_link(&event, alert_id, &result, correlation_id);
+        occurrence::shadow::Batch::default()
+            .observe(&self.repository, &event, alert_id.as_uuid(), result.incident_id, None)
+            .await;
+        Ok(linked)
     }
 
     pub(crate) async fn timeline(
@@ -234,6 +244,55 @@ impl AlertingService {
         })
     }
 
+    async fn legacy_in(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        auth: &AuthContext,
+        event: &AlertEvent,
+        correlation_id: CorrelationId,
+    ) -> Result<(AlertEventId, CorrelationResult), ControlPlaneRequestFailure> {
+        let (id, _) = PostgresRepository::store_alert_in(tx, event, None).await?;
+        let alert_id = AlertEventId::from_uuid(id);
+        let result = PostgresRepository::correlate_alert_in(
+            tx,
+            auth,
+            event,
+            alert_id,
+            correlation_id,
+            &self.public_base_url,
+            CorrelationOrigin::Legacy,
+        )
+        .await?;
+        Ok((alert_id, result))
+    }
+
+    fn publish_link(
+        &self,
+        event: &AlertEvent,
+        alert_id: AlertEventId,
+        result: &CorrelationResult,
+        correlation_id: CorrelationId,
+    ) {
+        self.workflow.publish_external(WorkflowStreamEvent {
+            tenant_id: event.tenant_id,
+            cluster_id: event.cluster_id,
+            aggregate_type: "incident",
+            aggregate_id: result.incident_id.to_string(),
+            event_type: "incident_alert_correlated",
+            payload: json!({
+                "incident_id": result.incident_id,
+                "alert_id": alert_id,
+                "created": result.created,
+                "recurrence": result.recurrence,
+                "occurrence_count": result.occurrence_count,
+                "owner": result.owner,
+                "severity": result.severity,
+            }),
+            correlation_id,
+            occurred_at: event.received_at,
+        });
+    }
+
     async fn persist_and_correlate(
         &self,
         auth: &AuthContext,
@@ -242,50 +301,19 @@ impl AlertingService {
         origin: Option<(&AlertmanagerWebhook, &AlertmanagerAlert)>,
         shadow: &mut occurrence::shadow::Batch,
     ) -> Result<AlertIngestionReceipt, ControlPlaneRequestFailure> {
-        let alert_id = self.repository.store_alert(&event).await?;
-        let stored = StoredAlert {
-            event,
-            persisted_id: AlertEventId::from_uuid(alert_id),
-        };
-        let result = self
-            .repository
-            .correlate_alert(
-                auth,
-                &stored.event,
-                stored.persisted_id,
-                correlation_id,
-                &self.public_base_url,
-            )
-            .await?;
-        self.repository
-            .append_latest_health_to_incident(auth, stored.event.cluster_id, result.incident_id, correlation_id)
-            .await?;
-        self.workflow.publish_external(WorkflowStreamEvent {
-            tenant_id: stored.event.tenant_id,
-            cluster_id: stored.event.cluster_id,
-            aggregate_type: "incident",
-            aggregate_id: result.incident_id.to_string(),
-            event_type: "incident_alert_correlated",
-            payload: json!({
-                "incident_id": result.incident_id,
-                "alert_id": stored.persisted_id,
-                "created": result.created,
-                "recurrence": result.recurrence,
-                "occurrence_count": result.occurrence_count,
-                "owner": result.owner,
-                "severity": result.severity,
-            }),
-            correlation_id,
-            occurred_at: stored.event.received_at,
-        });
+        let mut tx = self.repository.pool.begin().await?;
+        occurrence::atomic::require_legacy(&mut tx, auth, &event).await?;
+        let (alert_id, result) = self.legacy_in(&mut tx, auth, &event, correlation_id).await?;
+        tx.commit().await?;
+        self.publish_link(&event, alert_id, &result, correlation_id);
         // Comparison failure cannot invalidate a committed legacy receipt.
         shadow
-            .observe(&self.repository, &stored.event, alert_id, result.incident_id, origin)
+            .observe(&self.repository, &event, alert_id.as_uuid(), result.incident_id, origin)
             .await;
         Ok(AlertIngestionReceipt {
             schema_version: "rocketmq-sre.alert-ingestion.v1",
             incident_id: result.incident_id,
-            alert_ids: vec![stored.persisted_id],
+            alert_ids: vec![alert_id],
             created: result.created,
             recurrence: result.recurrence,
             occurrence_count: result.occurrence_count,
@@ -742,6 +770,7 @@ mod tests {
                 summary: "broker unavailable".into(),
                 labels: BTreeMap::new(),
                 evidence_ids: Vec::new(),
+                starts_at: None,
                 sequence: 1,
                 occurred_at: Utc::now(),
             };

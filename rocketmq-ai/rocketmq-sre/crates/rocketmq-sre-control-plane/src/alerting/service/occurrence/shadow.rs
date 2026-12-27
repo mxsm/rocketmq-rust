@@ -17,9 +17,9 @@
 
 use std::time::Duration;
 
-use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row, Transaction};
 
+use super::ledger::{Head, invalid, previous};
 use super::*;
 
 type Failure = ControlPlaneRequestFailure;
@@ -29,23 +29,9 @@ struct Legacy {
     id: Uuid,
     occurrence: i64,
     generation: i64,
-    mode: &'static str,
     status: String,
     sequence: i64,
     incident: Option<IncidentId>,
-}
-
-fn invalid() -> Failure {
-    Failure::configuration("invalid persisted alert ordering context")
-}
-
-fn digest(value: impl serde::Serialize) -> Result<Vec<u8>, Failure> {
-    let bytes = serde_json::to_vec(&value).map_err(ControlPlaneError::configuration_source)?;
-    Ok(Sha256::digest(bytes).to_vec())
-}
-
-fn instant(value: &str) -> Result<DateTime<Utc>, Failure> {
-    value.parse().map_err(|_| invalid())
 }
 
 impl Legacy {
@@ -159,14 +145,13 @@ pub(super) async fn record(
         tx.commit().await?;
         return Ok(Capture::Inactive);
     };
-    let (mode, name) = match row.try_get::<&str, _>("ordering_mode")? {
-        "event_time" => (Mode::EventTime, "event_time"),
-        "strict_sequence" => (Mode::StrictSequence, "strict_sequence"),
+    let mode = match row.try_get::<&str, _>("ordering_mode")? {
+        "event_time" => Mode::EventTime,
+        "strict_sequence" => Mode::StrictSequence,
         _ => return Err(invalid()),
     };
     let legacy = Legacy {
         id: legacy_id,
-        mode: name,
         generation: row.try_get("generation")?,
         occurrence: row.try_get("sequence_id")?,
         incident: row.try_get::<Option<Uuid>, _>("linked")?.map(IncidentId::from_uuid),
@@ -190,98 +175,11 @@ pub(super) async fn record(
 }
 
 impl Observation {
-    async fn lock_stream(&self, tx: &mut Tx<'_>, legacy: &Legacy) -> Result<Uuid, Failure> {
-        let stream = &self.key.cycle.stream;
-        let source = match &stream.id {
-            SourceId::Upstream(id) => digest(("fingerprint", id))?,
-            SourceId::Fallback { alert_name } => digest(("fallback", alert_name))?,
-        };
-        let target = match &stream.target {
-            Target::Consumer { group, topic } => digest(("consumer_group", group, topic))?,
-            Target::Resource(kind, key) => digest((kind, key))?,
-        };
-        // A conflicting INSERT waits for the creator. The separate read gets
-        // a fresh READ COMMITTED snapshot before looking up heads or replays.
-        sqlx::query(
-            "INSERT INTO alert_shadow_streams
-              (id, tenant_id, cluster_id, source, generation, ordering_mode, source_key, target_key)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-             ON CONFLICT (tenant_id,cluster_id,source,generation,source_key,target_key) DO NOTHING",
-        )
-        .bind(Uuid::new_v4())
-        .bind(stream.tenant.as_uuid())
-        .bind(stream.cluster.as_uuid())
-        .bind(source_name(stream.source))
-        .bind(legacy.generation)
-        .bind(legacy.mode)
-        .bind(&source)
-        .bind(&target)
-        .execute(&mut **tx)
-        .await?;
-        let id = sqlx::query_scalar(
-            "SELECT id FROM alert_shadow_streams WHERE tenant_id=$1 AND cluster_id=$2 AND source=$3
-             AND generation=$4 AND source_key=$5 AND target_key=$6 FOR UPDATE",
-        )
-        .bind(stream.tenant.as_uuid())
-        .bind(stream.cluster.as_uuid())
-        .bind(source_name(stream.source))
-        .bind(legacy.generation)
-        .bind(source)
-        .bind(target)
-        .fetch_one(&mut **tx)
-        .await?;
-        Ok(id)
-    }
-
-    async fn aliases(&self, tx: &mut Tx<'_>, id: Uuid, upstream: &str) -> Result<(), Failure> {
-        let cycle = &self.key.cycle;
-        let mut aliases = vec![upstream.to_owned()];
-        if let (SourceId::Fallback { alert_name }, Target::Consumer { topic, .. }) =
-            (&cycle.stream.id, &cycle.stream.target)
-        {
-            // The older fallback omitted the group. Never infer this from a
-            // fingerprint prefix: only the original webhook proves provenance.
-            let material = format!(
-                "{}|{}|{}|{}",
-                cycle.stream.cluster,
-                alert_name,
-                topic,
-                cycle.start.timestamp_millis()
-            );
-            aliases.push(format!(
-                "sha256:{}",
-                rocketmq_sre_contracts::encode_lower_hex(Sha256::digest(material.as_bytes()))
-            ));
-        }
-        sqlx::query(
-            "INSERT INTO alert_shadow_aliases (stream_id,legacy_source_event_id)
-             SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING",
-        )
-        .bind(id)
-        .bind(aliases)
-        .execute(&mut **tx)
-        .await?;
-        Ok(())
-    }
-
     async fn persist(&self, tx: &mut Tx<'_>, legacy: &Legacy, upstream: &str) -> Result<(), Failure> {
-        let stream = self.lock_stream(tx, legacy).await?;
+        let stream = self.lock_stream(tx).await?;
         self.aliases(tx, stream, upstream).await?;
         let cycle = self.key.cycle.start;
-        let number = match self.key.id {
-            Identifier::Derived(id) => i64::try_from(id).map_err(|_| invalid())?,
-            Identifier::Explicit(id) => id,
-        };
-        let content = digest((
-            self.status,
-            self.occurred_at,
-            self.ends_at,
-            self.severity,
-            &self.symptom,
-            &self.summary,
-            &self.labels,
-            &self.evidence,
-        ))?;
+        let (number, content) = self.identity()?;
         let seen = sqlx::query(
             "SELECT content_digest, correlation_result, incident_id FROM alert_shadow_details
              WHERE stream_id=$1 AND cycle_key=$2 AND ordering_id=$3",
@@ -293,16 +191,7 @@ impl Observation {
         .await?
         .map(|row| previous(&row, &content))
         .transpose()?;
-        let head = sqlx::query(
-            "SELECT d.cycle_key,d.occurred_key,d.ordering_id,d.status,d.incident_id
-             FROM alert_shadow_streams s JOIN alert_shadow_details d ON d.id=s.head_id AND d.stream_id=s.id
-             WHERE s.id=$1",
-        )
-        .bind(stream)
-        .fetch_optional(&mut **tx)
-        .await?
-        .map(|row| Head::read(&row, &self.key.cycle))
-        .transpose()?;
+        let head = self.head(tx, stream).await?;
         let current = head.as_ref().map(Head::position);
         // A first recovery is unmatched even if the legacy path just created
         // an Incident. Do not inherit associations across cycle boundaries.
@@ -371,55 +260,5 @@ impl Observation {
         .execute(&mut **tx)
         .await?;
         Ok(())
-    }
-}
-
-fn previous(row: &PgRow, digest: &[u8]) -> Result<(bool, Outcome), Failure> {
-    let outcome = match row.try_get::<&str, _>("correlation_result")? {
-        "linked" => Outcome::Linked(IncidentId::from_uuid(row.try_get("incident_id")?)),
-        "unmatched" => Outcome::Unmatched,
-        "historical" => Outcome::Historical,
-        "unverified" => Outcome::Unverified,
-        _ => return Err(invalid()),
-    };
-    Ok((row.try_get::<&[u8], _>("content_digest")? == digest, outcome))
-}
-
-struct Head {
-    key: Key,
-    occurred_at: DateTime<Utc>,
-    status: AlertStatus,
-    incident: Option<IncidentId>,
-}
-
-impl Head {
-    fn read(row: &PgRow, cycle: &Cycle) -> Result<Self, Failure> {
-        let mut prior = cycle.clone();
-        prior.start = instant(row.try_get("cycle_key")?)?;
-        let number = row.try_get("ordering_id")?;
-        let id = match prior.generation.mode {
-            Mode::StrictSequence => Identifier::Explicit(number),
-            Mode::EventTime => Identifier::Derived(u64::try_from(number).map_err(|_| invalid())?),
-        };
-        Ok(Self {
-            key: Key { cycle: prior, id },
-            occurred_at: instant(row.try_get("occurred_key")?)?,
-            status: match row.try_get::<&str, _>("status")? {
-                "firing" => AlertStatus::Firing,
-                "resolved" => AlertStatus::Resolved,
-                _ => return Err(invalid()),
-            },
-            incident: row
-                .try_get::<Option<Uuid>, _>("incident_id")?
-                .map(IncidentId::from_uuid),
-        })
-    }
-
-    fn position(&self) -> Position<'_> {
-        Position {
-            key: &self.key,
-            occurred_at: self.occurred_at,
-            status: self.status,
-        }
     }
 }

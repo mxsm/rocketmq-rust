@@ -107,6 +107,14 @@ impl PostgresRepository {
         auth: &AuthContext,
         cluster_id: ClusterId,
     ) -> Result<Option<ClusterHealthReport>, ControlPlaneRequestFailure> {
+        Self::latest_health_with(&self.pool, auth, cluster_id).await
+    }
+
+    async fn latest_health_with<'a>(
+        executor: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+        auth: &AuthContext,
+        cluster_id: ClusterId,
+    ) -> Result<Option<ClusterHealthReport>, ControlPlaneRequestFailure> {
         if !auth.clusters.contains(&cluster_id) {
             return Err(ControlPlaneRequestFailure::forbidden(
                 "cluster_not_allowed",
@@ -122,7 +130,7 @@ impl PostgresRepository {
         )
         .bind(auth.tenant_id.as_uuid())
         .bind(cluster_id.as_uuid())
-        .fetch_optional(&self.pool)
+        .fetch_optional(executor)
         .await?;
         report.map(parse_health_report).transpose()
     }
@@ -202,6 +210,7 @@ impl PostgresRepository {
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) async fn append_latest_health_to_incident(
         &self,
         auth: &AuthContext,
@@ -209,15 +218,28 @@ impl PostgresRepository {
         incident_id: IncidentId,
         correlation_id: CorrelationId,
     ) -> Result<(), ControlPlaneRequestFailure> {
-        if !auth.clusters.contains(&cluster_id) {
-            return Err(ControlPlaneRequestFailure::forbidden(
-                "cluster_not_allowed",
-                "incident cluster is outside the authenticated scope",
-            ));
-        }
-        let Some(report) = self.latest_health_snapshot(auth, cluster_id).await? else {
+        let mut tx = self.pool.begin().await?;
+        Self::append_health_in(&mut tx, auth, cluster_id, incident_id, correlation_id).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn append_health_in(
+        transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        auth: &AuthContext,
+        cluster_id: ClusterId,
+        incident_id: IncidentId,
+        correlation_id: CorrelationId,
+    ) -> Result<(), ControlPlaneRequestFailure> {
+        let Some(report) = Self::latest_health_with(&mut **transaction, auth, cluster_id).await? else {
             return Ok(());
         };
+        enforce_health_scope(auth, report.tenant_id, report.cluster_id)?;
+        if report.cluster_id != cluster_id {
+            return Err(ControlPlaneRequestFailure::configuration(
+                "health snapshot scope mismatch",
+            ));
+        }
         let event_id = deterministic_uuid(&format!("incident-health:{incident_id}:{}", report.id));
         let details = json!({
             "health_snapshot_id": report.id,
@@ -257,7 +279,7 @@ impl PostgresRepository {
         .bind(correlation_id.as_uuid())
         .bind("rocketmq-sre-health-engine")
         .bind(Utc::now())
-        .execute(&self.pool)
+        .execute(&mut **transaction)
         .await?;
         Ok(())
     }

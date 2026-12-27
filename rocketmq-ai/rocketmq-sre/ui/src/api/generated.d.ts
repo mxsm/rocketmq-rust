@@ -982,6 +982,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description For a promoted source send exactly Accept: application/vnd.rocketmq-sre.alert-ingestion.v2+json. Each resolved item needs endsAt. Each item commits independently. Other sources retain application/json. */
         post: operations["ingestAlertmanagerEvents"];
         delete?: never;
         options?: never;
@@ -998,6 +999,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description For a promoted source send exactly Accept: application/vnd.rocketmq-sre.alert-ingestion.v2+json. Provide starts_at and occurred_at. Other sources retain application/json. */
         post: operations["ingestIntegrationEvent"];
         delete?: never;
         options?: never;
@@ -2751,6 +2753,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description For a promoted source send exactly Accept: application/vnd.rocketmq-sre.alert-ingestion.v2+json. Only source_kind=alert supports v2. Provide starts_at and occurred_at. Other sources retain application/json. */
         post: operations["ingestUnifiedEventEntry"];
         delete?: never;
         options?: never;
@@ -5585,6 +5588,11 @@ export interface components {
             sequence: number;
             /** Format: date-time */
             occurred_at: string;
+            /**
+             * Format: date-time
+             * @description Verified cycle start, required for v2 alert receipts. Must not follow occurred_at.
+             */
+            starts_at?: string;
         };
         AlertIngestionOutcome: {
             /** @constant */
@@ -8006,6 +8014,11 @@ export interface components {
             evidence_ids?: string[];
             /** Format: uint64 */
             sequence: number;
+            /**
+             * Format: date-time
+             * @description Verified cycle start, required for v2 alert receipts. Must not follow occurred_at.
+             */
+            starts_at?: string;
         };
         ManualIssueEventEntryRequest: {
             /** @constant */
@@ -13512,6 +13525,178 @@ export interface components {
             partial: boolean;
             clusters: components["schemas"]["ClusterHealthQuality"][];
         };
+        AlertOccurrenceReceipt: {
+            /** @constant */
+            schema_version: "rocketmq-sre.alert-ingestion.v2";
+            /** Format: uuid */
+            occurrence_id: string;
+            /** @constant */
+            outcome: "linked";
+            /** @constant */
+            original_outcome: "linked";
+            created: boolean;
+            recurrence: boolean;
+            /** Format: uuid */
+            incident_id: string;
+        } | {
+            /** @constant */
+            schema_version: "rocketmq-sre.alert-ingestion.v2";
+            /** Format: uuid */
+            occurrence_id: string;
+            /** @constant */
+            outcome: "replayed";
+            /** @constant */
+            original_outcome: "linked";
+            /** @constant */
+            created: false;
+            recurrence: boolean;
+            /** Format: uuid */
+            incident_id: string;
+        } | {
+            /** @constant */
+            schema_version: "rocketmq-sre.alert-ingestion.v2";
+            /** Format: uuid */
+            occurrence_id: string;
+            /** @constant */
+            outcome: "unmatched";
+            /** @constant */
+            original_outcome: "unmatched";
+            /** @constant */
+            created: false;
+            /** @constant */
+            recurrence: false;
+        } | {
+            /** @constant */
+            schema_version: "rocketmq-sre.alert-ingestion.v2";
+            /** Format: uuid */
+            occurrence_id: string;
+            /** @constant */
+            outcome: "replayed";
+            /** @constant */
+            original_outcome: "unmatched";
+            /** @constant */
+            created: false;
+            /** @constant */
+            recurrence: false;
+        } | {
+            /** @constant */
+            schema_version: "rocketmq-sre.alert-ingestion.v2";
+            /** Format: uuid */
+            occurrence_id: string;
+            /** @constant */
+            outcome: "historical";
+            /** @constant */
+            original_outcome: "historical";
+            /** @constant */
+            created: false;
+            /** @constant */
+            recurrence: false;
+        } | {
+            /** @constant */
+            schema_version: "rocketmq-sre.alert-ingestion.v2";
+            /** Format: uuid */
+            occurrence_id: string;
+            /** @constant */
+            outcome: "replayed";
+            /** @constant */
+            original_outcome: "historical";
+            /** @constant */
+            created: false;
+            /** @constant */
+            recurrence: false;
+        };
+        UnifiedAlertOccurrenceReceipt: {
+            /** @constant */
+            schema_version: "rocketmq-sre.alert-ingestion.v2";
+            /** Format: uuid */
+            occurrence_id: string;
+            /** @constant */
+            outcome: "linked";
+            /** @constant */
+            original_outcome: "linked";
+            created: boolean;
+            recurrence: boolean;
+            /** Format: uuid */
+            incident_id: string;
+            /** Format: uuid */
+            entry_id: string;
+        } | {
+            /** @constant */
+            schema_version: "rocketmq-sre.alert-ingestion.v2";
+            /** Format: uuid */
+            occurrence_id: string;
+            /** @constant */
+            outcome: "replayed";
+            /** @constant */
+            original_outcome: "linked";
+            /** @constant */
+            created: false;
+            recurrence: boolean;
+            /** Format: uuid */
+            incident_id: string;
+            /** Format: uuid */
+            entry_id: string;
+        } | {
+            /** @constant */
+            schema_version: "rocketmq-sre.alert-ingestion.v2";
+            /** Format: uuid */
+            occurrence_id: string;
+            /** @constant */
+            outcome: "unmatched";
+            /** @constant */
+            original_outcome: "unmatched";
+            /** @constant */
+            created: false;
+            /** @constant */
+            recurrence: false;
+            /** Format: uuid */
+            entry_id: string;
+        } | {
+            /** @constant */
+            schema_version: "rocketmq-sre.alert-ingestion.v2";
+            /** Format: uuid */
+            occurrence_id: string;
+            /** @constant */
+            outcome: "replayed";
+            /** @constant */
+            original_outcome: "unmatched";
+            /** @constant */
+            created: false;
+            /** @constant */
+            recurrence: false;
+            /** Format: uuid */
+            entry_id: string;
+        } | {
+            /** @constant */
+            schema_version: "rocketmq-sre.alert-ingestion.v2";
+            /** Format: uuid */
+            occurrence_id: string;
+            /** @constant */
+            outcome: "historical";
+            /** @constant */
+            original_outcome: "historical";
+            /** @constant */
+            created: false;
+            /** @constant */
+            recurrence: false;
+            /** Format: uuid */
+            entry_id: string;
+        } | {
+            /** @constant */
+            schema_version: "rocketmq-sre.alert-ingestion.v2";
+            /** Format: uuid */
+            occurrence_id: string;
+            /** @constant */
+            outcome: "replayed";
+            /** @constant */
+            original_outcome: "historical";
+            /** @constant */
+            created: false;
+            /** @constant */
+            recurrence: false;
+            /** Format: uuid */
+            entry_id: string;
+        };
     };
     responses: {
         /** @description Successful scoped response */
@@ -15109,7 +15294,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AlertIngestionOutcome"][];
+                    "application/vnd.rocketmq-sre.alert-ingestion.v2+json": components["schemas"]["AlertOccurrenceReceipt"][];
                 };
+            };
+            /** @description Writer version mismatch, paused source or conflicting alert identity. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -15133,7 +15326,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AlertIngestionOutcome"];
+                    "application/vnd.rocketmq-sre.alert-ingestion.v2+json": components["schemas"]["AlertOccurrenceReceipt"];
                 };
+            };
+            /** @description Writer version mismatch, paused source or conflicting alert identity. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -23939,7 +24140,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UnifiedEventEntryResult"];
+                    "application/vnd.rocketmq-sre.alert-ingestion.v2+json": components["schemas"]["UnifiedAlertOccurrenceReceipt"];
                 };
+            };
+            /** @description Writer version mismatch, paused source or conflicting alert identity. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

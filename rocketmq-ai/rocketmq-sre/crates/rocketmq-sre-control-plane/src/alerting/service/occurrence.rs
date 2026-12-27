@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Source ordering shared by the decision vectors and the isolated shadow writer.
-//! It never authorizes a second correlation or notification.
+//! Source ordering shared by offline comparisons and the promoted writer.
 
 use std::cmp::Ordering;
 
@@ -25,6 +24,8 @@ use rocketmq_sre_contracts::TenantId;
 
 use super::*;
 
+pub(super) mod atomic;
+mod ledger;
 pub(super) mod shadow;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -150,6 +151,19 @@ struct SourceFacts<'a> {
 }
 
 impl Observation {
+    fn target(event: &AlertEvent) -> Result<Target, Review> {
+        Ok(if event.affected_resource.kind == ResourceKind::ConsumerGroup {
+            let pair = rocketmq_sre_contracts::ConsumerLagTarget::parse(&event.affected_resource.key)
+                .ok_or(Review::InvalidTarget)?;
+            Target::Consumer {
+                group: pair.group().to_owned(),
+                topic: pair.topic().to_owned(),
+            }
+        } else {
+            Target::Resource(event.affected_resource.kind, event.affected_resource.key.clone())
+        })
+    }
+
     fn alertmanager(
         event: &AlertEvent,
         webhook: &AlertmanagerWebhook,
@@ -170,16 +184,7 @@ impl Observation {
         } else {
             SourceId::Upstream(event.source_event_id.clone())
         };
-        let target = if event.affected_resource.kind == ResourceKind::ConsumerGroup {
-            let pair = rocketmq_sre_contracts::ConsumerLagTarget::parse(&event.affected_resource.key)
-                .ok_or(Review::InvalidTarget)?;
-            Target::Consumer {
-                group: pair.group().to_owned(),
-                topic: pair.topic().to_owned(),
-            }
-        } else {
-            Target::Resource(event.affected_resource.kind, event.affected_resource.key.clone())
-        };
+        let target = Self::target(event)?;
         if event.status == AlertStatus::Resolved && alert.ends_at.is_none() {
             return Err(Review::MissingContext);
         }
