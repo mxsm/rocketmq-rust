@@ -12,9 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use rocketmq_sre_contracts::{
-    DiagnosticEvidenceQuality, EvidenceSnapshot, InvestigationPackRef, InvestigationRunFailure,
-};
+use rocketmq_sre_contracts::{EvidenceSnapshot, InvestigationPackRef, InvestigationRunFailure};
 
 use super::{InvestigationPlanningInput, planning, quality};
 use crate::diagnostics::DiagnosticPackRegistry;
@@ -37,28 +35,15 @@ pub fn investigation_rule_inputs(
         return Err(InvestigationRunFailure::PackNotAllowed);
     }
     let pack = quality::exact_pack(registry, reference)?;
-    let requirements = quality::requirements(pack, reference, input);
-    let mut selected = Vec::new();
-    for snapshot in input.evidence {
-        let accepted = requirements.iter().any(|requirement| {
-            if !requirement.evidence_ids.contains(&snapshot.evidence_id) {
-                return false;
-            }
-            match requirement.quality {
-                DiagnosticEvidenceQuality::Available => true,
-                DiagnosticEvidenceQuality::Partial => {
-                    !pack.missing_evidence_facts(&requirement.id, snapshot).is_empty()
-                        && pack.accepts_partial_context(&requirement.id, snapshot, input.as_of_unix_ms)
-                }
-                DiagnosticEvidenceQuality::Missing
-                | DiagnosticEvidenceQuality::Stale
-                | DiagnosticEvidenceQuality::Unknown
-                | DiagnosticEvidenceQuality::Unsupported => false,
-            }
-        });
-        if accepted {
-            selected.push(snapshot.clone());
-        }
-    }
-    Ok(selected)
+    let decisions = quality::decisions(pack, reference, input);
+    Ok(input
+        .evidence
+        .iter()
+        .filter(|snapshot| {
+            decisions
+                .iter()
+                .any(|item| item.rule_input == Some(snapshot.evidence_id))
+        })
+        .cloned()
+        .collect())
 }

@@ -132,12 +132,16 @@ mod tests {
             )
             .unwrap()
         };
-        let metrics = snapshot(
+        let mut metrics = snapshot(
             "prometheus",
             "broker-health/broker-a",
             at,
             serde_json::json!({"ready":true,"request_error_rate_percent":0,"active_connections":10,"cpu_percent":10,"rss_bytes":1024,"disk_used_percent":10,"flush_latency_ms":1,"dispatch_backlog":0,"ha_lag_bytes":0}),
         );
+        // This fixture models the fixed Prometheus range request. An unknown
+        // acquisition method cannot establish the required metrics window.
+        metrics.exposure = rocketmq_sre_contracts::EvidenceExposure::PrometheusApi;
+        metrics.content_hash = metrics.compute_content_hash().unwrap();
         let runtime = snapshot(
             "rocketmq-mcp",
             "broker-runtime/broker-a",

@@ -22,6 +22,7 @@ use rocketmq_sre_contracts::ConnectorRegister;
 use rocketmq_sre_contracts::ConnectorSessionId;
 use rocketmq_sre_contracts::ConnectorSourceCapability;
 use rocketmq_sre_contracts::ConnectorSourceStatus;
+use rocketmq_sre_contracts::EvidenceContent;
 use rocketmq_sre_contracts::EvidenceSnapshot;
 use rocketmq_sre_contracts::TenantId;
 use rocketmq_sre_contracts::current_evidence_schema;
@@ -34,6 +35,8 @@ use rocketmq_sre_model_gateway::builtin_provider_profiles;
 use uuid::Uuid;
 
 use super::*;
+
+mod evidence;
 use crate::ControlPlaneFailure;
 use crate::PostgresRepository;
 use crate::connector_channel::ConnectorPrincipal;

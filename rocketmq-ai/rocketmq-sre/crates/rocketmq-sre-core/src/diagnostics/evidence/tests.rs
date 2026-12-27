@@ -357,6 +357,12 @@ fn late_range_requires_actual_coverage_and_unknown_temporal_contracts_stay_unkno
     let truncated = decide_evidence(&BrokerHealthV1, later, [(&fixed).into()]);
     assert_eq!(truncated.quality.reason_code, "historical_window_not_covered");
     assert!(truncated.required_gap() && truncated.rule_input.is_none());
+    // The same query did reach the previous whole-second boundary.
+    let subset = EvidenceCandidate::for_window(&fixed, &metrics.time_range);
+    assert_eq!(
+        decide_evidence(&BrokerHealthV1, request, [subset]).rule_input,
+        Some(fixed.evidence_id)
+    );
     let unknown = EvidenceCandidate {
         age: EvidenceAge::Unknown,
         ..(&metrics).into()
@@ -416,6 +422,13 @@ fn only_compiled_context_can_reach_rules_without_certifying_a_whole_pack() {
             "send-latency",
             "prometheus",
             EvidenceExposure::Synthetic,
+            latency.clone(),
+        ),
+        (
+            &SendLatencyV2,
+            "send-latency",
+            "prometheus",
+            EvidenceExposure::Unknown,
             latency,
         ),
     ] {
@@ -454,6 +467,18 @@ fn only_compiled_context_can_reach_rules_without_certifying_a_whole_pack() {
         assert!(result.required_gap() && !result.may_collect && !result.quality.missing_fields.is_empty());
         assert_eq!(result.rule_input, Some(row.evidence_id));
 
+        if exposure == EvidenceExposure::Unknown {
+            let mut invalid = row.clone();
+            let EvidenceContent::Inline(body) = &mut invalid.content else {
+                unreachable!()
+            };
+            body["window"]["query_end"] = body["window"]["query_start"].clone();
+            reseal(&mut invalid);
+            let result = decide_evidence(pack, request, [(&invalid).into()]);
+            assert_eq!(result.quality.reason_code, "historical_window_not_covered");
+            assert!(result.rule_input.is_none());
+        }
+
         let mut invalid = row.clone();
         invalid.content = EvidenceContent::Inline(json!({"partial": true}));
         reseal(&mut invalid);
@@ -472,6 +497,65 @@ fn adapter_range_respects_fixed_trend_limits_and_unknown_or_instant_profiles() {
     assert!(EvidenceCandidate::from(&row).requested_range.is_none());
     for resource in ["instant/rocketmq_broker_up", "unknown/metric", "store-trend/broker"] {
         row.resource = resource.into();
+        assert!(EvidenceCandidate::from(&row).requested_range.is_none());
+    }
+}
+
+#[test]
+fn selected_rules_and_selector_share_the_observation_instant_without_mutating_legacy_age() {
+    use crate::diagnostics::{DiagnosticEngine, full_registry};
+    let mut sample = lag();
+    sample.exposure = EvidenceExposure::McpTool;
+    sample.freshness_seconds = 301;
+    reseal(&mut sample);
+    let pack = reference(&ConsumerLagV2);
+    let mut request = target(&pack, "consumer-lag", &sample);
+    let engine = DiagnosticEngine::new(full_registry().unwrap());
+    let inputs = std::slice::from_ref(&sample);
+    let raw = engine
+        .evaluate_version(ConsumerLagV2.id(), ConsumerLagV2.version(), inputs)
+        .unwrap();
+    assert!(!raw.missing_required_evidence.is_empty());
+    for (seconds, available) in [(-1, false), (0, true), (300, true), (301, false)] {
+        request.as_of_unix_ms = sample.observed_at.timestamp_millis() + seconds * 1000;
+        let decision = decide_evidence(&ConsumerLagV2, request, [(&sample).into()]);
+        let report = engine
+            .evaluate_selected_version(
+                ConsumerLagV2.id(),
+                ConsumerLagV2.version(),
+                inputs,
+                request.as_of_unix_ms,
+            )
+            .unwrap();
+        assert_eq!(decision.rule_input.is_some(), available);
+        assert_eq!(report.missing_required_evidence.is_empty(), available);
+    }
+    assert_eq!(sample.freshness_seconds, 301);
+}
+
+#[test]
+fn service_query_windows_require_the_known_adapter_path_and_its_actual_precision() {
+    for (source, resource, exposure, fractional) in [
+        ("loki", "logs/broker-a", EvidenceExposure::LokiApi, true),
+        ("tempo", "traces/service/broker-a", EvidenceExposure::TempoApi, false),
+        (
+            "prometheus",
+            "broker-health/broker-a",
+            EvidenceExposure::PrometheusApi,
+            false,
+        ),
+    ] {
+        let mut row = sample(source, resource, json!({"requested_range": "full"}));
+        for unverified in [EvidenceExposure::Unknown, EvidenceExposure::Synthetic] {
+            row.exposure = unverified;
+            assert!(EvidenceCandidate::from(&row).requested_range.is_none());
+        }
+        row.exposure = exposure;
+        assert_eq!(EvidenceCandidate::from(&row).requested_range, Some(&row.time_range));
+        row.time_range.end += Duration::microseconds(1);
+        assert_eq!(EvidenceCandidate::from(&row).requested_range.is_some(), fractional);
+        row.time_range.end -= Duration::microseconds(1);
+        row.resource = "broker-runtime/broker-a".into();
         assert!(EvidenceCandidate::from(&row).requested_range.is_none());
     }
 }

@@ -73,7 +73,7 @@ pub struct EvidenceTarget<'a> {
 }
 
 /// Adapter facts supplied by the trusted caller, never by the evidence payload.
-/// For a range adapter, `requested_range` describes the actual upstream request.
+/// For a range adapter, `requested_range` is a proven subset of the actual upstream request.
 /// Set it to `None` when coverage cannot be established.
 #[derive(Clone, Copy, Debug)]
 pub struct EvidenceCandidate<'a> {
@@ -87,18 +87,36 @@ pub struct EvidenceCandidate<'a> {
 // the fixed upstream request is known to contain that entire envelope.
 // A caller with a narrower authenticated request can set requested_range
 // explicitly. In particular, no payload flag or echoed window is a proof.
-fn adapter_range(snapshot: &EvidenceSnapshot) -> Option<&TimeRange> {
-    let range = &snapshot.time_range;
-    let (profile, _) = snapshot.resource.split_once('/')?;
+fn adapter_range<'a>(snapshot: &EvidenceSnapshot, range: &'a TimeRange) -> Option<&'a TimeRange> {
+    let query = &snapshot.time_range;
+    let (profile, key) = snapshot.resource.split_once('/')?;
+    let whole_seconds_cover = (range.end.timestamp() < query.end.timestamp()
+        || (range.end.timestamp() == query.end.timestamp() && range.end.timestamp_subsec_nanos() == 0))
+        && range.start.timestamp() >= query.start.timestamp();
     match (snapshot.source.as_str(), snapshot.exposure, profile) {
         // These two projections have separate versioned grid validators.
         // A send-latency window is interpreted on the pack's millisecond
         // grid, not the generic Prometheus adapter's whole-second grid.
         ("prometheus", EvidenceExposure::PrometheusApi | EvidenceExposure::Synthetic, "send-latency")
         | ("tempo", EvidenceExposure::TempoApi, "send-stages") => Some(range),
-        // PrometheusSource::query_with_matchers sends integer seconds.
+        // LokiSource::query sends nanoseconds. Do not infer coverage
+        // outside that representable interval from its saturated fallback.
+        ("loki", EvidenceExposure::LokiApi, "logs" | "loki")
+            if service_name(key)
+                && query.start.timestamp_nanos_opt().is_some()
+                && query.end.timestamp_nanos_opt().is_some() =>
+        {
+            Some(range)
+        }
+        // The service-search form of TempoSource::query and generic
+        // PrometheusSource::query_with_matchers both send integer seconds.
         // Flooring the start widens coverage, flooring the end shortens it.
-        ("prometheus", EvidenceExposure::PrometheusApi, profile) if range.end.timestamp_subsec_nanos() == 0 => {
+        ("tempo", EvidenceExposure::TempoApi, "traces" | "tempo")
+            if whole_seconds_cover && key.strip_prefix("service/").is_some_and(service_name) =>
+        {
+            Some(range)
+        }
+        ("prometheus", EvidenceExposure::PrometheusApi, profile) if whole_seconds_cover => {
             match profile {
                 "broker-health"
                 | "consumer-runtime"
@@ -112,7 +130,7 @@ fn adapter_range(snapshot: &EvidenceSnapshot) -> Option<&TimeRange> {
                 | "queue-hotspot" => Some(range),
                 // The capacity adapter replaces start with end minus 30 days.
                 "capacity-runway"
-                    if range.end.timestamp().saturating_sub(range.start.timestamp()) <= 30 * 24 * 60 * 60 =>
+                    if query.end.timestamp().saturating_sub(range.start.timestamp()) <= 30 * 24 * 60 * 60 =>
                 {
                     Some(range)
                 }
@@ -120,6 +138,44 @@ fn adapter_range(snapshot: &EvidenceSnapshot) -> Option<&TimeRange> {
             }
         }
         _ => None,
+    }
+}
+
+// Matches the connector's bounded service identifier, excluding paths.
+fn service_name(key: &str) -> bool {
+    (1..=255).contains(&key.len())
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'%' | b':'))
+}
+
+impl<'a> EvidenceCandidate<'a> {
+    /// Also accepts a narrower target wholly inside the verified request.
+    /// For example, a wider stored query can still cover this target even if
+    /// the adapter truncated the final fraction of its own end timestamp.
+    #[must_use]
+    pub fn for_window(snapshot: &'a EvidenceSnapshot, window: &'a TimeRange) -> Self {
+        let mut candidate = Self::from(snapshot);
+        if candidate.requested_range.is_none()
+            && snapshot.time_range.start <= window.start
+            && snapshot.time_range.end >= window.end
+        {
+            candidate.requested_range = adapter_range(snapshot, window);
+        }
+        candidate
+    }
+
+    /// Signed age permits callers to reject future observations separately.
+    pub(super) fn age_ms(&self, as_of_unix_ms: i64) -> Option<i128> {
+        let elapsed = i128::from(as_of_unix_ms) - i128::from(self.snapshot.observed_at.timestamp_millis());
+        if elapsed < 0 {
+            return Some(elapsed);
+        }
+        match self.age {
+            EvidenceAge::ObservedAt => Some(elapsed),
+            EvidenceAge::AtCapture => Some(elapsed + i128::from(self.snapshot.freshness_seconds) * 1000),
+            EvidenceAge::Unknown => None,
+        }
     }
 }
 
@@ -142,7 +198,7 @@ impl<'a> From<&'a EvidenceSnapshot> for EvidenceCandidate<'a> {
             snapshot,
             generation: SourceGeneration::NotApplicable,
             age,
-            requested_range: adapter_range(snapshot),
+            requested_range: adapter_range(snapshot, &snapshot.time_range),
         }
     }
 }
@@ -233,17 +289,15 @@ pub fn decide_evidence<'a>(
     }
     decision.quality.observed_at = Some(snapshot.observed_at);
     decision.quality.evidence_ids.push(snapshot.evidence_id);
-    let elapsed = i128::from(target.as_of_unix_ms) - i128::from(snapshot.observed_at.timestamp_millis());
-    if elapsed < 0 {
+    let age_ms = candidate.age_ms(target.as_of_unix_ms);
+    if age_ms.is_some_and(|age| age < 0) {
         return decision.outcome(Quality::Unknown, "future_evidence_observation");
     }
     if let Some(reason) = window_gap {
         return decision.outcome(Quality::Unknown, reason);
     }
-    let age_ms = match candidate.age {
-        EvidenceAge::ObservedAt => elapsed,
-        EvidenceAge::AtCapture => elapsed + i128::from(snapshot.freshness_seconds) * 1000,
-        EvidenceAge::Unknown => return decision.outcome(Quality::Unknown, "source_temporal_contract_unknown"),
+    let Some(age_ms) = age_ms else {
+        return decision.outcome(Quality::Unknown, "source_temporal_contract_unknown");
     };
     if age_ms > i128::from(decision.quality.max_age_seconds) * 1000 {
         return decision.outcome(Quality::Stale, "evidence_max_age_exceeded");
@@ -346,6 +400,20 @@ fn window_gap(
         "rocketmq-mcp" | "admin-query" => {
             let point = snapshot.observed_at.timestamp_micros();
             (!(start..=end).contains(&point)).then_some("instant_observation_outside_requested_window")
+        }
+        // Before exposure metadata was stored, v2 already carried a
+        // verifiable millisecond grid, raw histograms and scope. A reference
+        // stays a gap until the same checks run on its verified content.
+        "prometheus"
+            if target.pack.pack_id == "send-latency.v2"
+                && target.requirement_id == "send-latency"
+                && snapshot.exposure == EvidenceExposure::Unknown
+                && candidate.requested_range.is_none() =>
+        {
+            let verified = matches!(snapshot.content, EvidenceContent::Reference(_))
+                || super::packs::assess_send_latency_observation(snapshot, snapshot.observed_at.timestamp_millis())
+                    .is_ok();
+            (!covers(&snapshot.time_range) || !verified).then_some("historical_window_not_covered")
         }
         "prometheus" | "loki" | "tempo" => (!covers(&snapshot.time_range)
             || !candidate.requested_range.is_some_and(covers))

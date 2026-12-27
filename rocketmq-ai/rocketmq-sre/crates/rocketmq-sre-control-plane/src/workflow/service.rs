@@ -288,6 +288,41 @@ impl WorkflowService {
         Ok(view)
     }
 
+    /// Reserve a bounded attempt without publishing a transient incident state.
+    /// A dropped request leaves the previous readable state and a short fence
+    /// against duplicate delivery. No SQL transaction spans a connector call.
+    pub(crate) async fn reserve_diagnosis(
+        &self,
+        auth: &AuthContext,
+        expected: &Incident,
+    ) -> Result<uuid::Uuid, ControlPlaneRequestFailure> {
+        authorize_operator(auth)?;
+        authorize_cluster(auth, expected.cluster_id)?;
+        let token = uuid::Uuid::new_v4();
+        let update = sqlx::query(
+            "UPDATE sre_incidents SET workflow_checkpoint = workflow_checkpoint || jsonb_build_object(
+                'diagnosis_token', $1::uuid, 'diagnosis_until', NOW() + INTERVAL '90 seconds',
+                'diagnosis_version', updated_at)
+             WHERE id=$2 AND tenant_id=$3 AND cluster_id=$4 AND updated_at=$5
+               AND status NOT IN ('resolved','escalated')
+               AND COALESCE((workflow_checkpoint->>'diagnosis_until')::timestamptz, '-infinity') <= NOW()",
+        )
+        .bind(token)
+        .bind(expected.id.as_uuid())
+        .bind(auth.tenant_id.as_uuid())
+        .bind(expected.cluster_id.as_uuid())
+        .bind(expected.updated_at)
+        .execute(&self.repository.pool)
+        .await?;
+        if update.rows_affected() != 1 {
+            return Err(ControlPlaneRequestFailure::conflict_code(
+                "capability_mismatch",
+                "incident has changed or diagnosis is already in progress",
+            ));
+        }
+        Ok(token)
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "an immutable diagnosis revision records its complete provenance tuple"
@@ -296,6 +331,7 @@ impl WorkflowService {
         &self,
         auth: &AuthContext,
         incident_id: IncidentId,
+        token: uuid::Uuid,
         status: IncidentStatus,
         rule_result: Value,
         hypotheses: Value,
@@ -311,6 +347,7 @@ impl WorkflowService {
             .persist_diagnosis_revision(
                 auth,
                 incident_id,
+                Some(token),
                 status,
                 rule_result,
                 hypotheses,

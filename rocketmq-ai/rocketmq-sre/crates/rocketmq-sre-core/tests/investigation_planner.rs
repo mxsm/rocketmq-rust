@@ -703,15 +703,31 @@ fn instant_reads_qualify_only_their_actual_point_inside_the_requested_window() {
 #[test]
 fn historical_window_adapters_allow_late_collection_but_unknown_time_contracts_do_not() {
     const SOURCES: &[&[EvidenceRequirement]] = &[
-        &[requirement("prometheus")],
-        &[requirement("loki")],
-        &[requirement("tempo")],
+        &[EvidenceRequirement {
+            resource_prefix: "broker-health/",
+            ..requirement("prometheus")
+        }],
+        &[EvidenceRequirement {
+            resource_prefix: "logs/",
+            ..requirement("loki")
+        }],
+        &[EvidenceRequirement {
+            resource_prefix: "traces/service/",
+            ..requirement("tempo")
+        }],
         &[requirement("unrecognized-fixture-source")],
     ];
     for requirements in SOURCES {
         let (registry, mut ctx, mut run) = fixture_with_requirements(requirements);
         let mut sample = snapshot(&run, false);
         sample.source = requirements[0].source.to_owned();
+        sample.resource = format!("{}broker-a", requirements[0].resource_prefix);
+        sample.exposure = match sample.source.as_str() {
+            "prometheus" => EvidenceExposure::PrometheusApi,
+            "loki" => EvidenceExposure::LokiApi,
+            "tempo" => EvidenceExposure::TempoApi,
+            _ => EvidenceExposure::Unknown,
+        };
         sample.observed_at += Duration::milliseconds(1);
         sample.content_hash = sample.compute_content_hash().unwrap();
         proof(&mut ctx, &run, &sample);
@@ -720,6 +736,7 @@ fn historical_window_adapters_allow_late_collection_but_unknown_time_contracts_d
         let mut bound = bindings(&run);
         for binding in &mut bound {
             binding.source = sample.source.clone();
+            binding.resource = sample.resource.clone();
         }
         let evidence = [sample];
         let mut request = input(&run, &bound, &evidence);
