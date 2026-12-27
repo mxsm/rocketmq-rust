@@ -2256,6 +2256,7 @@ impl DefaultLitePullConsumerImpl {
         }
 
         let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_millis);
+        let mut cached_retries = None;
 
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -2274,7 +2275,14 @@ impl DefaultLitePullConsumerImpl {
             let (request, _permit, _) = queued_request.into_parts();
 
             if request.process_queue.is_dropped() {
-                if tokio::time::Instant::now() >= deadline {
+                if timeout_millis == 0 {
+                    // Bound a nonblocking poll even if more dropped batches keep arriving.
+                    let left = cached_retries.get_or_insert_with(|| self.consume_requests.len());
+                    if *left == 0 {
+                        return Ok(Vec::new());
+                    }
+                    *left -= 1;
+                } else if tokio::time::Instant::now() >= deadline {
                     return Ok(Vec::new());
                 }
                 continue;
@@ -4814,7 +4822,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn poll_zero_timeout_returns_cached_message_like_java() {
+    async fn poll_zero_timeout_skips_dropped_queues_before_returning_cached_messages() {
         let impl_ = DefaultLitePullConsumerImpl::new(
             crate::runtime::test_client_runtime("lite-pull-impl-test"),
             Arc::new(ClientConfig::default()),
@@ -4827,6 +4835,14 @@ mod tests {
         impl_.set_service_state(ServiceState::Running);
 
         let mq = MessageQueue::from_parts("topic-zero-timeout", "broker-a", 0);
+        impl_.assigned_message_queue.put(mq.clone()).await;
+        let old_queue = impl_.assigned_message_queue.get_process_queue(&mq).await.unwrap();
+        let old = Arc::new(crate::consumer::consumer_impl::process_queue::fixture_message(3));
+        impl_
+            .enqueue_consume_request(LitePullConsumeRequest::new(vec![old], mq.clone(), old_queue))
+            .unwrap();
+        impl_.assigned_message_queue.remove(&mq).await;
+
         impl_.assigned_message_queue.put(mq.clone()).await;
         let process_queue = impl_
             .assigned_message_queue
