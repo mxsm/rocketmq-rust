@@ -190,9 +190,9 @@ pub struct TransportClient<PR = DefaultRequestProcessor> {
     connect_attempts: Arc<AtomicU64>,
     namesrv_draining_count: Arc<AtomicUsize>,
 
-    /// List of all nameserver addresses (in priority order)
-    ///
-    /// Updated via `update_name_server_address_list()`
+    /// Publishes the NameServer endpoints, leases, availability, current selection
+    /// and generation as one snapshot. Legacy address updates shuffle the input.
+    /// Failover determines candidate priority separately.
     endpoint_state: Arc<EndpointStateStore>,
     nameserver_health: Arc<NameServerHealth>,
     direct_circuit_breakers: Arc<dashmap::DashMap<CheetahString, crate::clients::reconnect::CircuitBreaker>>,
