@@ -288,6 +288,9 @@ impl ProcessQueue {
             store.messages.reserve(messages.len());
             for message in messages {
                 let queue_offset = message.meta.queue_offset;
+                if store.consuming_msg_orderly_tree_map.contains_key(&queue_offset) {
+                    continue;
+                }
                 store.consume_start_timestamps.remove(&queue_offset);
                 let body_size = message.body().map_or(0, |body| body.len()) as u64;
                 match store.messages.insert(queue_offset, message.clone()) {
@@ -1024,7 +1027,9 @@ mod tests {
         let pending_len = pq.store.read().messages.len();
         assert_eq!(pending_len, 5);
 
+        pq.put_message(&taken[..1]).await;
         pq.rollback().await;
+        assert_eq!((pq.msg_count(), pq.msg_size()), (10, 1000));
 
         let pending_len_after = pq.store.read().messages.len();
         assert_eq!(pending_len_after, 10);
