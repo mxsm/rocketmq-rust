@@ -64,6 +64,11 @@ impl AssignedMessageQueue {
         }
     }
 
+    #[cfg(test)]
+    pub(super) async fn hold_assignments_for_test(&self) -> impl Drop + '_ {
+        self.queue_map.read().await
+    }
+
     /// Assigns a new message queue.
     pub async fn put(&self, mq: MessageQueue) {
         let mut map = self.queue_map.write().await;
@@ -226,12 +231,22 @@ impl AssignedMessageQueue {
             .unwrap_or(-1)
     }
 
-    /// Updates the consume offset for the specified queue.
-    pub async fn update_consume_offset(&self, mq: &MessageQueue, offset: i64) {
+    /// Records the consume offset only while the batch's process queue is still assigned.
+    pub async fn update_consume_offset(
+        &self,
+        mq: &MessageQueue,
+        offset: i64,
+        process_queue: &Arc<ProcessQueue>,
+    ) -> bool {
         let map = self.queue_map.read().await;
-        if let Some(aq) = map.get(mq) {
-            aq.consume_offset.store(offset, Ordering::Release);
+        let Some(aq) = map.get(mq) else {
+            return false;
+        };
+        if !Arc::ptr_eq(&aq.process_queue, process_queue) || process_queue.is_dropped() {
+            return false;
         }
+        aq.consume_offset.store(offset, Ordering::Release);
+        true
     }
 
     /// Returns all assigned message queues.
@@ -428,7 +443,10 @@ mod tests {
         assert_eq!(amq.get_pull_offset(&mq).await, 500);
 
         assert_eq!(amq.get_consume_offset(&mq).await, -1);
-        amq.update_consume_offset(&mq, 300).await;
+        assert!(amq.update_consume_offset(&mq, 300, &pq).await);
+        assert_eq!(amq.get_consume_offset(&mq).await, 300);
+        let other = Arc::new(ProcessQueue::new());
+        assert!(!amq.update_consume_offset(&mq, 400, &other).await);
         assert_eq!(amq.get_consume_offset(&mq).await, 300);
     }
 
