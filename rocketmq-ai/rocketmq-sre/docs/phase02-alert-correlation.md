@@ -114,9 +114,35 @@ failures, HTTP 408, 425, 429 and server errors use the same delivery ID and a
 bounded schedule, up to four total attempts. The final result is recorded in
 the Incident timeline. Existing timeline rows are retained.
 
-`NotificationOutboxWorker` runs in the Control Plane `ScheduledTaskGroup`.
-Shutdown cancellation and task joining are therefore owned by the same
-`ServiceContext` as the HTTP service; no detached Tokio tasks are introduced.
+### Fair dispatch and shutdown
+
+Each non-overlapping five-second tick owns a round with up to 16 claims.
+Set `ROCKETMQ_SRE_NOTIFICATION_CONCURRENCY` to a value from 1 to 4
+(default 4) to limit in-flight deliveries per instance. Each free slot
+selects the earliest due row per tenant and target. Targets that have
+never been served go first, then the least recently served. Retries use
+their next attempt time. Ties use stable IDs.
+
+Migration 0080 adds a target service timestamp and a partial unique index
+on active leases. The worker locks the target briefly, commits the claim
+and only then starts HTTP. A current delivery ID and token are required
+to settle or release a claim. The two-minute lease also protects work
+interrupted after dispatch. Recovery reuses the delivery ID. Receivers
+should deduplicate by this ID when an earlier outcome is unknown.
+
+The Control Plane scheduled task owns and joins every slot. A round has
+a 20-second deadline. Admission requires at least 11 seconds remaining
+for the eight-second HTTP timeout, two seconds of settlement and one
+second of scheduling margin. Graceful shutdown closes admission before
+draining in-flight sends. A hard stop leaves unresolved leases recoverable.
+
+Before upgrading, drain all workers that cannot enforce target leases.
+Existing in-flight rows block a new claim on the same target until they
+finish or expire. Migration 0080 starts a two-minute grace period for
+legacy in-flight rows with no claim timestamp. The grace period records
+no delivery or receiver acceptance. For rollback, keep the migration and restart
+lease-aware workers with concurrency 1. Older workers cannot enforce
+this constraint.
 
 ## Receiver receipts and delivery-linked acknowledgement
 

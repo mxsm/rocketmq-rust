@@ -19,11 +19,13 @@ use rocketmq_sre_contracts::NotificationChannel;
 use serde::Serialize;
 use sha2::Digest;
 use sha2::Sha256;
+use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use super::model::NotificationClaim;
 use crate::ControlPlaneError;
 use crate::PostgresRepository;
+use crate::config::MAX_NOTIFICATION_CONCURRENCY;
 
 const MAX_NOTIFICATION_BODY_BYTES: usize = 8 * 1024;
 
@@ -53,6 +55,7 @@ pub(super) enum NotificationDeliveryFailure {
 pub(crate) struct NotificationOutboxWorker {
     repository: PostgresRepository,
     client: reqwest::Client,
+    concurrency: u8,
 }
 
 impl NotificationOutboxWorker {
@@ -65,36 +68,73 @@ impl NotificationOutboxWorker {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(ControlPlaneError::configuration_source)?;
-        Ok(Self { repository, client })
+        Ok(Self {
+            repository,
+            client,
+            concurrency: MAX_NOTIFICATION_CONCURRENCY,
+        })
     }
 
-    pub(crate) async fn run_due(&self, deadline: Instant) {
-        self.run_with_clock(deadline, Instant::now).await;
+    pub(crate) fn with_concurrency(mut self, slots: u8) -> Self {
+        self.concurrency = slots;
+        self
     }
 
-    // There is one free slot. Do not own the next delivery while waiting on
-    // transport or settlement. The scheduled task owns and cancels all work.
+    #[cfg(test)]
+    pub(super) async fn run_due(&self, deadline: Instant) {
+        self.run_until_stopped(deadline, || false).await;
+    }
+
+    #[cfg(test)]
     pub(super) async fn run_with_clock(&self, deadline: Instant, now: impl Fn() -> Instant) {
-        for _ in 0..MAX_PER_ROUND {
-            if !can_start(deadline, now()) {
-                return;
+        self.run_slot(&Mutex::new(MAX_PER_ROUND), &|| can_start(deadline, now()))
+            .await;
+    }
+
+    /// The scheduler owns every slot and waits for all started sends. A stop
+    /// signal only closes admission. Hard cancellation leaves durable leases
+    /// for the next worker to recover after expiry.
+    pub(crate) async fn run_until_stopped(&self, deadline: Instant, stopped: impl Fn() -> bool) {
+        let remaining = Mutex::new(MAX_PER_ROUND);
+        let admit = || !stopped() && can_start(deadline, Instant::now());
+        let slot = async |index: u8| {
+            if index < self.concurrency {
+                self.run_slot(&remaining, &admit).await;
             }
-            let claim = match self.repository.claim_notification(|| can_start(deadline, now())).await {
-                Ok(Some(claim)) => claim,
-                Ok(None) => return,
-                Err(_) => {
-                    tracing::warn!(error_class = "source_unavailable", "notification outbox claim failed");
+        };
+        tokio::join!(slot(0), slot(1), slot(2), slot(3));
+    }
+
+    async fn run_slot(&self, remaining: &Mutex<usize>, admit: &impl Fn() -> bool) {
+        loop {
+            // Serialize just the short claim transactions in this round.
+            // No slot can reserve work while it waits for HTTP or settlement.
+            let claim = {
+                let mut left = remaining.lock().await;
+                if *left == 0 || !admit() {
                     return;
                 }
+                match self.repository.claim_notification(admit).await {
+                    Ok(Some(claim)) => {
+                        *left -= 1;
+                        claim
+                    }
+                    Ok(None) => return,
+                    Err(_) => {
+                        *left = 0;
+                        tracing::warn!(error_class = "source_unavailable", "notification outbox claim failed");
+                        return;
+                    }
+                }
             };
-            if !can_start(deadline, now()) {
+            if !admit() {
                 self.release(&claim).await;
                 return;
             }
             let result = match self.prepare(&claim) {
                 Err(failure) => Err(failure),
                 Ok(request) => {
-                    if !can_start(deadline, now()) {
+                    if !admit() {
                         self.release(&claim).await;
                         return;
                     }
@@ -104,6 +144,7 @@ impl NotificationOutboxWorker {
                 }
             };
             if self.repository.finish_notification(&claim, result).await.is_err() {
+                *remaining.lock().await = 0;
                 tracing::warn!(
                     delivery_id = %claim.delivery_id, target_id = %claim.target_id,
                     error_class = "source_unavailable", "notification outbox completion could not be persisted"

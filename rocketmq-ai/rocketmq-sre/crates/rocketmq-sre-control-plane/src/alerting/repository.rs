@@ -58,6 +58,8 @@ use crate::ControlPlaneRequestFailure;
 use crate::PostgresRepository;
 use crate::auth::AuthContext;
 
+mod leases;
+
 const MAX_TOPOLOGY_EDGES: i64 = 2_001;
 const MAX_TOPOLOGY_NODES: i64 = 1_001;
 const MAX_CHANGE_EVENTS: i64 = 64;
@@ -566,41 +568,7 @@ impl PostgresRepository {
     ) -> Result<Option<NotificationClaim>, ControlPlaneError> {
         let claim_token = Uuid::new_v4();
         let mut transaction = self.pool.begin().await?;
-        sqlx::query(
-            "UPDATE notification_outbox
-             SET status = 'retry_scheduled', claim_token = NULL, claimed_at = NULL,
-                 next_attempt_at = NOW()
-             WHERE status = 'delivering' AND claimed_at < NOW() - INTERVAL '2 minutes'",
-        )
-        .execute(&mut *transaction)
-        .await?;
-        let row = sqlx::query(
-            "WITH candidate AS (
-                SELECT outbox.id, outbox.status AS previous_status, outbox.receipt_secret_reference AS previous_key,
-                       target.channel, target.endpoint, target.secret_reference
-                FROM notification_outbox outbox
-                JOIN notification_targets target ON target.id = outbox.target_id
-                  AND target.tenant_id = outbox.tenant_id
-                  AND (target.cluster_id IS NULL OR target.cluster_id = outbox.cluster_id)
-                WHERE outbox.status IN ('pending', 'retry_scheduled')
-                  AND target.enabled
-                  AND COALESCE(outbox.next_attempt_at, outbox.created_at) <= NOW()
-                ORDER BY outbox.created_at, outbox.id
-                FOR UPDATE SKIP LOCKED
-                LIMIT 1
-             )
-             UPDATE notification_outbox outbox
-             SET status = 'delivering', claim_token = $1, claimed_at = NOW(),
-                 receipt_secret_reference = CASE WHEN candidate.channel = 'signed_webhook' THEN candidate.secret_reference END
-             FROM candidate
-             WHERE outbox.id = candidate.id
-             RETURNING outbox.id, outbox.target_id, outbox.sanitized_summary, outbox.deep_link,
-                       outbox.attempt_count, outbox.incident_id, candidate.previous_status, candidate.previous_key,
-                       candidate.channel, candidate.endpoint, candidate.secret_reference",
-        )
-        .bind(claim_token)
-        .fetch_optional(&mut *transaction)
-        .await?;
+        let row = leases::claim(&mut transaction, claim_token).await?;
         let claim = if let Some(row) = row {
             Some(NotificationClaim {
                 target_id: NotificationTargetId::from_uuid(row.try_get("target_id")?),
@@ -634,8 +602,9 @@ impl PostgresRepository {
     pub(super) async fn release_notification(&self, claim: &NotificationClaim) -> Result<bool, ControlPlaneError> {
         let update = sqlx::query(
             "UPDATE notification_outbox
-             SET status = $3, claimed_at = NULL, claim_token = NULL, receipt_secret_reference = $4
-             WHERE id = $1 AND claim_token = $2 AND status = 'delivering'",
+             SET status = $3, target_lease = FALSE, claimed_at = NULL, claim_token = NULL, receipt_secret_reference = $4
+             WHERE id = $1 AND claim_token = $2 AND status = 'delivering' AND target_lease
+               AND claimed_at >= clock_timestamp() - INTERVAL '2 minutes'",
         )
         .bind(claim.delivery_id.as_uuid())
         .bind(claim.claim_token)
@@ -703,8 +672,9 @@ impl PostgresRepository {
              SET status = $3, attempt_count = $4, next_attempt_at = $5,
                  last_error_code = $6, delivered_at = $7,
                  receipt_secret_reference = CASE WHEN $8 THEN receipt_secret_reference ELSE $9 END,
-                 claim_token = NULL, claimed_at = NULL
-             WHERE id = $1 AND claim_token = $2 AND status = 'delivering'",
+                 target_lease = FALSE, claim_token = NULL, claimed_at = NULL
+             WHERE id = $1 AND claim_token = $2 AND status = 'delivering' AND target_lease
+               AND claimed_at >= clock_timestamp() - INTERVAL '2 minutes'",
         )
         .bind(claim.delivery_id.as_uuid())
         .bind(claim.claim_token)
@@ -1593,6 +1563,10 @@ mod tests {
 
     impl OutboxFixture {
         async fn new() -> Self {
+            Self::migrated_through(None).await
+        }
+
+        async fn migrated_through(version: Option<i64>) -> Self {
             let url = std::env::var("ROCKETMQ_SRE_TEST_DATABASE_URL").expect("explicit test database");
             let admin = sqlx::postgres::PgPoolOptions::new()
                 .max_connections(1)
@@ -1615,7 +1589,11 @@ mod tests {
                 .connect_with(options)
                 .await
                 .unwrap();
-            sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+            let migrator = sqlx::migrate!("../../migrations");
+            match version {
+                Some(version) => migrator.run_to(version, &pool).await.unwrap(),
+                None => migrator.run(&pool).await.unwrap(),
+            }
             Self {
                 admin,
                 repository: PostgresRepository::from_pool(pool),
