@@ -107,7 +107,8 @@ impl TraceDataEncoder {
     /// for indexing. The string builder is pre-allocated with 256 bytes capacity to reduce
     /// allocations during encoding.
     ///
-    /// Returns `None` if the context has no trace beans or an invalid trace type.
+    /// Returns `None` if `trace_beans` is absent or empty, `trace_type` is absent,
+    /// or formatting the trace record fails.
     pub fn encoder_from_context_bean(ctx: &TraceContext) -> Option<TraceTransferBean> {
         let trace_beans = ctx.trace_beans.as_ref()?;
         if trace_beans.is_empty() {
