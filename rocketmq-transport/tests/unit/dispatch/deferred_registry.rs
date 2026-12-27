@@ -554,11 +554,12 @@ fn duplicate_register_with_recovers_the_uninvoked_builder_and_exact_parts() {
         .expect("first request wins");
     let builder_called = Arc::new(AtomicBool::new(false));
     let observed = Arc::clone(&builder_called);
-    let outcome = registry.register_with(harness.parts::<u64>(original), move |_| {
+    let duplicate_registration_result = registry.register_with(harness.parts::<u64>(original), move |_| {
         observed.store(true, Ordering::SeqCst);
         Ok::<_, BuilderFailure>(2)
     });
-    let DeferredRegistrationResult::DuplicateRequest(DeferredRegistryRecovery::Builder { builder, parts }) = outcome
+    let DeferredRegistrationResult::DuplicateRequest(DeferredRegistryRecovery::Builder { builder, parts }) =
+        duplicate_registration_result
     else {
         panic!("duplicate builder registration must return the uninvoked builder and parts")
     };
