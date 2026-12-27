@@ -303,8 +303,11 @@ pub(super) struct StoredAlert {
     pub persisted_id: rocketmq_sre_contracts::AlertEventId,
 }
 
-#[derive(Clone, Debug)]
+// Contains private endpoint and receipt material. Never derive Debug.
 pub(super) struct NotificationClaim {
+    pub target_id: NotificationTargetId,
+    pub previous_status: String,
+    pub previous_receipt_key: Option<String>,
     pub delivery_id: NotificationDeliveryId,
     pub claim_token: uuid::Uuid,
     pub channel: rocketmq_sre_contracts::NotificationChannel,

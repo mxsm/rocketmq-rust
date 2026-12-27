@@ -560,7 +560,10 @@ impl PostgresRepository {
         Ok((delivery_id, result.rows_affected() == 1, summary, deep_link))
     }
 
-    pub(super) async fn claim_notifications(&self, limit: u16) -> Result<Vec<NotificationClaim>, ControlPlaneError> {
+    pub(super) async fn claim_notification(
+        &self,
+        admit_commit: impl FnOnce() -> bool,
+    ) -> Result<Option<NotificationClaim>, ControlPlaneError> {
         let claim_token = Uuid::new_v4();
         let mut transaction = self.pool.begin().await?;
         sqlx::query(
@@ -571,54 +574,76 @@ impl PostgresRepository {
         )
         .execute(&mut *transaction)
         .await?;
-        let rows = sqlx::query(
-            "WITH candidates AS (
-                SELECT outbox.id, CASE WHEN target.channel='signed_webhook' THEN target.secret_reference END AS receipt_key
+        let row = sqlx::query(
+            "WITH candidate AS (
+                SELECT outbox.id, outbox.status AS previous_status, outbox.receipt_secret_reference AS previous_key,
+                       target.channel, target.endpoint, target.secret_reference
                 FROM notification_outbox outbox
                 JOIN notification_targets target ON target.id = outbox.target_id
+                  AND target.tenant_id = outbox.tenant_id
+                  AND (target.cluster_id IS NULL OR target.cluster_id = outbox.cluster_id)
                 WHERE outbox.status IN ('pending', 'retry_scheduled')
                   AND target.enabled
                   AND COALESCE(outbox.next_attempt_at, outbox.created_at) <= NOW()
                 ORDER BY outbox.created_at, outbox.id
                 FOR UPDATE SKIP LOCKED
-                LIMIT $1
+                LIMIT 1
              )
              UPDATE notification_outbox outbox
-             SET status = 'delivering', claim_token = $2, claimed_at = NOW(), receipt_secret_reference = candidates.receipt_key
-             FROM candidates
-             WHERE outbox.id = candidates.id
-             RETURNING outbox.id, outbox.target_id, outbox.sanitized_summary,
-                       outbox.deep_link, outbox.attempt_count, outbox.incident_id",
+             SET status = 'delivering', claim_token = $1, claimed_at = NOW(),
+                 receipt_secret_reference = CASE WHEN candidate.channel = 'signed_webhook' THEN candidate.secret_reference END
+             FROM candidate
+             WHERE outbox.id = candidate.id
+             RETURNING outbox.id, outbox.target_id, outbox.sanitized_summary, outbox.deep_link,
+                       outbox.attempt_count, outbox.incident_id, candidate.previous_status, candidate.previous_key,
+                       candidate.channel, candidate.endpoint, candidate.secret_reference",
         )
-        .bind(i64::from(limit.min(32)))
         .bind(claim_token)
-        .fetch_all(&mut *transaction)
+        .fetch_optional(&mut *transaction)
         .await?;
-        let mut claims = Vec::with_capacity(rows.len());
-        for row in rows {
-            let target_id: Uuid = row.try_get("target_id")?;
-            let target = sqlx::query(
-                "SELECT channel, endpoint, secret_reference, enabled
-                 FROM notification_targets WHERE id = $1",
-            )
-            .bind(target_id)
-            .fetch_one(&mut *transaction)
-            .await?;
-            debug_assert!(target.try_get::<bool, _>("enabled")?);
-            claims.push(NotificationClaim {
+        let claim = if let Some(row) = row {
+            Some(NotificationClaim {
+                target_id: NotificationTargetId::from_uuid(row.try_get("target_id")?),
+                previous_status: row.try_get("previous_status")?,
+                previous_receipt_key: row.try_get("previous_key")?,
                 delivery_id: NotificationDeliveryId::from_uuid(row.try_get("id")?),
                 claim_token,
-                channel: parse_channel(target.try_get("channel")?)?,
-                endpoint: target.try_get("endpoint")?,
-                secret_reference: target.try_get("secret_reference")?,
+                channel: parse_channel(row.try_get("channel")?)?,
+                endpoint: row.try_get("endpoint")?,
+                secret_reference: row.try_get("secret_reference")?,
                 sanitized_summary: row.try_get("sanitized_summary")?,
                 deep_link: row.try_get("deep_link")?,
                 attempt_count: to_u16(row.try_get("attempt_count")?, "notification attempt count")?,
                 incident_id: IncidentId::from_uuid(row.try_get("incident_id")?),
-            });
+            })
+        } else {
+            None
+        };
+        // If database work spent the dispatch budget, avoid publishing the
+        // lease at all. The worker checks again after COMMIT returns.
+        if claim.is_some() && !admit_commit() {
+            transaction.rollback().await?;
+            return Ok(None);
         }
         transaction.commit().await?;
-        Ok(claims)
+        Ok(claim)
+    }
+
+    /// Undo only this unspent claim. Preserve the prior retry deadline, attempts
+    /// and receipt authority. A replaced claim cannot release its successor.
+    pub(super) async fn release_notification(&self, claim: &NotificationClaim) -> Result<bool, ControlPlaneError> {
+        let update = sqlx::query(
+            "UPDATE notification_outbox
+             SET status = $3, claimed_at = NULL, claim_token = NULL, receipt_secret_reference = $4
+             WHERE id = $1 AND claim_token = $2 AND status = 'delivering'",
+        )
+        .bind(claim.delivery_id.as_uuid())
+        .bind(claim.claim_token)
+        .bind(&claim.previous_status)
+        .bind(&claim.previous_receipt_key)
+        .execute(&self.pool)
+        .await?;
+        Ok(update.rows_affected() == 1)
     }
 
     pub(super) async fn finish_notification(
@@ -627,7 +652,27 @@ impl PostgresRepository {
         result: Result<reqwest::StatusCode, NotificationDeliveryFailure>,
     ) -> Result<(), ControlPlaneError> {
         let mut transaction = self.pool.begin().await?;
-        let next_attempt = claim.attempt_count.saturating_add(1);
+        use NotificationDeliveryFailure::{NotReady, NotSent, Permanent, Retryable, TransportUnknown};
+
+        let sent = !matches!(result, Err(NotReady(_) | NotSent(_)));
+        let next_attempt = claim.attempt_count.saturating_add(u16::from(sent));
+        // Missing configuration may recover. Bound these retries separately
+        // using the existing timeline so restarts cannot reset the budget and
+        // the remote attempt counter never includes an unsent request.
+        let local_attempt = if matches!(result, Err(NotReady(_))) {
+            let keys = (1..=NOTIFICATION_MAX_ATTEMPTS)
+                .map(|n| local_retry_id(claim.delivery_id, n))
+                .collect::<Vec<_>>();
+            let previous: i32 =
+                sqlx::query_scalar("SELECT count(*)::int FROM incident_timeline WHERE event_id = ANY($1)")
+                    .bind(keys)
+                    .fetch_one(&mut *transaction)
+                    .await?;
+            to_u16(previous, "local retry count")?.saturating_add(1)
+        } else {
+            0
+        };
+        let retry_number = next_attempt.saturating_add(local_attempt);
         let http_status = result.as_ref().ok().map(reqwest::StatusCode::as_u16);
         let (status, summary, next_attempt_at, error_code, delivered_at) = match result {
             Ok(_) => (
@@ -637,8 +682,10 @@ impl PostgresRepository {
                 None,
                 Some(Utc::now()),
             ),
-            Err(NotificationDeliveryFailure::Retryable(code)) if next_attempt < NOTIFICATION_MAX_ATTEMPTS => {
-                let delay_seconds = 30_i64.saturating_mul(1_i64 << next_attempt.min(5));
+            Err(Retryable(code) | TransportUnknown(code) | NotReady(code))
+                if retry_number < NOTIFICATION_MAX_ATTEMPTS =>
+            {
+                let delay_seconds = 30_i64.saturating_mul(1_i64 << retry_number.min(5));
                 (
                     "retry_scheduled",
                     "Notification delivery deferred",
@@ -647,7 +694,7 @@ impl PostgresRepository {
                     None,
                 )
             }
-            Err(NotificationDeliveryFailure::Permanent(code) | NotificationDeliveryFailure::Retryable(code)) => {
+            Err(Permanent(code) | Retryable(code) | TransportUnknown(code) | NotReady(code) | NotSent(code)) => {
                 ("failed", "Notification delivery failed", None, Some(code), None)
             }
         };
@@ -655,6 +702,7 @@ impl PostgresRepository {
             "UPDATE notification_outbox
              SET status = $3, attempt_count = $4, next_attempt_at = $5,
                  last_error_code = $6, delivered_at = $7,
+                 receipt_secret_reference = CASE WHEN $8 THEN receipt_secret_reference ELSE $9 END,
                  claim_token = NULL, claimed_at = NULL
              WHERE id = $1 AND claim_token = $2 AND status = 'delivering'",
         )
@@ -665,10 +713,22 @@ impl PostgresRepository {
         .bind(next_attempt_at)
         .bind(error_code)
         .bind(delivered_at)
+        .bind(sent)
+        .bind(&claim.previous_receipt_key)
         .execute(&mut *transaction)
         .await?;
         if updated.rows_affected() == 1 {
-            let event_id = deterministic_uuid(&format!("notification:{}:{}", claim.delivery_id, next_attempt));
+            let event_id = if sent {
+                deterministic_uuid(&format!("notification:{}:{}", claim.delivery_id, next_attempt))
+            } else if local_attempt > 0 {
+                local_retry_id(claim.delivery_id, local_attempt)
+            } else {
+                // A local refusal can share the last remote attempt count.
+                deterministic_uuid(&format!(
+                    "notification:{}:local:{status}:{next_attempt}",
+                    claim.delivery_id
+                ))
+            };
             sqlx::query(
                 "INSERT INTO incident_timeline (
                     event_id, tenant_id, cluster_id, incident_id, event_type,
@@ -1457,6 +1517,10 @@ fn correlation_key_digest(event: &AlertEvent) -> String {
     )
 }
 
+fn local_retry_id(delivery: NotificationDeliveryId, attempt: u16) -> Uuid {
+    deterministic_uuid(&format!("notification:{delivery}:preflight:{attempt}"))
+}
+
 fn deterministic_uuid(material: &str) -> Uuid {
     let digest = Sha256::digest(material.as_bytes());
     let mut bytes = [0_u8; 16];
@@ -1879,17 +1943,13 @@ mod tests {
         assert!(repository.enqueue_notification(&delivery).await.expect("first enqueue"));
         assert!(!repository.enqueue_notification(&delivery).await.expect("retry enqueue"));
 
-        let claim = repository
-            .claim_notifications(8)
-            .await
-            .expect("claim delivery")
-            .into_iter()
-            .find(|claim| claim.delivery_id == delivery.id)
-            .expect("delivery claim");
+        let claim = repository.claim_notification(|| true).await.unwrap().unwrap();
+        assert_eq!(claim.delivery_id, delivery.id);
+        assert_eq!(claim.target_id, target_id);
         repository
             .finish_notification(
                 &claim,
-                Err(NotificationDeliveryFailure::Retryable("transport_unavailable")),
+                Err(NotificationDeliveryFailure::TransportUnknown("transport_unavailable")),
             )
             .await
             .expect("schedule retry");
@@ -1906,13 +1966,9 @@ mod tests {
             .execute(&repository.pool)
             .await
             .unwrap();
-        let next_claim = repository
-            .claim_notifications(8)
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|candidate| candidate.delivery_id == delivery.id)
-            .unwrap();
+        let next_claim = repository.claim_notification(|| true).await.unwrap().unwrap();
+        assert_eq!(next_claim.delivery_id, delivery.id);
+        assert!(!repository.release_notification(&claim).await.unwrap());
         assert_ne!(claim.claim_token, next_claim.claim_token);
         repository
             .finish_notification(&claim, Ok(reqwest::StatusCode::NO_CONTENT))
@@ -1927,7 +1983,7 @@ mod tests {
         repository
             .finish_notification(
                 &next_claim,
-                Err(NotificationDeliveryFailure::Permanent("channel_transport_unavailable")),
+                Err(NotificationDeliveryFailure::NotSent("channel_transport_unavailable")),
             )
             .await
             .unwrap();

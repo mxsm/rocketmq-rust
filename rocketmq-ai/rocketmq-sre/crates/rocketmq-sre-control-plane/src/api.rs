@@ -960,12 +960,13 @@ pub async fn run(
     let mut notification_schedule =
         ScheduledTaskConfig::fixed_rate_no_overlap("phase2-notification-outbox", std::time::Duration::from_secs(5));
     notification_schedule.initial_delay = std::time::Duration::from_secs(2);
-    notification_schedule.max_run_time = Some(std::time::Duration::from_secs(20));
+    notification_schedule.max_run_time = Some(NotificationOutboxWorker::ROUND_TIMEOUT);
     notification_tasks
         .schedule(notification_schedule, ScheduledExecutionPolicy::default(), move || {
+            let deadline = tokio::time::Instant::now() + NotificationOutboxWorker::ROUND_TIMEOUT;
             let worker = notification_worker.clone();
             async move {
-                worker.run_due().await;
+                worker.run_due(deadline).await;
             }
         })
         .map_err(ControlPlaneError::configuration_source)?;
