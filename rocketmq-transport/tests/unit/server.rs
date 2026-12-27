@@ -1580,12 +1580,12 @@ async fn prewrite_deadline_cleanup_keeps_the_server_request_session_usable() {
         .await
         .expect("server request reaches writer preflight after pending registration");
     assert_eq!(sender.pending_usage().count, 1);
-    let outcome = tokio::time::timeout(Duration::from_secs(1), request)
+    let prewrite_request_result = tokio::time::timeout(Duration::from_secs(1), request)
         .await
         .expect("prewrite deadline completion")
         .expect("server request task")
         .expect("prewrite caller deadline is a normal outcome");
-    assert!(matches!(outcome, ServerRequestResult::DeadlineExpired));
+    assert!(matches!(prewrite_request_result, ServerRequestResult::DeadlineExpired));
     assert_eq!(sender.pending_usage().count, 0);
     assert!(registry.contains(session_id));
     assert!(registry.server_request_sender(session_id).is_some());
