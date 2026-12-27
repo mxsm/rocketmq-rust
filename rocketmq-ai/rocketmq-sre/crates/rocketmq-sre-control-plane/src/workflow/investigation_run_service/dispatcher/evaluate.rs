@@ -74,7 +74,7 @@ impl RunDispatcher {
             .map_err(|_| ())
             .and_then(|inputs| {
                 engine
-                    .evaluate_version(exact.id(), exact.version(), &inputs)
+                    .evaluate_selected_version(exact.id(), exact.version(), &inputs, input.as_of_unix_ms)
                     .map_err(|_| ())
             }) {
             Ok(report) => report,

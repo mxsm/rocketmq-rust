@@ -132,27 +132,13 @@ impl RunDispatcher {
         let mut snapshots = Vec::new();
         for id in ids {
             let mut snapshot = self.evidence.get(auth, *id).await?;
-            snapshot.verify_content_hash().map_err(|_| {
-                ControlPlaneRequestFailure::state(
-                    "invalid_content_hash",
-                    "stored run evidence failed integrity validation",
-                )
-            })?;
-            if matches!(snapshot.content, EvidenceContent::Reference(_)) {
-                let bytes = self.evidence.content(auth, *id).await?;
-                if bytes.len() > crate::connector_channel::MAX_RESPONSE_BYTES {
-                    return Err(ControlPlaneRequestFailure::state(
-                        "output_too_large",
-                        "stored run evidence exceeds the bounded read size",
-                    ));
-                }
-                snapshot.content = EvidenceContent::Inline(serde_json::from_slice(&bytes).map_err(|_| {
-                    ControlPlaneRequestFailure::state("invalid_evidence", "stored evidence is not bounded JSON")
-                })?);
-                snapshot.content_hash = snapshot.compute_content_hash().map_err(|_| {
-                    ControlPlaneRequestFailure::state("invalid_content_hash", "cannot materialize stored evidence")
-                })?;
-            }
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                self.evidence
+                    .materialize_reference(auth, &mut snapshot, crate::connector_channel::MAX_RESPONSE_BYTES),
+            )
+            .await
+            .map_err(ControlPlaneRequestFailure::unavailable_source)??;
             snapshots.push(snapshot);
         }
         Ok(snapshots)

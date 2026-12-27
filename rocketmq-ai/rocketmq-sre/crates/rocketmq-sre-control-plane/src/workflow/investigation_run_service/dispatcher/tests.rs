@@ -213,5 +213,6 @@ mod namesrv_route;
 mod persistence;
 mod quality;
 mod runtime;
+mod scoped;
 mod send_latency;
 mod store_pressure;

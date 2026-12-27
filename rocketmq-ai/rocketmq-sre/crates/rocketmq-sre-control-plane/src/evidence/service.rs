@@ -31,12 +31,12 @@ use crate::PostgresRepository;
 use crate::auth::AuthContext;
 use crate::{ControlPlaneError, ControlPlaneRequestFailure};
 
-const MAX_CONTENT_DOWNLOAD_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_CONTENT_DOWNLOAD_BYTES: usize = 16 * 1024 * 1024;
 
 /// Canonical evidence persistence and bounded object-content access.
 #[derive(Clone)]
 pub(crate) struct EvidenceService {
-    repository: PostgresRepository,
+    pub(super) repository: PostgresRepository,
     blobs: EvidenceBlobStore,
 }
 
@@ -143,14 +143,13 @@ impl EvidenceService {
                 ControlPlaneRequestFailure::from(ControlPlaneError::validation_source("source_unavailable", source))
             })?,
             EvidenceContent::Reference(reference) => {
-                let bytes = self.blobs.get(&reference.uri, max_bytes).await?;
                 if reference.digest != expected_digest {
                     return Err(ControlPlaneRequestFailure::validation(
                         "invalid_content_hash",
                         "external evidence reference does not match its stored digest",
                     ));
                 }
-                bytes
+                self.blobs.get(&reference.uri, max_bytes).await?
             }
         };
         verify_content_digest(&content, &expected_digest)?;

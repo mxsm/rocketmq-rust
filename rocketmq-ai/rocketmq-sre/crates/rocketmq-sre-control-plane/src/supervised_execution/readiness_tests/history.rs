@@ -163,6 +163,7 @@ async fn postgres_readiness_accepted_and_finished_receipts_keep_original_lineari
         .persist_diagnosis_revision(
             &fixture.auth,
             fixture.incident_id,
+            None,
             IncidentStatus::Diagnosing,
             json!({"provenance":"SyntheticFixture"}),
             json!([]),
