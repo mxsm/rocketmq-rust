@@ -16,6 +16,9 @@ use chrono::TimeDelta;
 
 use super::*;
 
+mod migration;
+mod shadow;
+
 const TIME: Generation = Generation {
     id: 1,
     mode: Mode::EventTime,

@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Executable ordering contract. Keep this model outside the write path until
-//! generation metadata, atomic outcomes and versioned receipts are available.
+//! Source ordering shared by the decision vectors and the isolated shadow writer.
+//! It never authorizes a second correlation or notification.
 
 use std::cmp::Ordering;
 
@@ -24,6 +24,8 @@ use rocketmq_sre_contracts::IncidentId;
 use rocketmq_sre_contracts::TenantId;
 
 use super::*;
+
+pub(super) mod shadow;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Mode {
@@ -99,6 +101,7 @@ enum Review {
     InvalidTarget,
     IncompatibleStream,
     InvalidSequence,
+    #[cfg(test)]
     AmbiguousAlias,
     ConflictingContent,
 }
@@ -108,6 +111,7 @@ enum Outcome {
     Linked(IncidentId),
     Unmatched,
     Historical,
+    Unverified,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -120,6 +124,7 @@ enum Decision {
 
 // Resolve aliases only inside an already authorized source scope. Absence or
 // multiple distinct bindings is not evidence for creating a new incident.
+#[cfg(test)]
 fn unique_alias(candidates: &[Stream]) -> Result<&Stream, Review> {
     let (first, rest) = candidates.split_first().ok_or(Review::MissingContext)?;
     if rest.iter().all(|other| other == first) {
@@ -127,6 +132,14 @@ fn unique_alias(candidates: &[Stream]) -> Result<&Stream, Review> {
     } else {
         Err(Review::AmbiguousAlias)
     }
+}
+
+// A persisted head needs only these fields for ordering. Never copy
+// webhook labels or evidence into the comparison tables.
+struct Position<'a> {
+    key: &'a Key,
+    occurred_at: DateTime<Utc>,
+    status: AlertStatus,
 }
 
 #[derive(Default)]
@@ -234,7 +247,7 @@ impl Observation {
         })
     }
 
-    fn compare(&self, current: &Self) -> Result<Ordering, Review> {
+    fn compare(&self, current: &Position<'_>) -> Result<Ordering, Review> {
         let new = &self.key.cycle;
         let old = &current.key.cycle;
         if new.stream != old.stream || new.generation != old.generation {
@@ -253,16 +266,34 @@ impl Observation {
         }
     }
 
-    // 'seen' is the outcome for the incoming key, which need not be the head.
-    // A replay after closure must not be reinterpreted as a recurrence.
+    #[cfg(test)]
     fn decide(
         &self,
         current: Option<&Self>,
         seen: Option<(&Self, Outcome)>,
         matched: Option<IncidentId>,
     ) -> Result<Decision, Review> {
-        if let Some((prior, outcome)) = seen {
-            return if self == prior {
+        let position = current.map(|head| Position {
+            key: &head.key,
+            occurred_at: head.occurred_at,
+            status: head.status,
+        });
+        self.decide_position(
+            position.as_ref(),
+            seen.map(|(prior, outcome)| (self == prior, outcome)),
+            matched,
+        )
+    }
+
+    // 'seen' refers to the incoming key, which need not be the head.
+    fn decide_position(
+        &self,
+        current: Option<&Position<'_>>,
+        seen: Option<(bool, Outcome)>,
+        matched: Option<IncidentId>,
+    ) -> Result<Decision, Review> {
+        if let Some((same_content, outcome)) = seen {
+            return if same_content {
                 Ok(Decision::Replay(outcome))
             } else {
                 Err(Review::ConflictingContent)
@@ -272,15 +303,9 @@ impl Observation {
             match self.compare(head)? {
                 Ordering::Less => return Ok(Decision::HistoryOnly),
                 // A firing refresh can extend its expiry without advancing source time.
-                Ordering::Equal if self.key != head.key => return Ok(Decision::HistoryOnly),
+                Ordering::Equal if &self.key != head.key => return Ok(Decision::HistoryOnly),
                 // An equal key with no durable outcome cannot be safely replayed.
-                Ordering::Equal => {
-                    return Err(if self == head {
-                        Review::MissingContext
-                    } else {
-                        Review::ConflictingContent
-                    });
-                }
+                Ordering::Equal => return Err(Review::MissingContext),
                 Ordering::Greater => {}
             }
         }
@@ -298,4 +323,5 @@ const fn status_priority(status: AlertStatus) -> u8 {
     }
 }
 
+#[cfg(test)]
 mod tests;

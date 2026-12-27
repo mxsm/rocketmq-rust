@@ -102,9 +102,13 @@ impl AlertingService {
         }
         let received_at = Utc::now();
         let mut receipts = Vec::with_capacity(webhook.alerts.len());
+        let mut shadow = occurrence::shadow::Batch::default();
         for alert in &webhook.alerts {
             let event = normalize_alertmanager(auth, webhook, alert, received_at)?;
-            receipts.push(self.persist_and_correlate(auth, event, correlation_id).await?);
+            receipts.push(
+                self.persist_and_correlate(auth, event, correlation_id, Some((webhook, alert)), &mut shadow)
+                    .await?,
+            );
         }
         Ok(receipts)
     }
@@ -123,7 +127,14 @@ impl AlertingService {
             ));
         }
         let event = normalize_integration_event(auth, request)?;
-        self.persist_and_correlate(auth, event, correlation_id).await
+        self.persist_and_correlate(
+            auth,
+            event,
+            correlation_id,
+            None,
+            &mut occurrence::shadow::Batch::default(),
+        )
+        .await
     }
 
     pub(crate) async fn ingest_unified_alert_event(
@@ -140,7 +151,14 @@ impl AlertingService {
             ));
         }
         let event = normalize_integration_event(auth, request)?;
-        self.persist_and_correlate(auth, event, correlation_id).await
+        self.persist_and_correlate(
+            auth,
+            event,
+            correlation_id,
+            None,
+            &mut occurrence::shadow::Batch::default(),
+        )
+        .await
     }
 
     pub(crate) async fn timeline(
@@ -221,6 +239,8 @@ impl AlertingService {
         auth: &AuthContext,
         event: AlertEvent,
         correlation_id: CorrelationId,
+        origin: Option<(&AlertmanagerWebhook, &AlertmanagerAlert)>,
+        shadow: &mut occurrence::shadow::Batch,
     ) -> Result<AlertIngestionReceipt, ControlPlaneRequestFailure> {
         let alert_id = self.repository.store_alert(&event).await?;
         let stored = StoredAlert {
@@ -258,6 +278,10 @@ impl AlertingService {
             correlation_id,
             occurred_at: stored.event.received_at,
         });
+        // Comparison failure cannot invalidate a committed legacy receipt.
+        shadow
+            .observe(&self.repository, &stored.event, alert_id, result.incident_id, origin)
+            .await;
         Ok(AlertIngestionReceipt {
             schema_version: "rocketmq-sre.alert-ingestion.v1",
             incident_id: result.incident_id,
@@ -676,7 +700,6 @@ const fn alert_status_name(status: AlertStatus) -> &'static str {
     }
 }
 
-#[cfg(test)]
 mod occurrence;
 
 #[cfg(test)]
