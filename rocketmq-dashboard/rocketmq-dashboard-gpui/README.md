@@ -37,6 +37,30 @@ and `ROCKETMQ_DASHBOARD_GPUI_SMOKE_HEIGHT` to choose the restored window size, f
 `960` and `640`. Defaults are 1440 × 900; invalid, non-finite, or below-minimum values
 fall back to the defaults (minimum width 640, height 480). Startup remains fullscreen.
 
+### Appearance and language
+
+The sun or moon button in the top bar, and on the sign-in and startup screens, switches between the
+light and the dark theme. The language choice is at the bottom of the sidebar. In a window narrower than
+1024 pixels the menu button opens the sidebar as a drawer. Both choices apply at once. They keep the
+page, the open detail, unsaved drafts and the selection, and send no request to the cluster.
+
+The choices are stored in small files beside the configuration file: `config.json.theme` holds `light`
+or `dark`, and `config.json.locale` holds `en` or `zh-CN`. Without a readable file the Dashboard starts
+dark and in English. A choice that cannot be saved stays active until the Dashboard closes, and an
+appearance choice also shows a message. Neither choice is part of the configuration or its revision.
+
+### Keyboard
+
+| Keys | Effect |
+| --- | --- |
+| **Tab**, **Shift Tab** | Next or previous control. In an open dialog or sheet, the focus stays inside. |
+| **Enter**, **Space** | Uses the focused button or tab |
+| **Ctrl K**, **Cmd K** on macOS | Opens the search over pages and loaded resources |
+| **Up**, **Down**, **Enter** | Moves in a table or list, and opens the selected row |
+| **Escape** | Closes the search, then the dialog, then the detail |
+| Arrow keys on the topology map | Move the map |
+| **Alt** with the arrow keys on the sphere | Turns the sphere. **Alt PageUp** and **Alt PageDown** zoom, **Alt F** shows the selected node and **Alt R** resets the view. |
+
 The Windows executable embeds its application icon from [assets/app-icon.ico](assets/app-icon.ico).
 The original artwork and generation prompts are kept in [assets/](assets/app-icon.md).
 
@@ -355,6 +379,51 @@ one. `session_revoke_all` and the `session_user` resource add typed Audit varian
 rewriting old events. Older readers reject those unknown variants and preserve the source;
 they must be upgraded before opening a store containing these events.
 
+## Limits of a query
+
+Results never claim more than was read. When a limit applies, the page says so.
+
+| Page | Limit |
+| --- | --- |
+| Messages by time | One page of at most 50 messages, scanned from the Broker queues. The total is not known. |
+| Messages by key | At most 64 matches |
+| Message detail | At most 256 KiB of the body and 64 KiB of the properties |
+| Message Trace | At most 128 records |
+| Dead-letter export | The page that is shown, at most 8 MiB as CSV |
+| Topology | At most 320 nodes and 640 links, with at most 50 producer groups and 50 consumer groups |
+| Access Control | At most 64 Brokers and 2,000 rows |
+| Audit | At most 31 days in one search |
+| History charts | The latest 1,440 observations of one UTC day |
+
+## Recovery and earlier versions
+
+| Situation | What to do |
+| --- | --- |
+| Startup fails | **Retry** after fixing the cause. **Open configuration** shows the folder, and **Storage setup** explains the state of the storage. Nothing is initialized or imported without a confirmation. |
+| Another instance owns the data directory | Close it, then **Retry**. The configuration and the history stay unchanged. |
+| A Broker or NameServer does not answer | The page keeps the last observation with its time, or shows Unknown. **Refresh** reads again. |
+| A command has no confirmed result | Check the resource, then the **Unconfirmed** list of the Audit page. The Dashboard does not repeat the command. |
+| The last result of a command could not be recorded | **Save the record again** in the warning repeats only the local write. |
+
+To return to the version before the redesign, close the Dashboard and start the earlier build with the
+same configuration path. Keep all files: the redesign did not change the layout of the configuration,
+Audit, history or session records, and the earlier build ignores `config.json.theme`. Do not delete
+storage or repeat commands because of a change of version. Starting the newer build again restores the
+chosen theme.
+
+## Checked platforms
+
+State of December 2026, after the redesign. A successful build is not listed as a check of the running application.
+
+| Area | Checked | Not checked |
+| --- | --- | --- |
+| Windows | All automated tests | The running window, scaling, input methods and the file chooser |
+| Linux | All pages on X11 with a software renderer, windows from 640 x 480 to 1920 x 1080, and emulated scaling of 150 % and 200 % | Wayland, a graphics card, a physical high-DPI display and input methods |
+| macOS | None | Everything, including **Cmd K** |
+| Storage | File in the running application. SQLite, MySQL 8.4 and PostgreSQL 17 with the storage and session tests. | Two desktops that share one SQL database, in the running application |
+| Clusters | Java 5.5.0 with a replica, two Rust Brokers and a cluster with ACL records | Controller, TLS, a Broker that denies the Dashboard through ACL |
+| Earlier version | From the earlier build to this one and back, with file storage, on a copy of the data | The same with SQL storage |
+
 ## Development
 
 ### Dashboard metrics and local history
@@ -412,7 +481,7 @@ Reloading and revisiting Storage refresh authoritative status without silently r
 From this directory, select the checks relevant to a change:
 
 ```bash
-cargo fmt --all -- --check
+cargo fmt -p rocketmq-dashboard-gpui -- --check
 cargo check --locked
 cargo test --locked <test_name>
 ```

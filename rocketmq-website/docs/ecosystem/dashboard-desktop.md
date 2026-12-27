@@ -49,11 +49,13 @@ flowchart TD
 
 The diagram compares application boundaries. It does not assert identical features or a shared desktop process.
 
-### Change the GPUI language
+### Change the GPUI language and theme
 
-Choose **English** or **简体中文** at the bottom of the left sidebar. In a narrow window or on the sign-in screen, the selector is at the top right beside the full-screen button. In editable dialogs such as **Create Topic**, use the language buttons beside the dialog title to switch while keeping your draft.
+Choose **English** or **简体中文** at the bottom of the left sidebar. In a window narrower than 1024 pixels, open the sidebar with the menu button at the top left. On the sign-in screen, the selector is at the top right. In editable dialogs such as **Create Topic**, use the language buttons beside the dialog title to switch while keeping your draft.
 
-GPUI defaults to English and switches languages immediately. If GPUI can save your preference beside the configuration file, your next session with that file uses the same language.
+Use the sun or moon button at the top right to switch between the light and the dark theme.
+
+GPUI starts in English with the dark theme. Both choices apply immediately and keep the page, the open detail and your drafts. If GPUI can save them beside the configuration file, your next session with that file uses the same language and theme.
 
 ### GPUI configuration and identities
 
