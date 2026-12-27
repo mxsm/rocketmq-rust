@@ -1856,7 +1856,7 @@ async fn claimed_owner_cutoff_cancels_without_reentering_the_handler() {
     tokio::time::advance(Duration::from_secs(20)).await;
     let handler_calls = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&handler_calls);
-    let outcome = claim
+    let resume_result_at_owner_deadline = claim
         .resume(DeferredResumeRetainedSize::new(0), move |_, _| async move {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(
@@ -1866,7 +1866,7 @@ async fn claimed_owner_cutoff_cancels_without_reentering_the_handler() {
         })
         .await
         .expect("owner cutoff is a normal cancellation outcome");
-    assert_eq!(outcome, DeferredResumeResult::Cancelled);
+    assert_eq!(resume_result_at_owner_deadline, DeferredResumeResult::Cancelled);
     assert_eq!(
         state.terminal_reason(),
         Some(crate::dispatch::DeferredTerminalReason::OwnerDeadline)
