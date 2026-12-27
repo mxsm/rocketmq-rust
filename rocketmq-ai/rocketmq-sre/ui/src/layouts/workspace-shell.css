@@ -156,3 +156,27 @@
   .shell-filters { position: static; }
   .shell-filters .shell-disclosure-body { left: var(--shell-edge); top: calc(100% - 4px); }
 }
+
+.compact-nav-toggle { display: none; }
+@media (max-width: 680px) {
+  .app-shell.workspace-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .shell-sidebar { max-height: 70dvh; border: 0; border-bottom: 1px solid var(--border); }
+  .shell-sidebar .shell-brand,
+  .shell-sidebar[data-open="false"] :is(.shell-sections, .shell-operator) { display: none; }
+  .compact-nav-toggle {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    padding: 0 var(--shell-edge);
+    background: transparent;
+    color: var(--foreground);
+    border: 0;
+    font: inherit;
+    cursor: pointer;
+  }
+  .compact-nav-toggle span { margin-right: auto; color: var(--muted-foreground); }
+}

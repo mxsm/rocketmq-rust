@@ -52,6 +52,7 @@ import { ReadOnlyBoundary } from "@/components/ReadOnlyBoundary";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useSreData } from "@/data/SreDataContext";
+import { revisionConfirmation } from "@/api/diagnosisRevision";
 import { DiagnosisRevisionList } from "@/features/incidents/DiagnosisRevisionList";
 import { useIncidentDiagnosis } from "@/features/incidents/useIncidentDiagnosis";
 import {
@@ -1428,6 +1429,9 @@ function ScopedIncidentDetail({ incidentId }: { incidentId: string }) {
   );
   const topology = useAsyncResource(topologyLoad);
   const { session } = useAuth();
+  const confirmation = revisionConfirmation(
+    resource.data?.diagnosis_revisions.at(-1), resource.data?.incident, session, candidateReadiness,
+  );
   const handoffScope = JSON.stringify([incidentId, session?.tenantId, session?.subject, session?.clusterIds, session?.roles]);
   const [cursor, setCursor] = useState<{scope: string; before?: string; newerHandoffs: Set<string>}>();
   const before = cursor?.scope === handoffScope ? cursor.before : undefined;
@@ -1528,9 +1532,8 @@ function ScopedIncidentDetail({ incidentId }: { incidentId: string }) {
             />
             <Summary
               label={readinessMessages.diagnosisBasis}
-              value={resource.data.diagnosis_revisions.at(-1)?.status === "confirmed" &&
-                resource.data.diagnosis_revisions.at(-1)?.execution_eligible
-                ? readinessMessages.diagnosisBasisConfirmed : readinessMessages.diagnosisBasisUnconfirmed}
+              value={confirmation === null ? readinessMessages.confirmationUnknown :
+                confirmation ? readinessMessages.diagnosisBasisConfirmed : readinessMessages.diagnosisBasisUnconfirmed}
             />
           </section>
           {loadedView && <IncidentRouteHistory incident={loadedView.incident}>
@@ -1561,6 +1564,7 @@ function ScopedIncidentDetail({ incidentId }: { incidentId: string }) {
               description="Rules-only revision 永远不可执行。"
             >
               <DiagnosisRevisionList
+                confirmation={confirmation}
                 revisions={resource.data.diagnosis_revisions}
               />
             </DataSurface>

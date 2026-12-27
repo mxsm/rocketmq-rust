@@ -597,11 +597,8 @@ export interface DiagnosisRevision {
   revision: number;
   status: IncidentStatus | "confirmed";
   rule_result: Record<string, unknown>;
-  hypotheses: Array<{
-    title: string;
-    confidence: number;
-    status: "supported" | "contradicted" | "unknown";
-  }>;
+  /** Structured assessments and historical fractions are decoded in diagnosisFacts. */
+  hypotheses: unknown[];
   evidence_ids: string[];
   primary_model_invocation_id?: string;
   execution_eligible: boolean;

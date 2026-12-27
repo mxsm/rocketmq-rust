@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 
+import { diagnosisFacts } from "@/api/diagnosisRevision";
 import type { DiagnosisRevision } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { useActionReadinessMessages } from "@/i18n/actionReadinessMessages";
@@ -8,26 +9,31 @@ import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
 import { diagnosisAttribution } from "./incidentPresentation";
 
 export function DiagnosisRevisionList({
-  revisions,
+  revisions, confirmation,
 }: {
+  confirmation: boolean | null;
   revisions: DiagnosisRevision[];
 }) {
   const m = useActionReadinessMessages();
   const english = useOperatorPreferences().locale === "en-US";
   if (revisions.length === 0) {
-    return <div className="state-message">尚无诊断 revision。</div>;
+    return <div className="state-message">{english ? "No saved diagnosis." : "尚无诊断修订。"}</div>;
   }
 
   return (
     <div className="diagnosis-list">
       {revisions.map((revision) => {
         const attribution = diagnosisAttribution(revision);
-        // The legacy display expects a fraction. Never multiply a structured
-        // confidence object or a percentage by 100 during a detail reread.
-        const displayable = revision.hypotheses.filter((item) =>
-          typeof item?.title === "string" && Number.isFinite(item.confidence) &&
-          item.confidence >= 0 && item.confidence <= 1,
-        );
+        const facts = diagnosisFacts(revision);
+        const confirmed = revision === revisions.at(-1) ? confirmation : null;
+        const links = (ids: string[]) => ids.map((id, index) => (
+          <span key={id}>
+            {index > 0 && " · "}
+            <Link to={{ pathname: "/evidence", search: new URLSearchParams({ evidence_id: id }).toString() }}>
+              {id}
+            </Link>
+          </span>
+        ));
         return (
           <article key={revision.id} id={`diagnosis-${revision.id}`} tabIndex={-1}>
             <header>
@@ -48,7 +54,7 @@ export function DiagnosisRevisionList({
                 <dd>{attribution.version}</dd>
               </div>
               <div>
-                <dt>诊断模式</dt>
+                <dt>{english ? "Diagnosis mode" : "诊断模式"}</dt>
                 <dd>{attribution.mode}</dd>
               </div>
               <div>
@@ -61,66 +67,27 @@ export function DiagnosisRevisionList({
               </div>
             </dl>
             <div className="hypothesis-list">
-              {displayable.length !== revision.hypotheses.length && (
-                <p>{english ? "Some hypothesis scores are unavailable." : "部分假设评分暂不可用。"}</p>
-              )}
-              {displayable.map((hypothesis) => (
-                <div key={hypothesis.title}>
-                  <span>{hypothesis.title}</span>
-                  <strong>
-                    {Math.round(hypothesis.confidence * 100)}%
-                  </strong>
-                  <Badge
-                    variant={
-                      hypothesis.status === "supported"
-                        ? "success"
-                        : hypothesis.status === "contradicted"
-                          ? "secondary"
-                          : "outline"
-                    }
-                  >
-                    {hypothesis.status}
-                  </Badge>
+              {facts.hypotheses.map((h, index) => (
+                <div key={index}>
+                  <span>{h.title}</span>
+                  <strong>{h.score === null ? (english ? "Unknown" : "未知") : h.score + "%"}</strong>
+                  <Badge variant={h.status === "supported" ? "success" : "outline"}>{h.status}</Badge>
                 </div>
               ))}
             </div>
             <div className="diagnosis-evidence-summary">
-              <div>
-                <span>Evidence 引用</span>
-                <p>
-                  {revision.evidence_ids.length ? revision.evidence_ids.map((id, index) => (
-                    <span key={id}>
-                      {index > 0 && " · "}
-                      <Link to={{ pathname: "/evidence", search: new URLSearchParams({ evidence_id: id }).toString() }}>
-                        {id}
-                      </Link>
-                    </span>
-                  )) : "没有可引用证据"}
-                </p>
-              </div>
-              <div>
-                <span>反证</span>
-                <p>
-                  {displayable
-                    .filter(
-                      (hypothesis) =>
-                        hypothesis.status === "contradicted",
-                    )
-                    .map((hypothesis) => hypothesis.title)
-                    .join(" · ") || (displayable.length !== revision.hypotheses.length ? "待核对" : "未记录反证")}
-                </p>
-              </div>
-              <div>
-                <span>缺失证据</span>
-                <p>
-                  {attribution.missingEvidence.join(" · ") || "无"}
-                </p>
-              </div>
+              <div><span>{english ? "Supporting" : "支持证据"}</span>
+                <p>{facts.support.length ? links(facts.support) : english ? "No visible references" : "无可见引用"}</p></div>
+              <div><span>{english ? "Counterevidence" : "反证"}</span>
+                <p>{facts.counter.length ? links(facts.counter) : english ? "No visible references" : "无可见引用"}</p></div>
+              {facts.other.length > 0 && <div><span>{english ? "Other references" : "其他引用"}</span>
+                <p>{links(facts.other)}</p></div>}
+              <div><span>{english ? "Missing evidence" : "缺失证据"}</span>
+                <p>{attribution.missingEvidence.join(" · ") || (english ? "None recorded" : "未记录")}</p></div>
             </div>
             <footer>
-              <span>{revision.evidence_ids.length} Evidence 引用</span>
-              <span>{revision.status === "confirmed" && revision.execution_eligible
-                ? m.diagnosisConfirmed : m.diagnosisUnconfirmed}</span>
+              <span>{facts.count} {english ? "references" : "条证据引用"}</span>
+              <span>{confirmed === null ? m.confirmationUnknown : confirmed ? m.diagnosisConfirmed : m.diagnosisUnconfirmed}</span>
             </footer>
           </article>
         );
