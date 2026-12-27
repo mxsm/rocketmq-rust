@@ -3293,9 +3293,29 @@ export interface paths {
         };
         /**
          * Read the prioritized duty queue for one authorized cluster
-         * @description Counts and rows share one server snapshot. Active results exclude merged and suppressed incidents. Explicit windows filter update times using current status. Narrow the filters when partial is true.
+         * @description Counts, rows and diagnosis summaries share a bounded snapshot. Each refresh without a cursor creates a snapshot. Only three are retained per tenant and subject. Active results exclude merged and suppressed incidents. Explicit windows filter update times using current status. Narrow the filters when partial is true.
          */
         get: operations["listDutyQueue"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/fleet/health/quality": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read capacity risk and evidence gaps for authorized clusters
+         * @description Version 1 evaluates only the Store disk_capacity signal across the fast, medium and slow window pairs.
+         */
+        get: operations["getFleetHealthQuality"];
         put?: never;
         post?: never;
         delete?: never;
@@ -13401,6 +13421,8 @@ export interface components {
             /** @description An active critical unacknowledged or overdue incident last updated before the window. */
             carry_over: boolean;
             total: number;
+            /** @description First page of this group and carry-over partition in the current view. Null if truncated before this group. */
+            first_cursor: string | null;
         };
         DutyQueueRow: {
             /** Format: uuid */
@@ -13439,11 +13461,56 @@ export interface components {
             /** @description Disjoint counts across all authorized matches before the page limit, split by carry-over. */
             counts: components["schemas"]["DutyQueueCount"][];
             items: components["schemas"]["DutyQueueRow"][];
-            /** @description More matches exist than this first page can show. */
+            /** @description Snapshot truncated at 2,000 rows or 2 MiB. Narrow the filters. Ordinary pagination is complete. */
             partial: boolean;
-            /** @description Always null for this first-page query. */
+            /**
+             * Format: date-time
+             * @description Exclusive snapshot expiry, at most 120 seconds after observed_at.
+             */
+            expires_at: string;
+            /** @description Replay the first page of this view and partition. */
+            first_cursor: string;
+            /** @description Open all incidents in this same snapshot using view=incidents. */
+            incidents_cursor: string;
+            /** @description Next page of this view and partition, or null at the end. */
             next_cursor: string | null;
+            /** @description duty_snapshot_truncated_narrow_filters indicates a truncated snapshot. */
             warnings: string[];
+        };
+        /**
+         * @description A valid trigger establishes risk even with other evidence missing. Clear requires every configured capacity window pair to be valid and negative. Otherwise the result is unknown.
+         * @enum {string}
+         */
+        CapacityQualityState: "risk" | "clear" | "unknown";
+        /** @enum {string} */
+        CapacityQualityReason: "report_missing" | "report_invalid" | "policy_mismatch" | "capacity_missing" | "window_missing" | "window_invalid" | "window_partial" | "window_stale";
+        ClusterHealthQuality: {
+            /** Format: uuid */
+            cluster_id: string;
+            external_cluster_key: string;
+            region: string;
+            /** @description Whether a stored report exists, independently of its validity. */
+            report_present: boolean;
+            /** @description Observation time of the stored report when available. */
+            report_observed_at: string | null;
+            /** @description Oldest known observation of an identified capacity sample. Null when no such observation is available. */
+            source_observed_at: string | null;
+            capacity_state: components["schemas"]["CapacityQualityState"];
+            partial: boolean;
+            missing_reasons: components["schemas"]["CapacityQualityReason"][];
+        };
+        FleetHealthQuality: {
+            /** @constant */
+            schema_version: "rocketmq-sre.fleet-health-quality.v1";
+            /**
+             * Format: date-time
+             * @description Server evaluation time in UTC.
+             */
+            evaluated_at: string;
+            /** @description Algorithm version of the effective SLO policy. */
+            policy_version: string;
+            partial: boolean;
+            clusters: components["schemas"]["ClusterHealthQuality"][];
         };
     };
     responses: {
@@ -26270,6 +26337,8 @@ export interface operations {
                 status?: "new" | "open" | "collecting" | "diagnosing" | "needs_evidence" | "monitoring" | "resolved" | "escalated" | "closed" | "promoted";
                 /** @description Select only resolved or escalated incidents and closed or promoted investigations. No carry-over. */
                 history?: boolean;
+                /** @description Opaque page handle. Repeat the same filters and view, except when using incidents_cursor. Omit limit to reuse the frozen page size. Refresh after expiry or a scope change. */
+                cursor?: string;
             };
             header?: never;
             path?: never;
@@ -26277,7 +26346,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Authorized duty counts and first page */
+            /** @description Authorized duty counts and snapshot page */
             200: {
                 headers: {
                     "Cache-Control"?: "private, no-store";
@@ -26285,6 +26354,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DutyQueuePage"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Snapshot expired, unknown cursor or query mismatch. Discard the cursor and start a fresh read. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getFleetHealthQuality: {
+        parameters: {
+            query?: {
+                region?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Capacity quality for the selected fleet region */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetHealthQuality"];
                 };
             };
             /** @description Sanitized request refusal */

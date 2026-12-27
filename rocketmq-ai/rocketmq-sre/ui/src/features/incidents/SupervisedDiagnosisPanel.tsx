@@ -23,6 +23,7 @@ import {
   readinessMatches, readinessOperation,
 } from "./actionReadinessPresentation";
 import { TypedActionForm } from "@/features/actions/TypedActionForm";
+import { revisionConfirmation } from "@/api/diagnosisRevision";
 import { actionDefinition } from "@/features/actions/actionDefinitions";
 import { buildActionParameters, initialActionDraft, validActionResource } from "@/features/actions/actionParameters";
 import { useReadinessExpiry } from "./useReadinessExpiry";
@@ -103,6 +104,7 @@ function SupervisedDiagnosisSession({
     ...(proof ? { precondition_evidence_id: proof.evidence.evidence_id } : {}),
   };
   const current = view && readinessMatches(view, request, owner) ? view : undefined;
+  const confirmed = revisionConfirmation(latest, incident, auth.session, !busy && !error && !expired ? current : undefined);
   const can = (kind: keyof ActionReadinessView["operations"]) =>
     !busy && !expired && (kind === "confirm_diagnosis" || candidateValid) && readinessOperation(current, kind);
   const scopeAllowed = scopeValid && auth.status === "authenticated" &&
@@ -294,7 +296,7 @@ function SupervisedDiagnosisSession({
               </div>
               <p>{m.diagnosisHint}</p>
               <Badge variant="secondary">
-                {current ? current.diagnosis.is_confirmed ? m.diagnosisConfirmed : m.diagnosisUnconfirmed : m.awaitingServer}
+                {confirmed === null ? m.confirmationUnknown : confirmed ? m.diagnosisConfirmed : m.diagnosisUnconfirmed}
               </Badge>
               <label className="form-field">
                 <span>{m.confirmationReason}</span>

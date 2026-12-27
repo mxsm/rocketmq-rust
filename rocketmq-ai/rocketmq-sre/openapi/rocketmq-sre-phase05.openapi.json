@@ -17031,7 +17031,7 @@
       "get": {
         "operationId": "listDutyQueue",
         "summary": "Read the prioritized duty queue for one authorized cluster",
-        "description": "Counts and rows share one server snapshot. Active results exclude merged and suppressed incidents. Explicit windows filter update times using current status. Narrow the filters when partial is true.",
+        "description": "Counts, rows and diagnosis summaries share a bounded snapshot. Each refresh without a cursor creates a snapshot. Only three are retained per tenant and subject. Active results exclude merged and suppressed incidents. Explicit windows filter update times using current status. Narrow the filters when partial is true.",
         "security": [
           {
             "oidc": [
@@ -17171,15 +17171,122 @@
               "default": false
             },
             "description": "Select only resolved or escalated incidents and closed or promoted investigations. No carry-over."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^dq1[.][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "description": "Opaque page handle. Repeat the same filters and view, except when using incidents_cursor. Omit limit to reuse the frozen page size. Refresh after expiry or a scope change."
           }
         ],
         "responses": {
           "200": {
-            "description": "Authorized duty counts and first page",
+            "description": "Authorized duty counts and snapshot page",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DutyQueuePage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Snapshot expired, unknown cursor or query mismatch. Discard the cursor and start a fresh read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/fleet/health/quality": {
+      "get": {
+        "operationId": "getFleetHealthQuality",
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Read capacity risk and evidence gaps for authorized clusters",
+        "description": "Version 1 evaluates only the Store disk_capacity signal across the fast, medium and slow window pairs.",
+        "security": [
+          {
+            "oidc": [
+              "rocketmq:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "region",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Capacity quality for the selected fleet region",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetHealthQuality"
                 }
               }
             },
@@ -50824,7 +50931,8 @@
         "required": [
           "group",
           "carry_over",
-          "total"
+          "total",
+          "first_cursor"
         ],
         "properties": {
           "group": {
@@ -50846,6 +50954,18 @@
           "total": {
             "type": "integer",
             "minimum": 0
+          },
+          "first_cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^dq1[.][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "First page of this group and carry-over partition in the current view. Null if truncated before this group."
           }
         }
       },
@@ -50990,6 +51110,9 @@
           "counts",
           "items",
           "partial",
+          "expires_at",
+          "first_cursor",
+          "incidents_cursor",
           "next_cursor",
           "warnings"
         ],
@@ -51062,23 +51185,164 @@
           },
           "partial": {
             "type": "boolean",
-            "description": "More matches exist than this first page can show."
+            "description": "Snapshot truncated at 2,000 rows or 2 MiB. Narrow the filters. Ordinary pagination is complete."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Exclusive snapshot expiry, at most 120 seconds after observed_at."
+          },
+          "first_cursor": {
+            "type": "string",
+            "pattern": "^dq1[.][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "description": "Replay the first page of this view and partition."
+          },
+          "incidents_cursor": {
+            "type": "string",
+            "pattern": "^dq1[.][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "description": "Open all incidents in this same snapshot using view=incidents."
           },
           "next_cursor": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^dq1[.][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "Always null for this first-page query."
+            "description": "Next page of this view and partition, or null at the end."
           },
           "warnings": {
             "type": "array",
             "items": {
               "type": "string"
+            },
+            "description": "duty_snapshot_truncated_narrow_filters indicates a truncated snapshot."
+          }
+        }
+      },
+      "CapacityQualityState": {
+        "type": "string",
+        "enum": [
+          "risk",
+          "clear",
+          "unknown"
+        ],
+        "description": "A valid trigger establishes risk even with other evidence missing. Clear requires every configured capacity window pair to be valid and negative. Otherwise the result is unknown."
+      },
+      "CapacityQualityReason": {
+        "type": "string",
+        "enum": [
+          "report_missing",
+          "report_invalid",
+          "policy_mismatch",
+          "capacity_missing",
+          "window_missing",
+          "window_invalid",
+          "window_partial",
+          "window_stale"
+        ]
+      },
+      "ClusterHealthQuality": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "cluster_id",
+          "external_cluster_key",
+          "region",
+          "report_present",
+          "report_observed_at",
+          "source_observed_at",
+          "capacity_state",
+          "partial",
+          "missing_reasons"
+        ],
+        "properties": {
+          "cluster_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "external_cluster_key": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "report_present": {
+            "type": "boolean",
+            "description": "Whether a stored report exists, independently of its validity."
+          },
+          "report_observed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Observation time of the stored report when available."
+          },
+          "source_observed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Oldest known observation of an identified capacity sample. Null when no such observation is available."
+          },
+          "capacity_state": {
+            "$ref": "#/components/schemas/CapacityQualityState"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "missing_reasons": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/CapacityQualityReason"
+            }
+          }
+        }
+      },
+      "FleetHealthQuality": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "evaluated_at",
+          "policy_version",
+          "partial",
+          "clusters"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "rocketmq-sre.fleet-health-quality.v1"
+          },
+          "evaluated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Server evaluation time in UTC."
+          },
+          "policy_version": {
+            "type": "string",
+            "description": "Algorithm version of the effective SLO policy."
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "clusters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClusterHealthQuality"
             }
           }
         }
