@@ -2089,7 +2089,8 @@ impl MessageStoreEngine for LocalFileMessageStore {
 
     fn is_os_page_cache_busy(&self) -> bool {
         let begin = self.commit_log.begin_time_in_lock().load(Ordering::Relaxed);
-        let diff = current_millis() - begin;
+        // The wall clock can step back past `begin`.
+        let diff = current_millis().saturating_sub(begin);
         diff < 10000000 && diff > self.message_store_config.os_page_cache_busy_timeout_mills
     }
 
