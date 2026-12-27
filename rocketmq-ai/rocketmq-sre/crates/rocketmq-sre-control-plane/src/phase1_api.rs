@@ -774,7 +774,10 @@ async fn list_duty_queue(
 ) -> Result<impl axum::response::IntoResponse, ControlPlaneRequestFailure> {
     let Query(query) =
         query.map_err(|_| ControlPlaneRequestFailure::validation("invalid_request", "invalid duty queue filters"))?;
-    let auth = state.auth.authorize(&headers, Some(query.cluster_id)).await?;
+    // On replay the queue must see the authenticated principal even if
+    // cluster access was lost, to purge the revoked snapshot before denying.
+    let cluster = query.cursor.is_none().then_some(query.cluster_id);
+    let auth = state.auth.authorize(&headers, cluster).await?;
     let page = state.workflow.duty.queue(&auth, &query).await?;
     Ok(([(axum::http::header::CACHE_CONTROL, "private, no-store")], Json(page)))
 }

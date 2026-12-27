@@ -108,12 +108,20 @@ function extendDutyQueue(document) {
     "resolved", "escalated", "closed", "promoted");
   const filter = { type: "string", minLength: 1, maxLength: 512 };
   const group = options("critical_unacked", "ack_overdue", "resolve_overdue", "unacked", "needs_evidence", "other", "history");
+  const cursor = {
+    type: "string",
+    pattern: "^dq1[.][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+  };
   const carry_over = {
     type: "boolean",
     description: "An active critical unacknowledged or overdue incident last updated before the window.",
   };
   schemas.DutyQueueCount = object({
     group, carry_over, total: { type: "integer", minimum: 0 },
+    first_cursor: {
+      ...nullable(cursor),
+      description: "First page of this group and carry-over partition in the current view. Null if truncated before this group.",
+    },
   });
   schemas.DutyQueueRow = object({
     id, kind: options("incident", "investigation"), group, carry_over,
@@ -130,15 +138,18 @@ function extendDutyQueue(document) {
       description: "Disjoint counts across all authorized matches before the page limit, split by carry-over.",
     },
     items: { type: "array", maxItems: 200, items: ref("DutyQueueRow") },
-    partial: { type: "boolean", description: "More matches exist than this first page can show." },
-    next_cursor: { ...nullable({ type: "string" }), description: "Always null for this first-page query." },
-    warnings: strings,
+    partial: { type: "boolean", description: "Snapshot truncated at 2,000 rows or 2 MiB. Narrow the filters. Ordinary pagination is complete." },
+    expires_at: { ...timestamp, description: "Exclusive snapshot expiry, at most 120 seconds after observed_at." },
+    first_cursor: { ...cursor, description: "Replay the first page of this view and partition." },
+    incidents_cursor: { ...cursor, description: "Open all incidents in this same snapshot using view=incidents." },
+    next_cursor: { ...nullable(cursor), description: "Next page of this view and partition, or null at the end." },
+    warnings: { ...strings, description: "duty_snapshot_truncated_narrow_filters indicates a truncated snapshot." },
   });
   document.paths["/v1/operations/duty-queue"] = {
     get: {
       operationId: "listDutyQueue",
       summary: "Read the prioritized duty queue for one authorized cluster",
-      description: "Counts and rows share one server snapshot. Active results exclude merged and suppressed incidents. Explicit windows filter update times using current status. Narrow the filters when partial is true.",
+      description: "Counts, rows and diagnosis summaries share a bounded snapshot. Each refresh without a cursor creates a snapshot. Only three are retained per tenant and subject. Active results exclude merged and suppressed incidents. Explicit windows filter update times using current status. Narrow the filters when partial is true.",
       security: [{ oidc: ["rocketmq:read"] }],
       parameters: [
         { $ref: "#/components/parameters/ClusterId" },
@@ -152,13 +163,16 @@ function extendDutyQueue(document) {
         query("severity", severity, "Incident severity. Investigations have no severity."),
         query("status", status, "Exact workflow status within the selected view and history setting."),
         query("history", { type: "boolean", default: false }, "Select only resolved or escalated incidents and closed or promoted investigations. No carry-over."),
+        query("cursor", cursor, "Opaque page handle. Repeat the same filters and view, except when using incidents_cursor. Omit limit to reuse the frozen page size. Refresh after expiry or a scope change."),
       ],
       responses: {
         200: {
-          ...response("DutyQueuePage", "Authorized duty counts and first page"),
+          ...response("DutyQueuePage", "Authorized duty counts and snapshot page"),
           headers: { "Cache-Control": { schema: { const: "private, no-store" } } },
         },
-        400: error, 401: error, 403: error, 503: error,
+        400: error, 401: error, 403: error,
+        409: response("ErrorEnvelope", "Snapshot expired, unknown cursor or query mismatch. Discard the cursor and start a fresh read."),
+        503: error,
       },
     },
   };

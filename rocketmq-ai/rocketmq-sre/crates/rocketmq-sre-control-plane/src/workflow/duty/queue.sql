@@ -2,7 +2,7 @@
 -- Licensed under the Apache License, Version 2.0.
 
 -- The caller appends summary and result CTEs to this statement. Both sources,
--- the full group counts and the first page share one snapshot and one clock.
+-- the full group counts and the bounded projection share one snapshot and one clock.
 WITH bounds AS (
     SELECT statement_timestamp() AS observed_at,
            CASE $5::text WHEN 'all' THEN NULL
@@ -59,7 +59,8 @@ WITH bounds AS (
     FROM classified
     WHERE NOT carry_over OR group_name IN ('critical_unacked', 'ack_overdue', 'resolve_overdue')
 ), counts AS (
-    SELECT group_name, carry_over, count(*) AS total
+    SELECT group_name, carry_over, count(*) AS total,
+           count(*) FILTER (WHERE kind='incident') AS incidents
     FROM candidates GROUP BY group_name, carry_over
 ), page AS (
     SELECT id, kind, title, resource, status, owner, severity, due_at, updated_at, group_name, carry_over,
@@ -69,5 +70,5 @@ WITH bounds AS (
         SELECT * FROM candidates
         ORDER BY priority, severity_rank, due_at NULLS LAST, updated_at DESC, kind, id
         LIMIT $3::bigint
-    ) first_page
+    ) bounded
 )

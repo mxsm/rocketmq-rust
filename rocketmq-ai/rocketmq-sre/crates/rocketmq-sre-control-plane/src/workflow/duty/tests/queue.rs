@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 use super::*;
 use crate::workflow::duty::queue::QueueQuery;
 
+mod snapshots;
+
 fn request(cluster: ClusterId, mut filters: Value) -> QueueQuery {
     filters["cluster_id"] = json!(cluster);
     serde_json::from_value(filters).unwrap()
@@ -103,8 +105,10 @@ async fn postgres_duty_queue_prioritizes_the_51st_and_201st_incident_before_eigh
         let before = calls(&db).await;
         let page = read(&db, &auth, cluster, json!({})).await;
         if let Some((start, end)) = before.zip(calls(&db).await) {
-            assert_eq!(end - start, 1, "counts, rows and summaries must share one statement");
-            println!("queue: {size} incidents, {} SQL statement", end - start);
+            // One source read, an advisory lock and one eviction/insertion
+            // statement. pg_stat_statements can also count BEGIN and COMMIT.
+            assert!(matches!(end - start, 3 | 5), "unexpected SQL count {}", end - start);
+            println!("queue: {size} incidents, {} statements including storage", end - start);
         }
         let mut expected = vec![critical];
         expected.extend_from_slice(&evidence[..7]);
@@ -116,8 +120,8 @@ async fn postgres_duty_queue_prioritizes_the_51st_and_201st_incident_before_eigh
         assert_eq!(page["items"][1]["kind"], "investigation");
         assert!(page["items"][1]["diagnosis_summary"].is_null());
         assert_counts(&page, &[("critical_unacked", false, 1), ("needs_evidence", false, 8)]);
-        assert_eq!(page["partial"], true);
-        assert_eq!(page.get("next_cursor"), Some(&Value::Null));
+        assert_eq!(page["partial"], false);
+        assert!(page["next_cursor"].is_string());
 
         let active = read(&db, &auth, cluster, json!({"view":"incidents"})).await;
         assert_eq!(ids(&active), [critical]);
@@ -173,7 +177,8 @@ async fn postgres_duty_queue_prioritizes_the_51st_and_201st_incident_before_eigh
             ordered.extend_from_slice(&fixture[..199]);
             assert_eq!(ids(&full), ordered);
             assert_counts(&full, &[("critical_unacked", false, 1), ("unacked", false, 200)]);
-            assert_eq!(full["partial"], true);
+            assert_eq!(full["partial"], false);
+            assert!(full["next_cursor"].is_string());
             assert_eq!(ids(&read(&db, &auth, cluster, json!({})).await), ordered[..8]);
         }
     }

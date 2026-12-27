@@ -44,20 +44,20 @@ pub(crate) struct DutyQuery {
     pub cursor: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Default)]
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
 struct DutyDiagnosisSummary {
     revision_count: Option<u64>,
     latest_diagnosis_partial: Option<bool>,
     observed_at: Option<DateTime<Utc>>,
     valid_until: Option<DateTime<Utc>>,
-    source_gaps: Vec<&'static str>,
+    source_gaps: Vec<String>,
 }
 
 impl DutyDiagnosisSummary {
     fn expire_at(&mut self, now: DateTime<Utc>) {
         if self.valid_until.is_some_and(|until| until < now) {
             self.latest_diagnosis_partial = None;
-            self.source_gaps.push("evidence_stale");
+            self.source_gaps.push("evidence_stale".into());
         }
     }
 }

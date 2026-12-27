@@ -93,11 +93,11 @@ pub(super) fn project_summary(
     let visible = row.try_get::<Option<i64>, _>("visible")?.unwrap_or_default();
     let refs = i64::from(row.try_get::<Option<i32>, _>("refs")?.unwrap_or_default());
     if count == Some(0) {
-        summary.source_gaps.push("no_diagnosis");
+        summary.source_gaps.push("no_diagnosis".into());
     } else if refs == 0 || refs != visible {
-        summary.source_gaps.push("evidence_unavailable");
+        summary.source_gaps.push("evidence_unavailable".into());
     } else if row.try_get::<DateTime<Utc>, _>("newest")? > now {
-        summary.source_gaps.push("observation_in_future");
+        summary.source_gaps.push("observation_in_future".into());
     } else {
         let pack = row.try_get::<Option<String>, _>("pack_id")?;
         let version = row.try_get::<Option<String>, _>("pack_version")?;
@@ -114,11 +114,11 @@ pub(super) fn project_summary(
             .and_then(chrono::Duration::try_seconds)
             .and_then(|d| observed.checked_add_signed(d));
         if summary.valid_until.is_none() {
-            summary.source_gaps.push("unknown_freshness_policy");
+            summary.source_gaps.push("unknown_freshness_policy".into());
         } else {
             summary.latest_diagnosis_partial = row.try_get("diagnosis_partial")?;
             if row.try_get::<bool, _>("incomplete")? {
-                summary.source_gaps.push("incomplete_evidence");
+                summary.source_gaps.push("incomplete_evidence".into());
             }
         }
     }
@@ -134,6 +134,19 @@ pub(super) async fn still_visible(
 ) -> Result<bool, ControlPlaneRequestFailure> {
     let incidents = page.iter().map(|r| r.incident.id.as_uuid()).collect::<Vec<_>>();
     let revisions = page.iter().map(|r| r.revision_id).collect::<Vec<_>>();
+    check_visible(repo, &snapshot.auth, snapshot.cluster, &incidents, &revisions, &[]).await
+}
+
+// No permission epoch is exposed by the identity provider. Check every
+// frozen object and each previously visible revision in one query.
+pub(super) async fn check_visible(
+    repo: &PostgresRepository,
+    auth: &AuthContext,
+    cluster: ClusterId,
+    incidents: &[Uuid],
+    revisions: &[Option<Uuid>],
+    investigations: &[Uuid],
+) -> Result<bool, ControlPlaneRequestFailure> {
     Ok(sqlx::query_scalar(
         "SELECT NOT EXISTS (
           SELECT FROM unnest($1::uuid[], $2::uuid[]) AS ref(incident_id, revision_id)
@@ -146,12 +159,18 @@ pub(super) async fn still_visible(
               AND (e.expires_at IS NULL OR e.expires_at > statement_timestamp())
             )
           )))
+        ) AND NOT EXISTS (
+            SELECT FROM unnest($5::uuid[]) AS ref(id)
+            WHERE NOT EXISTS (
+                SELECT FROM investigations i WHERE i.id=ref.id AND i.tenant_id=$3 AND i.cluster_id=$4
+            )
         )",
     )
     .bind(incidents)
     .bind(revisions)
-    .bind(snapshot.auth.tenant_id.as_uuid())
-    .bind(snapshot.cluster.as_uuid())
+    .bind(auth.tenant_id.as_uuid())
+    .bind(cluster.as_uuid())
+    .bind(investigations)
     .fetch_one(&repo.pool)
     .await?)
 }
