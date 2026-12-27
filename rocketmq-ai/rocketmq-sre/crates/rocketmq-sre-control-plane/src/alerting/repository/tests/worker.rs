@@ -25,6 +25,8 @@ use super::*;
 use crate::alerting::NotificationOutboxWorker;
 
 mod budget;
+mod fairness;
+mod leases;
 
 fn deadline() -> tokio::time::Instant {
     tokio::time::Instant::now() + NotificationOutboxWorker::ROUND_TIMEOUT
@@ -198,6 +200,18 @@ async fn postgres_notification_worker_records_only_observed_acceptance() {
     });
     let (delivery_id,target_id): (Uuid,Uuid) = sqlx::query_as("SELECT o.id,t.id FROM notification_outbox o JOIN notification_targets t ON t.id=o.target_id WHERE o.incident_id=$1 AND t.name='retry'")
         .bind(incident.as_uuid()).fetch_one(&repository.pool).await.unwrap();
+    // A successful transport does not imply a signed receipt or a human ACK.
+    let observations = || {
+        sqlx::query_as::<_, (bool, bool, bool, bool)>(
+            "SELECT o.delivered_at IS NOT NULL, c.signed_received_at IS NOT NULL,
+                c.human_acknowledged_at IS NOT NULL, c.can_acknowledge
+         FROM notification_outbox o JOIN notification_delivery_confirmations c ON c.delivery_id=o.id
+         WHERE o.id=$1",
+        )
+        .bind(delivery_id)
+        .fetch_one(&repository.pool)
+    };
+    assert_eq!(observations().await.unwrap(), (true, false, false, true));
     let now = Utc::now();
     let receipt = json!({"tenant_id":tenant,"cluster_id":cluster,"incident_id":incident,"delivery_id":delivery_id,"target_id":target_id,
         "receipt_id":Uuid::new_v4(),"received_at":now,"signed_at":now});
@@ -253,6 +267,7 @@ async fn postgres_notification_worker_records_only_observed_acceptance() {
     .await
     .unwrap();
     assert_eq!(count, 2);
+    assert_eq!(observations().await.unwrap(), (true, true, false, true));
     fixture.close().await;
 }
 

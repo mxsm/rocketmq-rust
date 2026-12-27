@@ -28,6 +28,17 @@ use crate::ControlPlaneError;
 use crate::DEFAULT_CONNECTOR_CHANNEL_PORT;
 use crate::DEFAULT_CONTROL_PLANE_PORT;
 
+pub(crate) const MAX_NOTIFICATION_CONCURRENCY: u8 = 4;
+
+fn notification_concurrency(slots: u8) -> Result<u8, ControlPlaneError> {
+    if !(1..=MAX_NOTIFICATION_CONCURRENCY).contains(&slots) {
+        return Err(ControlPlaneError::configuration(
+            "ROCKETMQ_SRE_NOTIFICATION_CONCURRENCY must be between 1 and 4",
+        ));
+    }
+    Ok(slots)
+}
+
 /// Process configuration loaded from explicit environment variables.
 #[derive(Clone)]
 pub struct ControlPlaneConfig {
@@ -36,6 +47,7 @@ pub struct ControlPlaneConfig {
     database_url: String,
     database_max_connections: u32,
     shutdown_timeout: Duration,
+    notification_concurrency: u8,
     internal_token: String,
     grant_signing_key: String,
     action_target_scope: Arc<crate::supervised_execution::ActionTargetScope>,
@@ -82,6 +94,10 @@ impl ControlPlaneConfig {
                 "ROCKETMQ_SRE_DATABASE_MAX_CONNECTIONS must be greater than zero",
             ));
         }
+        let notification_concurrency = notification_concurrency(parse_env(
+            "ROCKETMQ_SRE_NOTIFICATION_CONCURRENCY",
+            MAX_NOTIFICATION_CONCURRENCY,
+        )?)?;
         let shutdown_seconds = parse_env("ROCKETMQ_SRE_SHUTDOWN_SECONDS", 30)?;
         if shutdown_seconds == 0 {
             return Err(ControlPlaneError::configuration(
@@ -178,6 +194,7 @@ impl ControlPlaneConfig {
             connector_bind_addr,
             database_url,
             database_max_connections,
+            notification_concurrency,
             shutdown_timeout: Duration::from_secs(shutdown_seconds),
             internal_token,
             grant_signing_key,
@@ -215,6 +232,10 @@ impl ControlPlaneConfig {
     #[must_use]
     pub const fn database_max_connections(&self) -> u32 {
         self.database_max_connections
+    }
+
+    pub(crate) const fn notification_concurrency(&self) -> u8 {
+        self.notification_concurrency
     }
 
     #[must_use]
@@ -302,6 +323,7 @@ impl ControlPlaneConfig {
             connector_bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1),
             database_url: "postgres://redacted".to_owned(),
             database_max_connections: 1,
+            notification_concurrency: MAX_NOTIFICATION_CONCURRENCY,
             shutdown_timeout: Duration::from_secs(1),
             internal_token: "test-internal-token".to_owned(),
             grant_signing_key: "test-grant-signing-key-at-least-32-bytes".to_owned(),
@@ -329,6 +351,7 @@ impl Debug for ControlPlaneConfig {
             .field("connector_bind_addr", &self.connector_bind_addr)
             .field("database_url", &"[REDACTED]")
             .field("database_max_connections", &self.database_max_connections)
+            .field("notification_concurrency", &self.notification_concurrency)
             .field("shutdown_timeout", &self.shutdown_timeout)
             .field("internal_token", &"[REDACTED]")
             .field("grant_signing_key", &"[REDACTED]")
@@ -386,6 +409,17 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_slots_support_serial_rollback_and_reject_out_of_bounds_values() {
+        assert_eq!(ControlPlaneConfig::test_config().notification_concurrency(), 4);
+        for slots in 1..=4 {
+            assert_eq!(notification_concurrency(slots).unwrap(), slots);
+        }
+        for slots in [0, 5, u8::MAX] {
+            assert!(notification_concurrency(slots).is_err());
+        }
+    }
 
     #[test]
     fn debug_output_redacts_database_credentials() {
