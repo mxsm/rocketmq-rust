@@ -1543,6 +1543,65 @@ async fn async_send_with_callback_reports_kernel_error_to_callback() {
         .contains("MQClientInstance is not available"));
 }
 
+async fn rejected_selector_send_error(message: Message) -> ClientError {
+    let producer = DefaultMQProducer::builder(test_runtime())
+        .producer_group("selector-errors")
+        .build();
+    let inner = producer.default_mq_producer_impl().unwrap();
+    inner.store_state(ProducerState::Running, Ordering::SeqCst);
+    inner.set_service_state(ServiceState::Running);
+    let client = test_client_instance(ClientConfig::default(), "selector-errors-client");
+    inner.client_instance.set(Arc::downgrade(&client)).unwrap();
+    inner.topic_publish_info_table.insert(
+        "TopicTest".into(),
+        Arc::new(TopicPublishInfo {
+            have_topic_router_info: true,
+            message_queue_list: vec![MessageQueue::from_parts("TopicTest", "broker-a", 0)],
+            ..Default::default()
+        }),
+    );
+
+    // Closing the last callback drops the only sender, so a missing or duplicate notification is observable.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let callback: ArcSendCallback = Arc::new(move |result: Option<&SendResult>, error: Option<&ClientError>| {
+        tx.send((result.is_some(), error.cloned())).unwrap();
+    });
+    producer
+        .send_with_selector_callback_timeout(message, |_, _, _| None, (), Some(callback), 3_000)
+        .await
+        .expect("selector send should be admitted");
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (success, error) = rx.recv().await.expect("accepted send dropped its callback");
+        assert!(!success);
+        assert!(rx.recv().await.is_none(), "one completion per send");
+        error.expect("the callback should receive the original send error")
+    })
+    .await
+    .expect("selector send should complete")
+}
+
+#[tokio::test]
+async fn async_selector_send_reports_validation_failure_once() {
+    let message = Message::builder().topic("TopicTest").empty_body().build_unchecked();
+    let error = rejected_selector_send_error(message).await;
+    let detail = client_exception(&error).error_message().unwrap();
+    assert!(detail.contains("message body is null") || detail.contains("message body length is zero"));
+}
+
+#[tokio::test]
+async fn async_selector_send_reports_no_selected_queue_once() {
+    let message = Message::builder()
+        .topic("TopicTest")
+        .body_slice(b"selector")
+        .build_unchecked();
+    let error = rejected_selector_send_error(message).await;
+    assert_eq!(
+        client_exception(&error).error_message(),
+        Some("select message queue return null.")
+    );
+}
+
 #[tokio::test]
 async fn selector_uses_user_topics_and_cleans_up_rejected_requests() {
     let mut client_config = ClientConfig::default();
