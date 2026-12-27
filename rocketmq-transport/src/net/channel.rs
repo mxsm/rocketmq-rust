@@ -463,7 +463,7 @@ type ChannelMessage = (
 ///
 /// - **Connection**: Low-level TCP I/O
 /// - **Send Queue**: Queued channels only. Async message queueing to decouple caller from I/O backpressure
-/// - **Response Table**: Tracks pending request-response pairs (opaque ID → future)
+/// - **Response Table**: Tracks pending requests by connection owner and opaque ID.
 ///
 /// ## Threading Model
 ///
@@ -501,9 +501,10 @@ pub struct ChannelInner {
     connection_state: ConnectionStateHandle,
 
     // === Response Tracking ===
-    /// Map of pending request opaque IDs to their response futures.
+    /// Tracks pending requests for connection owners sharing the table.
     ///
-    /// - **Key**: Request opaque ID (unique per request)
+    /// - **Key**: The connection owner ID and the request opaque ID. Different
+    ///   owners can use the same opaque ID.
     /// - **Value**: owned pending completion and its resource reservation
     ///
     /// The caller registers a pending request for the connection owner and
