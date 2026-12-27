@@ -355,11 +355,11 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// The max logical offset
     fn get_max_offset_in_queue(&self, topic: &CheetahString, queue_id: i32) -> i64;
 
-    /// Get the offset in queue by timestamp
+    /// Looks up a logical queue offset using the requested time boundary.
     ///
-    /// Get the message whose timestamp is the smallest, greater than or equal to the given time.
-    /// When there are more than one message satisfying the condition, the returned message
-    /// is decided by boundaryType.
+    /// For a time between records in a single-message queue, `Lower` selects the
+    /// next offset and `Upper` selects the preceding offset. The local file store
+    /// clamps the result to the current minimum and maximum queue offsets.
     ///
     /// # Parameters
     /// * `topic` - The topic
