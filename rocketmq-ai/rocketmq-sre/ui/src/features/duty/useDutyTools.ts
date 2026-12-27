@@ -18,7 +18,7 @@ export function useDutyTools(queue: DutyQueueState, home: boolean) {
       pending_evidence_count: rows.filter(row => row.status === "needs_evidence").length,
       observed_at: page.observed_at,
       partial: page.partial,
-      has_more: !!page.next_cursor || page.items.length > rows.length,
+      has_more: page.partial || !!page.next_cursor || page.items.length > rows.length,
       items: rows.map(({ id, kind, status, updated_at }) => ({ id, type: kind, status, updated_at })),
     } : undefined,
   );
@@ -30,7 +30,7 @@ export function useDutyTools(queue: DutyQueueState, home: boolean) {
     return {
       observed_at: current.observed_at,
       partial: current.partial,
-      has_more: visible.length > 25 || !!current.next_cursor,
+      has_more: current.partial || visible.length > 25 || !!current.next_cursor,
       incidents: visible.slice(0, 25).map(row => {
         const { partial, stale } = summaryQuality(row, now);
         if (partial === null || stale === null) throw new Error("Evidence quality unavailable.");
@@ -40,7 +40,7 @@ export function useDutyTools(queue: DutyQueueState, home: boolean) {
   }, [fetch, cursor]);
   usePageTool({
     name: "list_incident_queue",
-    description: "Reauthorize this queue page and read up to 25 incident IDs, statuses, severities and evidence quality flags.",
+    description: "Reauthorize the current filters and read up to 25 incidents. Live reads have their own observed_at. Frozen pages retain their watermark.",
     bindingKey: home ? undefined : binding,
     read,
     unavailableMessage: "The scoped incident queue is unavailable.",

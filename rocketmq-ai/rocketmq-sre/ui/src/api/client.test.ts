@@ -90,11 +90,29 @@ describe("incident pagination", () => {
     expect(url.pathname).toBe("/v1/operations/duty-queue");
     expect(Object.fromEntries(url.searchParams)).toEqual({ ...request, history: "true" });
     expect(http.mock.calls[0][1]?.signal).toBe(signal);
-    for (const invalid of [{ cursor: "duty.page" }, { limit: 201 }, { from: undefined }]) {
+    for (const invalid of [{ cursor: "duty.page" }, { limit: 201 }, { from: undefined }, { compare: true }]) {
       await expect(read({ ...request, ...invalid })).rejects.toMatchObject({ status: 400 });
     }
     expect(http).toHaveBeenCalledTimes(1);
-    for (const change of [{ cluster_id: "other" }, { mode: "all" }, { next_cursor: "legacy" }, { counts: null }]) {
+    const probe = { ...request, mode: "follow" as const, from: undefined, to: undefined, compare: true };
+    await expect(read({ ...probe, cursor: undefined })).rejects.toMatchObject({ status: 400 });
+    http.mockResolvedValueOnce(Response.json({ ...response, mode: "follow", has_updates: false }));
+    await expect(read(probe)).resolves.toMatchObject({ has_updates: false });
+    const parameters = new URL(String(http.mock.calls[1][0]), "http://localhost").searchParams;
+    expect(parameters.get("cursor")).toBe(request.cursor);
+    expect(parameters.get("compare")).toBe("true");
+    const live = {
+      ...probe, status: undefined, history: false, compare: false, cursor: undefined, preserve_cursor: request.cursor,
+    };
+    for (const invalid of [{ cursor: request.cursor }, { history: true }, { compare: true }, { preserve_cursor: "bad" }]) {
+      await expect(read({ ...live, ...invalid })).rejects.toMatchObject({ status: 400 });
+    }
+    http.mockResolvedValueOnce(Response.json({ ...response, mode: "follow", history: false }));
+    await read(live);
+    const tool = new URL(String(http.mock.lastCall?.[0]), "http://localhost").searchParams;
+    expect(tool.get("preserve_cursor")).toBe(request.cursor);
+    expect(tool.has("cursor")).toBe(false);
+    for (const change of [{ cluster_id: "other" }, { mode: "all" }, { next_cursor: "legacy" }, { counts: null }, { has_updates: "yes" }]) {
       http.mockResolvedValueOnce(Response.json({ ...response, ...change }));
       await expect(read(request)).rejects.toMatchObject({ status: 502 });
     }

@@ -13489,6 +13489,8 @@ export interface components {
             next_cursor: string | null;
             /** @description duty_snapshot_truncated_narrow_filters indicates a truncated snapshot. */
             warnings: string[];
+            /** @description Only for compare=true. A visible count or projected item changed in this view and partition. Rows and observed_at remain frozen. */
+            has_updates?: boolean;
         };
         /**
          * @description A valid trigger establishes risk even with other evidence missing. Clear requires every configured capacity window pair to be valid and negative. Otherwise the result is unknown.
@@ -26548,6 +26550,10 @@ export interface operations {
                 history?: boolean;
                 /** @description Opaque page handle. Repeat the same filters and view, except when using incidents_cursor. Omit limit to reuse the frozen page size. Refresh after expiry or a scope change. */
                 cursor?: string;
+                /** @description With a follow-mode cursor, compare the bounded result without allocating a snapshot or disclosing changes. */
+                compare?: boolean;
+                /** @description On a fresh active follow read, reauthorize and retain this same-filter root page within the three-snapshot limit. Does not extend its deadline. Cannot be combined with cursor, compare or history. */
+                preserve_cursor?: string;
             };
             header?: never;
             path?: never;

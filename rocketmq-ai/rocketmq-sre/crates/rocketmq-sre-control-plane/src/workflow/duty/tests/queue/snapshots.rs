@@ -330,6 +330,68 @@ async fn backdate(db: &PostgresRepository, tenant: TenantId) {
 
 #[tokio::test]
 #[ignore = "requires ROCKETMQ_SRE_TEST_DATABASE_URL pointing to an isolated PostgreSQL database"]
+async fn postgres_duty_queue_live_tool_preserves_the_reauthorized_root_inside_the_quota() {
+    let db = database().await;
+    let (auth, query) = scope(&db, 50).await;
+    let selected = query.cluster_id;
+    incidents(&db, auth.tenant_id, selected, 51).await;
+    let filters = json!({"mode":"follow","view":"incidents"});
+    let first = read(&db, &auth, selected, filters.clone()).await;
+    assert!(first["next_cursor"].is_string());
+    let mut tool = filters.clone();
+    tool["preserve_cursor"] = first["first_cursor"].clone();
+    let mut other = auth.clone();
+    other.subject = "another-reader".into();
+    reject(&db, &other, selected, tool.clone(), "duty_snapshot_expired").await;
+    for (key, value, code) in [
+        ("cursor", first["next_cursor"].clone(), "invalid_request"),
+        ("history", json!(true), "invalid_request"),
+        ("compare", json!(true), "invalid_request"),
+        ("mode", json!("all"), "invalid_request"),
+        ("owner", json!("another"), "duty_query_mismatch"),
+        ("preserve_cursor", first["next_cursor"].clone(), "duty_query_mismatch"),
+    ] {
+        let mut invalid = tool.clone();
+        invalid[key] = value;
+        reject(&db, &auth, selected, invalid, code).await;
+    }
+    assert_eq!(stored(&db, auth.tenant_id).await, 1);
+    sqlx::query("UPDATE sre_incidents SET title='live update' WHERE cluster_id=$1")
+        .bind(selected.as_uuid())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let refresh = || read(&db, &auth, selected, tool.clone());
+    let (a, b, c, d) = tokio::join!(refresh(), refresh(), refresh(), refresh());
+    for page in [a, b, c, d] {
+        assert_eq!(page["items"][0]["title"], "live update");
+        assert_ne!(page["first_cursor"], first["first_cursor"]);
+    }
+    assert_eq!(stored(&db, auth.tenant_id).await, 3);
+    let mut replay = filters;
+    replay["cursor"] = first["first_cursor"].clone();
+    assert_eq!(read(&db, &auth, selected, replay.clone()).await, first);
+    replay["cursor"] = first["next_cursor"].clone();
+    let tail = read(&db, &auth, selected, replay.clone()).await;
+    assert_eq!(ids(&tail).len(), 1);
+    assert_ne!(tail["items"][0]["title"], "live update");
+    assert_eq!(tail["observed_at"], first["observed_at"]);
+    assert_eq!(tail["expires_at"], first["expires_at"]);
+
+    // Losing even a later row invalidates the reference before another allocation.
+    sqlx::query("UPDATE sre_incidents SET tenant_id=$1 WHERE id=$2")
+        .bind(TenantId::new().as_uuid())
+        .bind(ids(&tail)[0])
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    reject(&db, &auth, selected, tool, "duty_scope_mismatch").await;
+    reject(&db, &auth, selected, replay, "duty_snapshot_expired").await;
+    assert_eq!(stored(&db, auth.tenant_id).await, 2);
+}
+
+#[tokio::test]
+#[ignore = "requires ROCKETMQ_SRE_TEST_DATABASE_URL pointing to an isolated PostgreSQL database"]
 async fn postgres_duty_queue_enforces_concurrent_quota_and_expires_without_pinning_connections() {
     let db = database().await;
     let (auth, query) = scope(&db, 50).await;
@@ -438,4 +500,80 @@ async fn postgres_duty_queue_reports_truncation_at_row_and_byte_limits_with_a_na
     assert_eq!(narrow["partial"], false);
     assert_eq!(narrow["warnings"], json!([]));
     assert!(narrow["next_cursor"].is_null());
+}
+
+#[tokio::test]
+#[ignore = "requires ROCKETMQ_SRE_TEST_DATABASE_URL pointing to an isolated PostgreSQL database"]
+async fn postgres_duty_queue_compares_only_visible_follow_rows_without_moving_the_snapshot_or_allocating_slots() {
+    let db = database().await;
+    let (auth, query) = scope(&db, 50).await;
+    let selected = query.cluster_id;
+    let mut expected = incidents(&db, auth.tenant_id, selected, 51).await;
+    expected.sort_unstable();
+    let needs = investigations(&db, &auth, selected).await;
+    let first = read(&db, &auth, selected, json!({"mode":"follow"})).await;
+    let group = first["counts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["group"] == "unacked")
+        .unwrap();
+    let replay = json!({"mode":"follow","cursor":group["first_cursor"]});
+    let frozen = read(&db, &auth, selected, replay.clone()).await;
+    assert_eq!(ids(&frozen), expected[..8]);
+    assert!(frozen.get("has_updates").is_none());
+    let mut check = replay.clone();
+    check["compare"] = json!(true);
+    reject(
+        &db,
+        &auth,
+        selected,
+        json!({"mode":"follow","compare":true}),
+        "invalid_request",
+    )
+    .await;
+    reject(
+        &db,
+        &auth,
+        selected,
+        json!({"cursor":group["first_cursor"],"compare":true}),
+        "invalid_request",
+    )
+    .await;
+
+    // Other scopes and other partitions cannot influence the group flag.
+    incidents(&db, TenantId::new(), selected, 1).await;
+    sqlx::query("UPDATE investigations SET title='other group' WHERE id=$1")
+        .bind(needs[0])
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    for _ in 0..4 {
+        let page = read(&db, &auth, selected, check.clone()).await;
+        assert_eq!(page["has_updates"], false);
+        assert_eq!(page["observed_at"], frozen["observed_at"]);
+        assert_eq!(page["items"], frozen["items"]);
+    }
+    // Even a later-page edit preserving every count and sort key is detected.
+    sqlx::query("UPDATE sre_incidents SET title='new content outside the visible page' WHERE id=$1")
+        .bind(expected[50])
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let mut changed = read(&db, &auth, selected, check.clone()).await;
+    assert_eq!(
+        changed.as_object_mut().unwrap().remove("has_updates"),
+        Some(json!(true))
+    );
+    assert_eq!(changed, frozen);
+    assert_eq!(read(&db, &auth, selected, replay).await, frozen);
+    assert_eq!(stored(&db, auth.tenant_id).await, 1);
+    sqlx::query("UPDATE sre_incidents SET tenant_id=$1 WHERE id=$2")
+        .bind(TenantId::new().as_uuid())
+        .bind(expected[50])
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    reject(&db, &auth, selected, check, "duty_scope_mismatch").await;
+    assert_eq!(stored(&db, auth.tenant_id).await, 0);
 }

@@ -167,6 +167,45 @@ impl Frozen {
         routes
     }
 
+    // Compare only the publicly visible projection in this route. The
+    // clock, moving window edges, internal revision IDs and other groups
+    // cannot by themselves make the indicator change.
+    pub(super) fn has_updates(&self, index: usize, current: &Self) -> Result<bool, ControlPlaneRequestFailure> {
+        let route = self
+            .routes()
+            .into_iter()
+            .find(|r| (r.first..r.end()).contains(&index))
+            .ok_or_else(expired)?;
+        let counts = |snapshot: &Self| {
+            snapshot
+                .counts
+                .iter()
+                .filter_map(|c| {
+                    let total = match route.view {
+                        View::Overview => c.total,
+                        View::Incidents => c.incidents,
+                    };
+                    let key = (c.group, c.carry_over);
+                    (total > 0 && route.partition.is_none_or(|p| p == key)).then_some((key, total))
+                })
+                .collect::<Vec<_>>()
+        };
+        Ok(counts(self) != counts(current)
+            || !self
+                .matching(route.view, route.partition)
+                .eq(current.matching(route.view, route.partition)))
+    }
+
+    pub(super) fn source_query(&self, query: &QueueQuery) -> QueueQuery {
+        QueueQuery {
+            view: self.root,
+            limit: self.limit,
+            cursor: None,
+            compare: false,
+            ..query.clone()
+        }
+    }
+
     pub(super) fn handles(&self) -> Vec<Uuid> {
         let count = self.routes().last().map_or(0, Route::end);
         (0..count).map(|_| Uuid::new_v4()).collect()
@@ -236,6 +275,7 @@ impl Frozen {
                 None
             },
             partial,
+            has_updates: None,
             warnings: if partial {
                 vec!["duty_snapshot_truncated_narrow_filters"]
             } else {

@@ -66,7 +66,7 @@ enum Mode {
     Calendar,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct QueueQuery {
     pub(crate) cluster_id: ClusterId,
@@ -78,6 +78,9 @@ pub(crate) struct QueueQuery {
     history: bool,
     limit: Option<u32>,
     pub(crate) cursor: Option<String>,
+    preserve_cursor: Option<String>,
+    #[serde(default)]
+    compare: bool,
     from: Option<DateTime<Utc>>,
     to: Option<DateTime<Utc>>,
     resource: Option<String>,
@@ -107,7 +110,7 @@ struct Count {
     first_cursor: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct QueueItem {
     id: Uuid,
     kind: String,
@@ -140,6 +143,8 @@ pub(crate) struct QueuePage {
     first_cursor: String,
     incidents_cursor: String,
     next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has_updates: Option<bool>,
     warnings: Vec<&'static str>,
 }
 
@@ -153,6 +158,10 @@ impl View {
 }
 
 impl QueueQuery {
+    pub(crate) fn references_snapshot(&self) -> bool {
+        self.cursor.is_some() || self.preserve_cursor.is_some()
+    }
+
     fn validate(&self, auth: &AuthContext) -> Result<(), ControlPlaneRequestFailure> {
         if !auth.clusters.contains(&self.cluster_id) {
             return Err(ControlPlaneRequestFailure::forbidden(
@@ -179,6 +188,9 @@ impl QueueQuery {
                 && !value.contains(char::is_control)
         });
         if !(1..=200).contains(&limit)
+            || (self.compare && (self.cursor.is_none() || !matches!(self.mode, Mode::Follow)))
+            || (self.preserve_cursor.is_some()
+                && (self.cursor.is_some() || self.history || !matches!(self.mode, Mode::Follow)))
             || !window_ok
             || !status_ok
             || !text_ok
@@ -202,7 +214,7 @@ impl DutyIncidents {
         auth: &AuthContext,
         query: &QueueQuery,
     ) -> Result<QueuePage, ControlPlaneRequestFailure> {
-        if !auth.clusters.contains(&query.cluster_id) && query.cursor.is_some() {
+        if !auth.clusters.contains(&query.cluster_id) && query.references_snapshot() {
             // Do not read a revoked projection even if cache cleanup fails.
             if storage::invalidate_revoked(&self.repository, auth, query.cluster_id)
                 .await
@@ -213,10 +225,16 @@ impl DutyIncidents {
         }
         query.validate(auth)?;
         if let Some(cursor) = &query.cursor {
-            return storage::resume(&self.repository, auth, query, cursor).await;
+            return storage::resume(self, auth, query, cursor).await.map(|(page, _)| page);
         }
+        // An independent live read must not evict the visible first page.
+        // Recheck the entire frozen scope, including rows beyond this page.
+        let preserve = match &query.preserve_cursor {
+            Some(cursor) => Some(storage::resume(self, auth, query, cursor).await?.1),
+            None => None,
+        };
         let frozen = self.freeze(auth, query).await?;
-        storage::create(&self.repository, auth, query, frozen).await
+        storage::create(&self.repository, auth, query, frozen, preserve).await
     }
 
     async fn freeze(&self, auth: &AuthContext, query: &QueueQuery) -> Result<Frozen, ControlPlaneRequestFailure> {
@@ -365,6 +383,8 @@ mod tests {
         };
         let mut raw = json!({"cluster_id":id});
         for (key, value) in [
+            ("compare", json!(true)),
+            ("preserve_cursor", json!("invalid")),
             ("limit", json!(0)),
             ("limit", json!(201)),
             ("mode", json!("calendar")),

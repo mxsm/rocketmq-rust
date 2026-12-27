@@ -350,6 +350,10 @@ mod tests {
                 .all(|p| !matches!(p["name"].as_str(), Some("tenant_id" | "subject")))
         );
         let cursor = &params.iter().find(|p| p["name"] == "cursor").unwrap()["schema"];
+        assert_eq!(
+            params.iter().find(|p| p["name"] == "preserve_cursor").unwrap()["schema"],
+            *cursor
+        );
         assert!(cursor["pattern"].as_str().unwrap().starts_with("^dq1"));
         assert!(get["responses"]["409"].is_object());
         let schemas = &document["components"]["schemas"];

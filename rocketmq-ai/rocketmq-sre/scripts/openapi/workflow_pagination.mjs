@@ -144,6 +144,11 @@ function extendDutyQueue(document) {
     incidents_cursor: { ...cursor, description: "Open all incidents in this same snapshot using view=incidents." },
     next_cursor: { ...nullable(cursor), description: "Next page of this view and partition, or null at the end." },
     warnings: { ...strings, description: "duty_snapshot_truncated_narrow_filters indicates a truncated snapshot." },
+  }, {
+    has_updates: {
+      type: "boolean",
+      description: "Only for compare=true. A visible count or projected item changed in this view and partition. Rows and observed_at remain frozen.",
+    },
   });
   document.paths["/v1/operations/duty-queue"] = {
     get: {
@@ -164,6 +169,8 @@ function extendDutyQueue(document) {
         query("status", status, "Exact workflow status within the selected view and history setting."),
         query("history", { type: "boolean", default: false }, "Select only resolved or escalated incidents and closed or promoted investigations. No carry-over."),
         query("cursor", cursor, "Opaque page handle. Repeat the same filters and view, except when using incidents_cursor. Omit limit to reuse the frozen page size. Refresh after expiry or a scope change."),
+        query("compare", { type: "boolean", default: false }, "With a follow-mode cursor, compare the bounded result without allocating a snapshot or disclosing changes."),
+        query("preserve_cursor", cursor, "On a fresh active follow read, reauthorize and retain this same-filter root page within the three-snapshot limit. Does not extend its deadline. Cannot be combined with cursor, compare or history."),
       ],
       responses: {
         200: {

@@ -12,12 +12,16 @@ const time = (s: unknown) => typeof s === "string" && Number.isFinite(Date.parse
 export function dutyQueryParameters(query: DutyQueueQuery) {
   const { cluster_id, view, mode, history, from, to, resource, owner, severity, status, cursor, limit } = query;
   const fixed = mode === "absolute" || mode === "calendar";
-  if ((cursor !== undefined && !handle(cursor)) ||
+  if ((query.compare && (!cursor || mode !== "follow")) ||
+    (query.preserve_cursor !== undefined &&
+      (!handle(query.preserve_cursor) || cursor !== undefined || mode !== "follow" || history)) ||
+    (cursor !== undefined && !handle(cursor)) ||
     (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 200)) ||
     (fixed ? !time(from) || !time(to) : from !== undefined || to !== undefined)) return;
   return {
     cluster_id, view, mode, history: String(history), from, to, resource, owner, severity, status,
-    cursor, limit: limit?.toString(),
+    cursor, limit: limit?.toString(), compare: query.compare ? "true" : undefined,
+    preserve_cursor: query.preserve_cursor,
   };
 }
 
@@ -29,6 +33,7 @@ export function validDutyPage(page: DutyQueuePage, query: DutyQueueQuery) {
     Date.parse(page.expires_at) < Date.parse(page.observed_at) ||
     !handle(page.first_cursor) || !handle(page.incidents_cursor) ||
     (page.next_cursor !== null && !handle(page.next_cursor)) ||
+    (page.has_updates !== undefined && typeof page.has_updates !== "boolean") ||
     typeof page.partial !== "boolean" || !Array.isArray(page.warnings) ||
     !Array.isArray(page.counts) || !Array.isArray(page.items) ||
     page.items.length > (query.limit ?? (page.view === "overview" ? 8 : 50))) return false;
