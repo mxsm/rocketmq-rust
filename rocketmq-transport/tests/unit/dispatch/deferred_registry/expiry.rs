@@ -458,10 +458,13 @@ async fn shutdown_freezes_parent_over_session_for_ticket_state_and_one_metric() 
         registry.shutdown(),
         DeferredRegistryShutdownStatus::Completed(_)
     ));
-    let outcome = claim
+    let claim_result_after_shutdown = claim
         .await
         .expect("shutdown resolves the provisional ticket as a normal outcome");
-    assert!(matches!(outcome, DeferredClaimResult::ParentCancelled));
+    assert!(matches!(
+        claim_result_after_shutdown,
+        DeferredClaimResult::ParentCancelled
+    ));
     assert_eq!(
         state.terminal_reason(),
         Some(crate::dispatch::DeferredTerminalReason::ParentCancelled)
