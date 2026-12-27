@@ -1544,7 +1544,7 @@ async fn async_send_with_callback_reports_kernel_error_to_callback() {
 }
 
 #[tokio::test]
-async fn invoke_selector_uses_user_message_and_returns_namespaced_queue_like_java() {
+async fn selector_uses_user_topics_and_cleans_up_rejected_requests() {
     let mut client_config = ClientConfig::default();
     client_config.set_namespace(CheetahString::from_static_str("ns-a"));
     let client_instance = test_client_instance(client_config.clone(), "selector-namespace-client");
@@ -1589,6 +1589,27 @@ async fn invoke_selector_uses_user_message_and_returns_namespaced_queue_like_jav
     assert_eq!(seen.1.as_deref(), Some("TopicTest"));
     assert_eq!(msg.topic(), "ns-a%TopicTest");
     assert_eq!(selected.topic(), "ns-a%TopicTest");
+
+    client_instance
+        .topic_route_table
+        .insert(msg.topic().clone(), Default::default());
+    let id = std::sync::OnceLock::new();
+    let result = producer
+        .request_with_selector_callback(
+            msg,
+            |_, msg, id| {
+                id.set(DefaultMQProducerImpl::request_correlation_id(msg).unwrap())
+                    .unwrap();
+                None
+            },
+            &id,
+            Arc::new(|_, _| {}),
+            3000,
+        )
+        .await;
+    assert!(result.is_err());
+    let id = id.into_inner().unwrap();
+    assert!(producer.request_future_holder.get_request(id.as_str()).await.is_none());
 }
 
 #[tokio::test]
