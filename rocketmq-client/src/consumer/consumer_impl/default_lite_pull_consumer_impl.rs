@@ -2275,7 +2275,14 @@ impl DefaultLitePullConsumerImpl {
             };
             let (request, _permit, _) = queued_request.into_parts();
 
-            if request.process_queue.is_dropped() {
+            // A rebalance can replace the queue after dequeue and before the offset write.
+            let is_current_assignment = !request.process_queue.is_dropped() && {
+                let offset = request.process_queue.remove_message(&request.messages).await;
+                self.assigned_message_queue
+                    .update_consume_offset(&request.message_queue, offset, &request.process_queue)
+                    .await
+            };
+            if !is_current_assignment {
                 if timeout_millis == 0 {
                     // Bound a nonblocking poll even if more dropped batches keep arriving.
                     let left = cached_retries.get_or_insert_with(|| self.consume_requests.len());
@@ -2290,12 +2297,6 @@ impl DefaultLitePullConsumerImpl {
             }
 
             let mut messages = request.messages;
-            // Execute async operations without holding the lock.
-            let offset = request.process_queue.remove_message(&messages).await;
-            self.assigned_message_queue
-                .update_consume_offset(&request.message_queue, offset)
-                .await;
-
             let client_config = self.client_config.load();
             let namespace = client_config.resolved_namespace().unwrap_or_default();
             Self::reset_topic(&mut messages, namespace.as_str());
@@ -4597,7 +4598,8 @@ mod tests {
         );
         let mq = MessageQueue::from_parts("topic-seek", "broker-a", 0);
         impl_.assigned_message_queue.put(mq.clone()).await;
-        impl_.assigned_message_queue.update_consume_offset(&mq, 3).await;
+        let queue = impl_.assigned_message_queue.get_process_queue(&mq).await.unwrap();
+        assert!(impl_.assigned_message_queue.update_consume_offset(&mq, 3, &queue).await);
         impl_.assigned_message_queue.set_seek_offset(&mq, 42).await;
 
         let offset = impl_
@@ -4739,7 +4741,8 @@ mod tests {
 
         let mq = MessageQueue::from_parts("topic-commit-all", "broker-a", 0);
         impl_.assigned_message_queue.put(mq.clone()).await;
-        impl_.assigned_message_queue.update_consume_offset(&mq, 100).await;
+        let pq = impl_.assigned_message_queue.get_process_queue(&mq).await.unwrap();
+        assert!(impl_.assigned_message_queue.update_consume_offset(&mq, 100, &pq).await);
 
         let offset_store = Arc::new(OffsetStore::new_test());
         offset_store.update_offset(&mq, 5, false).await;
@@ -4766,7 +4769,8 @@ mod tests {
 
         let mq = MessageQueue::from_parts("topic-commit-set", "broker-a", 0);
         impl_.assigned_message_queue.put(mq.clone()).await;
-        impl_.assigned_message_queue.update_consume_offset(&mq, 100).await;
+        let pq = impl_.assigned_message_queue.get_process_queue(&mq).await.unwrap();
+        assert!(impl_.assigned_message_queue.update_consume_offset(&mq, 100, &pq).await);
 
         let offset_store = Arc::new(OffsetStore::new_test());
         offset_store.update_offset(&mq, 5, false).await;
@@ -4781,7 +4785,7 @@ mod tests {
         assert_eq!(offset_store.read_offset(&mq, ReadOffsetType::ReadFromMemory).await, 100);
         assert_eq!(offset_store.test_persist_all_count(), 0);
 
-        impl_.assigned_message_queue.update_consume_offset(&mq, 101).await;
+        assert!(impl_.assigned_message_queue.update_consume_offset(&mq, 101, &pq).await);
         impl_.commit_message_queues(&queues, true).await.unwrap();
         assert_eq!(offset_store.test_persist_all_count(), 1);
         assert_eq!(offset_store.test_persisted_offset(&mq), Some(101));
@@ -4816,6 +4820,66 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(store.read_offset(&pending, ReadOffsetType::ReadFromMemory).await, 42);
+    }
+
+    #[tokio::test]
+    async fn poll_cannot_commit_an_old_batch_into_a_reassigned_queue() {
+        use crate::consumer::consumer_impl::process_queue::fixture_message;
+        use crate::consumer::default_lite_pull_consumer::DefaultLitePullConsumer;
+
+        let client =
+            DefaultLitePullConsumer::builder(crate::runtime::test_client_runtime("lite-pull-poll-reassignment"))
+                .consumer_group("poll-reassignment")
+                .auto_commit(false)
+                .build()
+                .unwrap();
+        let mq = MessageQueue::from_parts("orders", "broker-a", 0);
+        let store = Arc::new(OffsetStore::new_test());
+        store.update_offset(&mq, 5, false).await;
+        client.set_offset_store(Some(store.clone())).await.unwrap();
+        client.assign(vec![mq.clone()]).await.unwrap();
+        let consumer = client.try_impl_().unwrap();
+        consumer.set_service_state(ServiceState::Running);
+        let assignments = &consumer.assigned_message_queue;
+        let old = assignments.get_process_queue(&mq).await.unwrap();
+        let messages = vec![Arc::new(fixture_message(97))];
+        old.put_message(&messages).await;
+        consumer
+            .enqueue_consume_request(LitePullConsumeRequest::new(messages, mq.clone(), old.clone()))
+            .unwrap();
+
+        // Queue both writers ahead of the poll's offset update. The old batch has
+        // passed its dropped check when the poll waits for the assignment map.
+        let guard = assignments.hold_assignments_for_test().await;
+        let remove = assignments.update_assigned_message_queue_for_topic("orders", []);
+        let replace = assignments.update_assigned_message_queue_for_topic("orders", [mq.clone()]);
+        let poll = client.poll_with_timeout(0);
+        tokio::pin!(remove, replace, poll);
+        assert!(futures::poll!(remove.as_mut()).is_pending());
+        assert!(futures::poll!(replace.as_mut()).is_pending());
+        assert!(futures::poll!(poll.as_mut()).is_pending());
+        assert_eq!(old.msg_count(), 0);
+        drop(guard);
+        remove.await;
+        replace.await;
+
+        let messages = poll.await;
+        client.commit_all().await.unwrap();
+        assert_eq!(store.read_offset(&mq, ReadOffsetType::ReadFromMemory).await, 5);
+        assert_eq!(assignments.get_consume_offset(&mq).await, -1);
+        assert!(messages.is_empty());
+
+        let replacement = assignments.get_process_queue(&mq).await.unwrap();
+        let next = vec![Arc::new(fixture_message(5))];
+        replacement.put_message(&next).await;
+        consumer
+            .enqueue_consume_request(LitePullConsumeRequest::new(next, mq.clone(), replacement))
+            .unwrap();
+        let delivered = client.poll_with_timeout(0).await;
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].meta.queue_offset, 5);
+        client.commit_all().await.unwrap();
+        assert_eq!(store.read_offset(&mq, ReadOffsetType::ReadFromMemory).await, 6);
     }
 
     #[tokio::test]
