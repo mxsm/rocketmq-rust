@@ -172,6 +172,7 @@ pub(crate) fn public_routes() -> Router<AppState> {
         .route("/v1/clusters/{id}/slo", get(get_cluster_slo))
         .route("/v1/clusters/{id}/health", get(get_cluster_health))
         .route("/v1/fleet/health", get(get_fleet_health))
+        .route("/v1/fleet/health/quality", get(get_fleet_health_quality))
         .route("/v1/clusters/{id}/forecasts", get(get_cluster_forecasts))
         .route("/v1/clusters/{id}/readiness/upgrade", get(get_upgrade_readiness))
         .route("/v1/clusters/{id}/readiness/dr", get(get_dr_readiness))
@@ -908,6 +909,19 @@ async fn get_fleet_health(
 ) -> Result<Json<rocketmq_sre_contracts::FleetHealthReport>, ControlPlaneRequestFailure> {
     let auth = state.auth.authorize(&headers, None).await?;
     state.slo.fleet_report(&auth, query.region.as_deref()).await.map(Json)
+}
+
+async fn get_fleet_health_quality(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<FleetHealthQuery>,
+) -> Result<impl IntoResponse, ControlPlaneRequestFailure> {
+    let auth = state.auth.authorize(&headers, None).await?;
+    let quality = state.slo.fleet_health_quality(&auth, query.region.as_deref()).await?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(quality),
+    ))
 }
 
 async fn get_cluster_forecasts(

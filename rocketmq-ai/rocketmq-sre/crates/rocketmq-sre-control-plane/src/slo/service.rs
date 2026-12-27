@@ -61,10 +61,9 @@ use crate::connector_channel::PostgresConnectorChannelService;
 use crate::evidence::EvidenceService;
 use crate::repository::ClusterRepository;
 
-const HEALTH_SCHEMA_VERSION: &str = "rocketmq-sre.cluster-health.v1";
+pub(super) const HEALTH_SCHEMA_VERSION: &str = "rocketmq-sre.cluster-health.v1";
 const FLEET_SCHEMA_VERSION: &str = "rocketmq-sre.fleet-health.v1";
 const PROMETHEUS_SCHEMA_VERSION: &str = "rocketmq.prometheus-evidence.v1";
-const MAX_FLEET_CLUSTERS: usize = 500;
 const MAX_WORKER_CLUSTERS: usize = 16;
 
 /// Deterministic multi-window SLO evaluation and persisted health facade.
@@ -215,21 +214,22 @@ impl SloService {
         auth: &AuthContext,
         region: Option<&str>,
     ) -> Result<FleetHealthReport, ControlPlaneRequestFailure> {
-        let region = region.map(str::trim).filter(|value| !value.is_empty());
-        if region.is_some_and(|value| value.len() > 128 || value.chars().any(char::is_control)) {
-            return Err(ControlPlaneRequestFailure::validation(
-                "invalid_request",
-                "fleet region must be a bounded plain-text value",
-            ));
-        }
+        let region = fleet_region(region)?;
         let records = self.repository.fleet_health_records(auth, region).await?;
-        if records.len() > MAX_FLEET_CLUSTERS {
-            return Err(ControlPlaneRequestFailure::validation(
-                "output_too_large",
-                "fleet health is bounded to 500 clusters",
-            ));
-        }
         Ok(aggregate_fleet(auth.tenant_id, region, records, Utc::now()))
+    }
+
+    /// Read persisted observations only, without refreshing or evaluating clusters.
+    pub(crate) async fn fleet_health_quality(
+        &self,
+        auth: &AuthContext,
+        region: Option<&str>,
+    ) -> Result<super::quality::FleetHealthQuality, ControlPlaneRequestFailure> {
+        let rows = self
+            .repository
+            .fleet_health_snapshots(auth, fleet_region(region)?)
+            .await?;
+        Ok(super::quality::project(&self.config, auth.tenant_id, rows, Utc::now()))
     }
 
     /// Evaluates a bounded batch using synthetic internal identities. Errors
@@ -479,6 +479,17 @@ fn health_change(
         current_status: status,
         occurred_at,
     })
+}
+
+fn fleet_region(region: Option<&str>) -> Result<Option<&str>, ControlPlaneRequestFailure> {
+    let region = region.map(str::trim).filter(|value| !value.is_empty());
+    if region.is_some_and(|value| value.len() > 128 || value.chars().any(char::is_control)) {
+        return Err(ControlPlaneRequestFailure::validation(
+            "invalid_request",
+            "fleet region must be a bounded plain-text value",
+        ));
+    }
+    Ok(region)
 }
 
 fn aggregate_fleet(

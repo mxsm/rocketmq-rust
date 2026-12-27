@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod policy;
+mod quality;
 mod repository;
 mod service;
 

@@ -23,6 +23,7 @@ import {
   INVESTIGATION_RUN_SCHEMA_FILES,
 } from "./investigation_run.mjs";
 import { extendDutyIncidents } from "./workflow_pagination.mjs";
+import { extendFleetHealthQuality } from "./fleet_health_quality.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const readSchema = (filename) =>
@@ -78,6 +79,7 @@ test("committed investigation components match the Rust-exported schemas", () =>
   extendInvestigationRunContracts({ schemas: regenerated.components.schemas, readSchema });
   extendInvestigationRunTransport({ document: regenerated });
   extendDutyIncidents(regenerated, readSchema("incident.schema.json"));
+  extendFleetHealthQuality(regenerated);
   assert.deepEqual(
     regenerated.components.schemas,
     published.components.schemas,
@@ -130,6 +132,47 @@ test("duty queue keeps scoped first-page filters and disjoint counts separate fr
   ]) {
     for (const field of fields) assert.deepEqual(schema.properties[field].anyOf[1], { type: "null" });
   }
+});
+
+test("fleet quality preserves legacy read scope and requires explicit unknown capacity and nullable source times", () => {
+  const document = JSON.parse(readFileSync(join(root, "openapi/rocketmq-sre-phase05.openapi.json"), "utf8"));
+  const legacy = structuredClone(document.paths["/v1/fleet/health"]);
+  const report = structuredClone(document.components.schemas.FleetHealthReport);
+  extendFleetHealthQuality(document);
+  assert.deepEqual(document.paths["/v1/fleet/health"], legacy);
+  assert.deepEqual(document.components.schemas.FleetHealthReport, report);
+  const path = document.paths["/v1/fleet/health/quality"];
+  assert.deepEqual(Object.keys(path), ["get"]);
+  const { operationId, parameters, security, responses } = path.get;
+  assert.equal(operationId, "getFleetHealthQuality");
+  assert.deepEqual(parameters, legacy.get.parameters);
+  assert.deepEqual(security, [{ oidc: ["rocketmq:read"] }]);
+  assert.deepEqual(security, legacy.get.security);
+  assert.deepEqual(Object.keys(responses), ["200", "400", "401", "403", "503"]);
+  assert.equal(responses[200].headers["Cache-Control"].schema.const, "private, no-store");
+  assert.equal(responses[200].content["application/json"].schema.$ref, "#/components/schemas/FleetHealthQuality");
+  const { FleetHealthQuality: fleet, ClusterHealthQuality: cluster } = document.components.schemas;
+  assert.deepEqual(fleet.required, ["schema_version", "evaluated_at", "policy_version", "partial", "clusters"]);
+  assert.equal(fleet.properties.schema_version.const, "rocketmq-sre.fleet-health-quality.v1");
+  assert.equal(fleet.properties.clusters.items.$ref, "#/components/schemas/ClusterHealthQuality");
+  assert.deepEqual(cluster.required, [
+    "cluster_id", "external_cluster_key", "region", "report_present", "report_observed_at",
+    "source_observed_at", "capacity_state", "partial", "missing_reasons",
+  ]);
+  for (const schema of [fleet, cluster]) {
+    assert.equal(schema.additionalProperties, false);
+    assert.deepEqual(schema.required, Object.keys(schema.properties));
+  }
+  for (const key of ["report_observed_at", "source_observed_at"]) {
+    assert.deepEqual(cluster.properties[key].anyOf, [{ type: "string", format: "date-time" }, { type: "null" }]);
+  }
+  const { capacity_state: state, missing_reasons: reasons } = cluster.properties;
+  assert.deepEqual(referenced(document, state.$ref).enum, ["risk", "clear", "unknown"]);
+  assert.equal(reasons.uniqueItems, true);
+  assert.deepEqual(referenced(document, reasons.items.$ref).enum, [
+    "report_missing", "report_invalid", "policy_mismatch", "capacity_missing",
+    "window_missing", "window_invalid", "window_partial", "window_stale",
+  ]);
 });
 
 test("run concurrency counters preserve decimal-string precision in components", () => {
@@ -193,6 +236,10 @@ test("the standalone extender preserves existing conversation contracts, line en
       join(root, "scripts/openapi/diagnosis_receipt.mjs"),
       join(temporary, "scripts/openapi/diagnosis_receipt.mjs"),
     );
+    copyFileSync(
+      join(root, "scripts/openapi/fleet_health_quality.mjs"),
+      join(temporary, "scripts/openapi/fleet_health_quality.mjs"),
+    );
     for (const filename of [...Object.values(INVESTIGATION_RUN_SCHEMA_FILES), "incident.schema.json"]) {
       copyFileSync(join(root, "schemas", filename), join(temporary, "schemas", filename));
     }
@@ -201,6 +248,8 @@ test("the standalone extender preserves existing conversation contracts, line en
       document.paths[path] = { get: { parameters: [{ $ref: "#/components/parameters/ClusterId" }] } };
     }
     const historical = JSON.parse(readFileSync(join(root, "openapi/rocketmq-sre-phase03.openapi.json"), "utf8"));
+    document.security = historical.security;
+    document.paths["/v1/fleet/health"] = historical.paths["/v1/fleet/health"];
     const diagnose = "/v1/incidents/{id}/diagnose";
     document.paths[diagnose] = historical.paths[diagnose];
     document.components.schemas.DiagnosisDispatch = historical.components.schemas.DiagnosisDispatch;
@@ -222,6 +271,8 @@ test("the standalone extender preserves existing conversation contracts, line en
       { $ref: "#/components/schemas/DiagnosisDispatch" },
     ]);
     assert.deepEqual(extended.paths["/existing"], document.paths["/existing"]);
+    assert.deepEqual(extended.paths["/v1/fleet/health"], historical.paths["/v1/fleet/health"]);
+    assert.deepEqual(extended.paths["/v1/fleet/health/quality"].get.security, historical.security);
     assert.equal(extended.paths["/v1/operations/duty-queue"].get.operationId, "listDutyQueue");
     assert.equal(extended.paths["/v1/operations/duty-queue/incidents"].get.operationId, "listDutyIncidents");
     const page = extended.components.schemas.DutyIncidentPage;

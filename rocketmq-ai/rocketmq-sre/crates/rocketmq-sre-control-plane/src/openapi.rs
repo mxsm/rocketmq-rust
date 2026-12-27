@@ -113,6 +113,7 @@ mod tests {
         "/v1/fleet/clusters/{id}/offboard",
         "/v1/fleet/compliance",
         "/v1/fleet/health",
+        "/v1/fleet/health/quality",
         "/v1/fleet/inspections",
         "/v1/fleet/inspections/{id}/progress",
         "/v1/fleet/onboarding/assess",
@@ -281,6 +282,47 @@ mod tests {
                     .any(|field| field == "schema_version")
             );
         }
+    }
+
+    #[test]
+    fn fleet_quality_preserves_legacy_scope_and_requires_nullable_observations() {
+        let document = document();
+        let legacy = &document["paths"]["/v1/fleet/health"]["get"];
+        let path = &document["paths"]["/v1/fleet/health/quality"];
+        assert_eq!(path.as_object().unwrap().len(), 1);
+        let get = &path["get"];
+        assert_eq!(get["operationId"], "getFleetHealthQuality");
+        assert_eq!(get["parameters"], legacy["parameters"]);
+        assert_eq!(
+            &get["security"],
+            legacy.get("security").unwrap_or(&document["security"])
+        );
+        assert_eq!(
+            get["responses"]["200"]["headers"]["Cache-Control"]["schema"]["const"],
+            "private, no-store"
+        );
+        for (op, name) in [(legacy, "FleetHealthReport"), (get, "FleetHealthQuality")] {
+            assert_eq!(
+                op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+                format!("#/components/schemas/{name}")
+            );
+        }
+        let schemas = &document["components"]["schemas"];
+        let cluster = &schemas["ClusterHealthQuality"];
+        for field in ["report_observed_at", "source_observed_at"] {
+            assert!(cluster["required"].as_array().unwrap().iter().any(|name| name == field));
+            assert!(
+                cluster["properties"][field]["anyOf"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|kind| kind["type"] == "null")
+            );
+        }
+        assert_eq!(
+            schemas["CapacityQualityState"]["enum"],
+            serde_json::json!(["risk", "clear", "unknown"])
+        );
     }
 
     #[test]
