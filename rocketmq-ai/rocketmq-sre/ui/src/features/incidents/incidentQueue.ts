@@ -35,21 +35,3 @@ export async function readIncidentInbox(
   if (!api.listDutyIncidents) return legacy;
   return { ...legacy, items: legacy.items.map(({ incident }) => ({ incident, diagnosis_summary: null })) };
 }
-
-export function summaryQuality(row: Pick<DutyIncidentRow, "diagnosis_summary">, now: number) {
-  const summary = row.diagnosis_summary;
-  const count = summary?.revision_count;
-  const observed = Date.parse(summary?.observed_at ?? "");
-  const until = Date.parse(summary?.valid_until ?? "");
-  const expired = Number.isFinite(until) && now > until;
-  const revisions = !expired && typeof count === "number" && Number.isSafeInteger(count) && count >= 0
-    ? count : null;
-  const known = revisions !== null && revisions > 0;
-  return {
-    revisions,
-    partial: known && typeof summary?.latest_diagnosis_partial === "boolean"
-      ? summary.latest_diagnosis_partial : null,
-    stale: expired ? true : known && observed <= now && until >= now ? false : null,
-    missing: !summary || !!summary.source_gaps?.length,
-  };
-}

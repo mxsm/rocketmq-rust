@@ -50,6 +50,7 @@ import {
 import {
   demoClusterHealth,
   demoFleetHealth,
+  demoFleetHealthQuality,
 } from "./phase2HealthDemo";
 import {
   demoDrReadiness,
@@ -365,6 +366,10 @@ export function createMockSreApi(auth?: ApiRequestContext): SreApi {
     getFleetHealth: async (region, signal) => {
       await wait(signal);
       return clone(demoFleetHealth(auth?.clusterIds, region));
+    },
+    getFleetHealthQuality: async (region, signal) => {
+      await wait(signal);
+      return clone(demoFleetHealthQuality(auth?.clusterIds, region));
     },
     getClusterForecasts: async (clusterId, signal) => {
       await wait(signal);

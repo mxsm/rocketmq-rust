@@ -11,6 +11,7 @@ import { useWorkspaceScope } from "@/context/WorkspaceScopeContext";
 import { resourcePath, withinWindow } from "@/context/workspaceScope";
 import { useSreData } from "@/data/SreDataContext";
 import { DutyWorkspace } from "@/features/duty/DutyWorkspace";
+import { legacyQuality, qualityFields } from "@/features/incidents/incidentQuality";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
 import { useWorkflowProgress } from "@/hooks/useWorkflowProgress";
 import { useIncidentInboxMessages } from "@/i18n/incidentInboxMessages";
@@ -101,6 +102,7 @@ function ScopedDutyQueue({ restart }: { restart: () => void }) {
     ...investigations.map(({ investigation }) => ({
       id: investigation.id,
       type: "investigation",
+      quality: null,
       kind: m.queueInvestigation,
       title: investigation.title,
       status: investigation.status,
@@ -108,16 +110,21 @@ function ScopedDutyQueue({ restart }: { restart: () => void }) {
       updatedAt: investigation.updated_at,
       to: `/investigations/${investigation.id}`,
     })),
-    ...incidents.map(({ incident }) => ({
-      id: incident.id,
-      type: "incident",
-      kind: m.queueIncident,
-      title: incident.title,
-      status: incident.status,
-      statusLabel: m.statusLabels[incident.status],
-      updatedAt: incident.updated_at,
-      to: `/incidents/${incident.id}`,
-    })),
+    ...incidents.map((view) => {
+      const { incident } = view;
+      // Legacy HTTP lists omit revision details. Only the demo supplies full views.
+      return {
+        id: incident.id,
+        type: "incident",
+        quality: legacyQuality(api.listDutyIncidents ? undefined : view),
+        kind: m.queueIncident,
+        title: incident.title,
+        status: incident.status,
+        statusLabel: m.statusLabels[incident.status],
+        updatedAt: incident.updated_at,
+        to: `/incidents/${incident.id}`,
+      };
+    }),
   ].sort(
     (a, b) =>
       Number(b.status === "needs_evidence") -
@@ -154,7 +161,10 @@ function ScopedDutyQueue({ restart }: { restart: () => void }) {
         observed_at: observations[0] ?? null,
         partial: partial || unavailable,
         has_more: rows.length > visibleRows.length || hasNext,
-        items: visibleRows.map(({ id, type, status, updatedAt }) => ({ id, type, status, updated_at: updatedAt })),
+        items: visibleRows.map(({ id, type, status, updatedAt, quality }) => ({
+          id, type, status, updated_at: updatedAt,
+          ...(quality && { diagnosis: qualityFields(quality) }),
+        })),
       } : undefined,
   );
 
@@ -186,6 +196,9 @@ function ScopedDutyQueue({ restart }: { restart: () => void }) {
           {observations[0] ? <time dateTime={observations[0]}>{formatDateTime(observations[0])}</time> : "—"}
         </span>
         <span>{english ? "Counts and filters apply to the current pages" : "仅筛选和统计当前页"}</span>
+        {!unavailable && incidents.length > 0 && (
+          <Button size="sm" variant="outline" disabled={loading} onClick={refresh}>{m.refresh}</Button>
+        )}
       </div>
       <div className="duty-queue-summary">
         <span>
@@ -255,6 +268,13 @@ function ScopedDutyQueue({ restart }: { restart: () => void }) {
                 <td>{row.kind}</td>
                 <td>
                   <Link to={{ pathname: row.to, search: scope.searchFor() }}>{row.title}</Link>
+                  {row.quality && (
+                    <small>
+                      {row.quality.revisions === null ? m.revisionsUnknown : `${m.revisions} ${row.quality.revisions}`}
+                      {row.quality.partial && ` · ${m.partialDiagnosis}`}
+                      {" · "}{row.quality.revisions === null ? m.gapReason.summary_missing : m.gapReason.unknown_freshness_policy}
+                    </small>
+                  )}
                 </td>
                 <td className={row.status === "needs_evidence" ? "duty-needs-evidence" : undefined}>
                   {row.statusLabel}

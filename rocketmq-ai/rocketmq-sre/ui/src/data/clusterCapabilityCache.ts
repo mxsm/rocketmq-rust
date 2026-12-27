@@ -91,9 +91,10 @@ export class ClusterCapabilityCache {
         ...entry.snapshot,
         data_sources: entry.snapshot.data_sources.map((source) => ({
           ...source,
-          freshness_ms: source.freshness_ms === undefined
-            ? undefined
-            : source.freshness_ms + elapsed,
+          freshness_ms: typeof source.freshness_ms === "number" &&
+            Number.isFinite(source.freshness_ms) && source.freshness_ms >= 0
+            ? source.freshness_ms + elapsed
+            : undefined,
         })),
       };
     }

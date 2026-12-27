@@ -1,5 +1,6 @@
 import type {
   ClusterHealthReport,
+  FleetHealthQuality,
   FleetHealthReport,
   HealthDataQuality,
   HealthStatus,
@@ -251,6 +252,34 @@ export const demoClusterHealth: Record<string, ClusterHealthReport> = {
     observed_at: OBSERVED_AT,
   },
 };
+
+// None of the offline reports contains disk_capacity window pairs.
+export function demoFleetHealthQuality(
+  allowedClusterIds?: string[],
+  region?: string,
+): FleetHealthQuality {
+  const { clusters } = demoFleetHealth(allowedClusterIds, region);
+  return {
+    schema_version: "rocketmq-sre.fleet-health-quality.v1",
+    policy_version: "rocketmq-sre.health-score.v1",
+    evaluated_at: OBSERVED_AT,
+    partial: clusters.length > 0,
+    clusters: clusters.map(({ cluster_id, external_cluster_key, region }) => {
+      const report = demoClusterHealth[cluster_id];
+      return {
+        cluster_id,
+        external_cluster_key,
+        region,
+        report_present: !!report,
+        report_observed_at: report?.observed_at ?? null,
+        source_observed_at: null,
+        capacity_state: "unknown",
+        partial: true,
+        missing_reasons: [report ? "capacity_missing" : "report_missing"],
+      };
+    }),
+  };
+}
 
 export function demoFleetHealth(
   allowedClusterIds?: string[],

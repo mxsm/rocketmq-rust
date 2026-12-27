@@ -97,7 +97,7 @@ describe("native page tool lifecycle", () => {
       .mockRejectedValueOnce(new Error("private upstream details"));
     render(probe(read));
     const tool = current();
-    for (const input of [null, [], 42, { tenant: "foreign" }, new Date()]) {
+    for (const input of [null, [], 42, { tenant: "foreign" }, { version: "v2" }, new Date()]) {
       await expect(call(tool, input)).rejects.toThrow("empty object");
     }
     expect(read).not.toHaveBeenCalled();

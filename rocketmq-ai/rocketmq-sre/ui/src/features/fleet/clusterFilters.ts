@@ -55,6 +55,8 @@ export function projectFleetHealth(
   const visible = fleet.clusters.filter((cluster) =>
     clusterIds.has(cluster.cluster_id),
   );
+  const returned = new Set(visible.map((cluster) => cluster.cluster_id));
+  const omitted = [...clusterIds].filter((id) => !returned.has(id));
   const worst = [...visible].sort(
     (left, right) =>
       healthRank(right.status) - healthRank(left.status) ||
@@ -68,7 +70,7 @@ export function projectFleetHealth(
 
   return {
     ...fleet,
-    cluster_count: visible.length,
+    cluster_count: visible.length + omitted.length,
     clusters: visible,
     critical_clusters: visible
       .filter((cluster) => cluster.status === "critical")
@@ -79,19 +81,20 @@ export function projectFleetHealth(
     healthy_clusters: visible.filter(
       (cluster) => cluster.status === "healthy",
     ).length,
-    unknown_clusters: visible
-      .filter((cluster) => cluster.status === "unknown")
-      .map((cluster) => cluster.cluster_id),
+    unknown_clusters: [
+      ...omitted,
+      ...visible.filter((cluster) => cluster.status === "unknown").map((cluster) => cluster.cluster_id),
+    ],
     maintenance_clusters: fleet.maintenance_clusters.filter((id) =>
       clusterIds.has(id),
     ),
     fault_drill_clusters: fleet.fault_drill_clusters.filter((id) =>
       clusterIds.has(id),
     ),
-    status: worst?.status ?? "unknown",
-    score: worst?.score ?? null,
-    data_quality: lowestQuality ?? "missing",
-    worst_cluster_id: worst?.cluster_id ?? null,
+    status: omitted.length && worst?.status === "healthy" ? "unknown" : worst?.status ?? "unknown",
+    score: omitted.length || lowestQuality === "missing" ? null : worst?.score ?? null,
+    data_quality: omitted.length ? "missing" : lowestQuality ?? "missing",
+    worst_cluster_id: omitted.length && worst?.status === "healthy" ? null : worst?.cluster_id ?? null,
   };
 }
 

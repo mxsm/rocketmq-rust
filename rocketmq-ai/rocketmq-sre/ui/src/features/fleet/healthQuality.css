@@ -1,0 +1,9 @@
+.command-center-page > .summary-strip .summary-item strong,
+.cluster-table .fleet-capacity small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.cluster-table .fleet-capacity {
+  min-width: 11rem;
+}

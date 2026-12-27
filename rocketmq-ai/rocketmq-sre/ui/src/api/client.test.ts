@@ -12,6 +12,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("reads regional fleet quality with the caller's abort signal", async () => {
+  const send = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ clusters: [] }));
+  const signal = new AbortController().signal;
+  await createHttpSreApi().getFleetHealthQuality("cn/shanghai", signal);
+  expect(send).toHaveBeenCalledWith(
+    "/v1/fleet/health/quality?region=cn%2Fshanghai",
+    expect.objectContaining({ method: "GET", signal }),
+  );
+});
+
 describe("incident diagnosis receipts", () => {
   const { synchronous, queued, unknownVersion, inconclusive, partial } = receipts;
   const { incident_id: id, revision } = synchronous;

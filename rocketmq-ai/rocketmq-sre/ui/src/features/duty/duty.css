@@ -102,3 +102,9 @@
 .duty-results tbody tr:hover {
   background: var(--muted);
 }
+.duty-diagnosis {
+  min-width: 13rem;
+  max-width: 18rem;
+  white-space: normal;
+  line-height: 1.4;
+}

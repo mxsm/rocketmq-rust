@@ -2,9 +2,13 @@
 
 事件页的 `get_incident_summary.logger_qualification` 与计划页的 `get_plan_status.logger_qualifications` 读取当前已加载的日志级别 TTL 准入结果。可见字段包括目标、资格与恢复演练的状态、来源类别、观测时间和本次判定的有效期限。计划包含多个步骤时，结果携带对应的步骤 ID。计划工具的 `first_dispatch_ready` 仅在已批准计划的每个步骤均有九项有效事实时返回 `true`。切换对象或资格过期后返回 `null`，首次执行和撤回批准仍由人在桌面操作。演练人员、Broker 实例标识、完整报告和动作参数保留在受限工作流中。
 
-本清单维护桌面工作台的工具名、数据来源、可返回字段和人工操作边界。每个条目描述该路由可以提供的能力；工具是否可发现还取决于功能开关、浏览器、当前用户权限及数据是否就绪。工具契约版本为 1。浏览器接口及开发验证见 [UI 工程指南](AGENTS.md)。
+本清单维护桌面工作台的工具名、数据来源、可返回字段和人工操作边界。每个条目描述该路由可以提供的能力；工具是否可发现还取决于功能开关、浏览器、当前用户权限及数据是否就绪。默认工具契约版本为 1。浏览器接口及开发验证见 [UI 工程指南](AGENTS.md)。
 
-所有工具只接受空对象 `{}`。租户、用户、允许访问的集群和活动筛选均取自页面。路由、身份、集群、查询或所选对象变更时，旧绑定失效。详情页须验证对象所有者；尚未提交的表单和未加载的详情不构成快照。快照工具不得发起 HTTP 请求或读取 DOM 文本，只投影具名数据源已加载的类型化结果。缺失、空、过期和部分结果须分开表达。列表最多 25 项，快照编码预算为 16 KiB，截断应可见。
+所有工具都接受空对象 `{}`。只有 `list_incident_queue` 额外接受仅包含 `version` 的对象。租户、用户、允许访问的集群和活动筛选均取自页面。路由、身份、集群、查询或所选对象变更时，旧绑定失效。详情页须验证对象所有者；尚未提交的表单和未加载的详情不构成快照。快照工具不得发起 HTTP 请求或读取 DOM 文本，只投影具名数据源已加载的类型化结果。缺失、空、过期和部分结果须分开表达。列表最多 25 项，快照编码预算为 16 KiB，截断应可见。
+
+事件队列的 `{}` 与 `{"version":"v1"}` 只返回 `observed_at`、`partial`、`has_more` 和 `incidents`。每项包含 `id`、`severity`、`status`、`updated_at`、`partial` 和 `stale`。后两项须为可核实的布尔值。如果前 25 条可见记录中任一项无法核实，工具统一返回不可用错误。未加载的记录不会被默认为完整或新鲜。
+
+显式传入 `{"version":"v2"}` 后，结果增加 `schema_version`，值为 `rocketmq-sre.incident-queue.v2`。行内 `partial` 与 `stale` 可以为 `null`，另含可空的 `revision_count`、`coverage_partial` 和脱敏的 `source_gaps` 数组。列表 `partial` 表示集合是否完整，行内 `partial` 表示最新诊断是否完整，`coverage_partial` 表示来源是否有缺口。实际没有修订时 `revision_count` 为 0，未加载或已过期时为 `null`。证据在 `valid_until` 当刻仍有效，事件与告警时间不参与时效计算。其他版本、额外键和范围参数均在读取前拒绝。见[原生调用和手动刷新回归](e2e/health-quality.webmcp.spec.ts)。
 
 只有 `list_incident_queue` 会按当前身份重新查询。Control Plane 的 [入口鉴权](../crates/rocketmq-sre-control-plane/src/phase1_api.rs)、[范围验证](../crates/rocketmq-sre-control-plane/src/workflow/service.rs) 和 [按租户、集群绑定的 SELECT](../crates/rocketmq-sre-control-plane/src/workflow/repository.rs) 共同约束这次读取。页面日期、搜索、状态、严重度和负责人筛选在该次读取后应用。其余 41 个工具只返回快照。两个人工入口及登录门不注册工具。
 
@@ -22,8 +26,8 @@
 
 | 路由 | 工具或处置 | 页面、数据来源及输出 | 约束与人工操作 |
 | --- | --- | --- | --- |
-| `/` | `get_duty_overview` | OverviewPage / DutyQueue；用页面已授权的调查、事件与聚合状态，返回待跟进数、补证数、最近观测时间。 | 保留待补证优先、组内更新时间排序和 8 条可见上限；单来源失败时相应计数未知。 |
-| `/incidents` | `list_incident_queue` | WorkflowPages::IncidentsPage；保留现有 listIncidents、页面日期和过滤器，最多 25 项，输出 id、severity、status、updated_at、partial、stale，以及队列的 observed_at、partial、has_more。 | 既有工具；不要静默扩大筛选口径或分页披露范围。 |
+| `/` | `get_duty_overview` | OverviewPage / DutyQueue；用页面已授权的调查、事件与聚合状态，返回待跟进数、补证数、最近观测时间。 | 保留待补证优先和 8 条可见上限。单来源失败时相应计数未知。旧接口回退时事件行的 `diagnosis` 单列修订数、诊断标记、来源覆盖和时效；未加载的摘要保留空值。 |
+| `/incidents` | `list_incident_queue` | WorkflowPages::IncidentsPage；使用当前授权页的值班摘要和页面筛选，旧接口缺少摘要时保留未知。最多返回 25 项。 | 默认 v1 返回布尔质量标志，显式选择 v2 可读取空值和缺口。两个版本复用同一授权、分页、筛选和取消逻辑。 |
 | `/incidents/:incidentId` | `get_incident_summary` | WorkflowPages::IncidentDetailPage；getIncident / getIncidentTopology，输出当前事件状态、严重度、修订、证据计数及时间线中通知尝试数（HTTP 受理、失败、等待重试、未核实）。 | 在当前事件范围内，签名回执及人工接手按各自关联的投递 ID 去重计数。诊断、确认和升级由人触发。  当前页交班返回版本、检查与接手时间、诊断及证据数量；创建、接手和更正由值班员操作。  已加载的 GitHub 工作流上下文包含运行 ID、尝试、阶段、结论、来源及接收时间，保留截断标记。 工作流和部署关联各取前五条并标示截断，后者含签名事件、目标镜像前后观测及同制品健康对照。 对于已绑定确切 Topic 的事件，`nameserver_route_history` 提供工作区起止时间、比较状态、历史样本与节点数、截断标记及保留范围。`latest_historical` 是窗内最后一次采样，`current` 单列近期采样。两者各提供证据 ID、实际观测时间及至多四个节点的逻辑标识、代际、发布时间、采样时间、Broker 刷新区间和端点数，并标明剩余节点是否截断。 |
 | `/incidents/:incidentId/postmortem` | `get_postmortem_inputs` | PostmortemPages；从已读 getIncident 提取状态、证据数、诊断修订数。 | 无草稿也可查看输入是否齐备；创建草稿由人发起。 |
 | `/postmortems/:postmortemId` | `get_postmortem_status` | PostmortemPages；getPostmortem 投影复盘状态、修订号、行动项数。 | 编辑、发布与归档保留人工操作；不返回操作笔记原文。 |

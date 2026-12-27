@@ -104,7 +104,9 @@ it("follows the duty workflow and reads only the authorized incident and evidenc
   expect(incidents).toHaveBeenCalledTimes(1);
 
   await user.click(screen.getByRole("link", { name: "Incident inbox" }));
-  expect(await invoke(await active("list_incident_queue"))).toMatchObject({
+  const queue = await active("list_incident_queue");
+  await expect(invoke(queue)).rejects.toThrow("The scoped incident queue is unavailable.");
+  expect(await queue.execute({ version: "v2" }, { signal: new AbortController().signal })).toMatchObject({
     incidents: phase1Incidents.items.map(({ incident: { id } }) => expect.objectContaining({ id })),
   });
   await expect(invoke(overview)).rejects.toMatchObject({ name: "AbortError" });

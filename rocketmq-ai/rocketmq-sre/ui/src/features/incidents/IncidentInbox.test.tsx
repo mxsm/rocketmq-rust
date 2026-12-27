@@ -156,6 +156,20 @@ describe("duty incident summaries", () => {
     const tool = registerTool.mock.calls.at(-1)![0];
     await expect(tool.execute({}, { signal: new AbortController().signal }))
       .rejects.toThrow("The scoped incident queue is unavailable.");
+    const result = await tool.execute({ version: "v2" }, { signal: new AbortController().signal });
+    expect(result).toMatchObject({
+      schema_version: "rocketmq-sre.incident-queue.v2",
+      // Filtering the two out-of-scope rows marks the envelope incomplete.
+      observed_at: batch.observed_at, partial: true, has_more: false,
+      incidents: expect.arrayContaining([
+        expect.objectContaining({ revision_count: 2, partial: false, stale: false, coverage_partial: false }),
+        expect.objectContaining({ revision_count: 0, partial: null, stale: null, source_gaps: ["no_diagnosis"] }),
+        expect.objectContaining({ id: "missing", revision_count: null, partial: null, stale: null, source_gaps: ["summary_missing"] }),
+        expect.objectContaining({ id: "gap", revision_count: null, source_gaps: ["unverified"] }),
+      ]),
+    });
+    expect(JSON.stringify(result)).not.toContain("internal-only");
+    expect(JSON.stringify(result)).not.toMatch(/"id":"(wrong|foreign)"/);
     expect(listIncidents).not.toHaveBeenCalled();
     expect(getIncident).not.toHaveBeenCalled();
   });
@@ -282,7 +296,7 @@ describe("incident queue", () => {
     expect(screen.getByRole("combobox", { name: "Status" })).toHaveValue("diagnosing");
     expect(screen.getByRole("combobox", { name: /Incident update date/ })).toHaveValue("2026-07-27");
     const tool = registerTool.mock.calls.at(-1)![0];
-    expect(await tool.execute({}, { signal: new AbortController().signal })).toMatchObject({
+    expect(await tool.execute({ version: "v2" }, { signal: new AbortController().signal })).toMatchObject({
       has_more: false,
       incidents: [{ id: last.items[0].incident.id }],
     });
@@ -382,8 +396,10 @@ describe("incident queue", () => {
     expect(screen.getByText(/All dates · Asia\/Shanghai/)).toBeVisible();
     expect(screen.getByText(/Last successful read/)).toHaveTextContent("16:42");
     expect(within(rows[0]).getByText("16:42")).toBeInTheDocument();
-    expect(within(rows[0]).getByText("Partial evidence")).toBeInTheDocument();
-    expect(within(rows[1]).getByText("Stale evidence")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("Partial diagnosis")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("Evidence expiry unknown")).toBeInTheDocument();
+    expect(within(rows[1]).getByText("Evidence quality unknown")).toBeInTheDocument();
+    expect(screen.queryByText("Stale evidence")).not.toBeInTheDocument();
     expect(within(rows[1]).getByText("04:10")).toBeInTheDocument();
     const dates = screen.getByRole("combobox", {
       name: /Incident update date/,
@@ -422,13 +438,17 @@ describe("incident queue", () => {
     );
     expect(registerTool.mock.calls[0][1].signal.aborted).toBe(true);
     const tool = registerTool.mock.calls.at(-1)![0];
-    const result = await tool.execute({}, call);
+    await expect(tool.execute({ version: "v3" }, call)).rejects.toThrow("version");
+    await expect(tool.execute({ version: "v2", limit: 100 }, call)).rejects.toThrow("empty object");
+    await expect(tool.execute({}, call)).rejects.toThrow("The scoped incident queue is unavailable.");
+    const result = await tool.execute({ version: "v2" }, call);
     expect(result).toMatchObject({
       incidents: [
         {
           id: phase1Incidents.items[0].incident.id,
           severity: "critical",
           partial: true,
+          stale: null,
         },
       ],
     });
@@ -451,7 +471,7 @@ describe("incident queue", () => {
           finish = resolve;
         }),
     );
-    const pending = tool.execute({}, call);
+    const pending = tool.execute({ version: "v2" }, call);
     identity = "tenant/operator-b/cluster";
     view.rerender(page());
     const aborted = expect(pending).rejects.toMatchObject({
@@ -484,14 +504,16 @@ describe("incident queue", () => {
   it("returns the visible queue in order and flags the 25-row cutoff independently of partial data", async () => {
     vi.stubGlobal("isSecureContext", true);
     Object.defineProperty(document, "modelContext", { configurable: true, value: { registerTool } });
-    const records = structuredClone(phase1Incidents);
-    records.partial = false;
+    const records = dutyPage();
+    records.items[0].diagnosis_summary!.latest_diagnosis_partial = true;
     records.items = Array.from({ length: 26 }, (_, i) => {
-      const view = structuredClone(records.items[i % 2]);
+      const view = structuredClone(records.items[0]);
+      view.incident = structuredClone(phase1Incidents.items[i % 2].incident);
       view.incident.id = "incident-" + i;
       return view;
     });
-    listIncidents.mockResolvedValue(records);
+    api.listDutyIncidents = listDutyIncidents;
+    listDutyIncidents.mockResolvedValue(records);
     render(page());
     await screen.findAllByRole("listitem");
     const links = screen.getAllByRole("link", { name: /View incident/ });
@@ -507,9 +529,14 @@ describe("incident queue", () => {
         status: expect.any(String),
         severity: expect.any(String),
         updated_at: expect.any(String),
-        partial: expect.any(Boolean),
-        stale: expect.any(Boolean),
+        partial: true,
+        stale: false,
       })),
     });
+    expect(screen.getAllByText("Partial diagnosis")).toHaveLength(26);
+    expect(await tool.execute({ version: "v1" }, { signal: new AbortController().signal })).toEqual(result);
+    const optIn = await tool.execute({ version: "v2" }, { signal: new AbortController().signal });
+    expect(optIn).toMatchObject({ partial: false, has_more: true });
+    expect(optIn).toHaveProperty("incidents.length", 25);
   });
 });
