@@ -13935,6 +13935,8 @@ export interface operations {
         parameters: {
             query: {
                 cluster_id: components["parameters"]["ClusterId"];
+                cursor?: string;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -13997,6 +13999,8 @@ export interface operations {
         parameters: {
             query: {
                 cluster_id: components["parameters"]["ClusterId"];
+                cursor?: string;
+                limit?: number;
             };
             header?: never;
             path?: never;

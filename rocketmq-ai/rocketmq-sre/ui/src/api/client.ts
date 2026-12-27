@@ -544,6 +544,7 @@ export interface SreApi extends KnowledgeSreApi {
   listIncidents: (
     clusterId: string,
     signal?: AbortSignal,
+    options?: WorkflowListOptions,
   ) => Promise<CollectionEnvelope<IncidentView>>;
   getIncident: (
     id: string,
@@ -907,10 +908,14 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
         input,
         signal,
       ),
-    listIncidents: async (clusterId, signal) =>
+    listIncidents: async (clusterId, signal, options) =>
       collection(
         await get<CollectionEnvelope<IncidentView> | IncidentView[]>(
-          apiQuery("/v1/incidents", { cluster_id: clusterId }),
+          apiQuery("/v1/incidents", {
+            cluster_id: clusterId,
+            cursor: options?.cursor,
+            limit: options?.limit?.toString(),
+          }),
           signal,
         ),
       ),

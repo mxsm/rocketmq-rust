@@ -11,6 +11,27 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("incident pagination", () => {
+  it("keeps the legacy query and forwards only explicit page options", async () => {
+    const cursor = "67fda870-8e3f-45e5-9a7d-05b17f92e061";
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify({
+        items: [], next_cursor: cursor, partial: true, warnings: [], observed_at: "2026-12-01T10:00:00Z",
+      })),
+    );
+    const api = createHttpSreApi();
+    const { signal } = new AbortController();
+    const first = await api.listIncidents("cluster/id", signal);
+    expect(first).toMatchObject({ next_cursor: cursor, partial: true });
+    await api.listIncidents("cluster/id", signal, { cursor, limit: 50 });
+    const urls = fetchMock.mock.calls.map(([input]) => new URL(String(input), "http://localhost"));
+    expect(urls[0].pathname).toBe("/v1/incidents");
+    expect(Object.fromEntries(urls[0].searchParams)).toEqual({ cluster_id: "cluster/id" });
+    expect(Object.fromEntries(urls[1].searchParams)).toEqual({ cluster_id: "cluster/id", cursor, limit: "50" });
+    expect(fetchMock.mock.calls.every(([, init]) => init?.signal === signal)).toBe(true);
+  });
+});
+
 describe("stateLabel", () => {
   it("uses bounded run discovery filters and closed control endpoints with the caller's AbortSignal", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { headers: { "Content-Type": "application/json" } }));
