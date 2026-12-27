@@ -1840,7 +1840,7 @@ impl Connection {
     ///
     /// # Returns
     ///
-    /// - `true`: Connection is `Healthy` and operational
+    /// - `true` if the current state is `Healthy`. A subsequent send can still fail.
     /// - `false`: Connection is `Degraded` or `Closed`
     ///
     /// # Note
@@ -1859,7 +1859,7 @@ impl Connection {
     /// // Do this instead:
     /// match connection.send_command(cmd).await {
     ///     Ok(()) => { /* success */ }
-    ///     Err(e) => { /* connection automatically marked as degraded */ }
+    ///     Err(_error) => { /* Handle the error. Frame validation can fail without changing the connection state. */ }
     /// }
     /// ```
     #[inline]
