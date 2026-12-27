@@ -629,7 +629,9 @@ pub trait ConsumerOffsetControl: Send + Sync {
     /// * `interval_millis` - The new auto-commit interval in milliseconds.
     async fn set_auto_commit_interval_millis(&self, interval_millis: u64);
 
-    /// Queries the broker for all [`MessageQueue`]s belonging to the specified topic.
+    /// Resolves subscription queues from the topic route. The default client checks
+    /// the route cache before requesting an update from the NameServer.
+    /// Ordinary topics include only readable queues. Static topics use mapped queues.
     ///
     /// This function does not block the calling thread.
     ///
@@ -639,8 +641,7 @@ pub trait ConsumerOffsetControl: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if the topic does not exist, if the name server is unreachable,
-    /// or if the consumer is not in the running state.
+    /// Returns an error if the consumer is not running, its client is unavailable, or no subscription queues can be resolved.
     async fn fetch_message_queues(&self, topic: &str) -> crate::ClientResult<Vec<MessageQueue>>;
 
     /// Queries the broker for the offset corresponding to the given timestamp in a queue.
