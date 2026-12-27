@@ -28,7 +28,6 @@ import { ApiError } from "@/api/client";
 import type {
   ConversationStreamEvent,
   ConversationTurnStatus,
-  IncidentView,
   ActionReadinessView,
   InspectionReport,
   InspectionTemplate,
@@ -58,6 +57,7 @@ import {
   IncidentInboxFilters,
 } from "@/features/incidents/IncidentInbox";
 import { useIncidentListTool } from "@/features/incidents/useIncidentListTool";
+import { readIncidentInbox, type InboxOrigin, type IncidentInboxRow } from "@/features/incidents/incidentQueue";
 import { IncidentHandoffPanel } from "@/features/incidents/IncidentHandoffPanel";
 import { GithubWorkflowPanel, useGithubWorkflowContext } from "@/features/release-management/GithubWorkflowContext";
 import { IncidentSummaryTool } from "@/features/incidents/IncidentSummaryTool";
@@ -79,6 +79,7 @@ import { InspectionDetailSnapshot, InspectionListSnapshot } from "@/features/rel
 import { SupervisedDiagnosisPanel } from "@/features/incidents/SupervisedDiagnosisPanel";
 import { ObjectScopeBoundary } from "@/features/scope/ObjectScopeBoundary";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
+import { useDeadlineClock } from "@/hooks/useDeadlineClock";
 import { AnswerPreviewPanel } from "@/features/investigations/AnswerPreviewPanel";
 import { WorkflowSnapshot } from "@/features/investigations/WorkflowSnapshot";
 import { belongsToCluster, readySnapshot } from "@/features/investigations/workspaceSnapshots";
@@ -1146,15 +1147,18 @@ export function IncidentsPage() {
 }
 
 function ScopedIncidentInbox({ reopen }: { reopen: () => void }) {
-  const { api } = useSreData();
+  const { api, demoMode } = useSreData();
   const { status: authStatus, session } = useAuth();
   const scope = useClusterScope();
   const workspace = useWorkspaceScope();
   const m = useIncidentInboxMessages();
   const { locale, timeZone, formatDateTime } = useOperatorPreferences();
   const [cursors, setCursors] = useState<string[]>([]);
+  // Pin the first successful read without changing load identity or triggering a second request.
+  const origin = useRef<InboxOrigin | undefined>(undefined);
   const cursor = cursors.at(-1);
   const [denied, setDenied] = useState<ApiError>();
+  const [invalidSnapshot, setInvalidSnapshot] = useState(false);
   const [filters, setFilters] = useState<IncidentFilters>({
     severity: "all",
     status: "all",
@@ -1189,17 +1193,22 @@ function ScopedIncidentInbox({ reopen }: { reopen: () => void }) {
       if (!allowed) {
         throw new ApiError(403, "cluster_not_allowed", "Incident scope is unavailable.");
       }
-      const request = cursor
-        ? api.listIncidents(scope.clusterId, signal, { cursor, limit: 50 })
-        : api.listIncidents(scope.clusterId, signal);
+      const request = readIncidentInbox(api, scope.clusterId, signal, origin.current, cursor);
       const result = await request.catch((error: unknown) => {
         // A tool read can also be the first request to observe revocation.
         if (!signal.aborted && error instanceof ApiError &&
           (error.status === 401 || error.status === 403)) {
           setDenied(error);
         }
+        if (!signal.aborted && error instanceof ApiError && error.status === 409) {
+          setInvalidSnapshot(true);
+        }
         throw error;
       });
+      signal.throwIfAborted();
+      origin.current ??= result.expires_at
+        ? { kind: "duty", firstCursor: result.first_cursor ?? undefined }
+        : { kind: "legacy" };
       const items = result.items.filter(
         ({ incident }) =>
           incident.tenant_id === tenantId &&
@@ -1215,19 +1224,22 @@ function ScopedIncidentInbox({ reopen }: { reopen: () => void }) {
   );
   const resource = useAsyncResource(load);
   const error = denied ?? resource.error;
-  const envelope = error ? undefined : resource.data;
+  const expires = resource.data?.expires_at;
+  const checkedAt = useDeadlineClock([expires]);
+  const expired = invalidSnapshot || (!!expires && Date.parse(expires) <= checkedAt);
+  const envelope = error || expired ? undefined : resource.data;
   const offered = envelope?.next_cursor;
-  const next = offered && !cursors.includes(offered) ? offered : undefined;
+  const next = offered && offered !== envelope?.first_cursor && !cursors.includes(offered) ? offered : undefined;
   const incomplete = !next && Boolean(offered || envelope?.partial);
   const pageOnly = Boolean(cursor || next || incomplete);
-  const progress = useWorkflowProgress(allowed && !denied ? scope.clusterId : "", resource.reload);
+  const progress = useWorkflowProgress(allowed && !denied && !expired ? scope.clusterId : "", resource.reload);
   const selectVisible = useCallback(
-    (items: IncidentView[]) =>
+    (items: IncidentInboxRow[]) =>
       filterIncidentInbox(items, filters, day, calendar),
     [filters, day, calendar],
   );
   useIncidentListTool(
-    allowed && !error ? workspace.scopeKey : undefined,
+    allowed && !error && !expired && (demoMode || envelope) ? workspace.scopeKey : undefined,
     load,
     selectVisible,
   );
@@ -1279,12 +1291,17 @@ function ScopedIncidentInbox({ reopen }: { reopen: () => void }) {
     />
   );
 
-  if (denied) {
+  if (denied || expired) {
     return (
       <div className="page incident-inbox-page">
         <h1>{m.incidents}</h1>
         {clusterSelect}
-        <DataState loading={false} empty={false} error={denied} onRetry={reopen} />
+        {denied
+          ? <DataState loading={false} empty={false} error={denied} onRetry={reopen} />
+          : <div className="incident-inbox-controls">
+              <span role="status">{m.snapshotExpired}</span>
+              <Button size="sm" variant="outline" onClick={reopen}>{m.refresh}</Button>
+            </div>}
       </div>
     );
   }
@@ -1332,8 +1349,8 @@ function ScopedIncidentInbox({ reopen }: { reopen: () => void }) {
             {incomplete && <strong>{m.incomplete}</strong>}
           </div>
           <div className="incident-inbox-controls-meta">
-            {incomplete && (
-              <Button size="sm" variant="outline" disabled={resource.loading} onClick={resource.reload}>
+            {(incomplete || expires) && (
+              <Button size="sm" variant="outline" disabled={resource.loading} onClick={expires ? reopen : resource.reload}>
                 {m.refresh}
               </Button>
             )}

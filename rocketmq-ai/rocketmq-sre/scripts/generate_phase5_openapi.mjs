@@ -14,7 +14,7 @@ import { extendExecutionObservation } from "./openapi/execution_observation.mjs"
 import { extendKnowledge } from "./openapi/knowledge.mjs";
 import { extendCapabilityQuality } from "./openapi/capability_quality.mjs";
 import { extendInvestigationRunContracts, extendInvestigationRunTransport } from "./openapi/investigation_run.mjs";
-import { extendWorkflowPagination } from "./openapi/workflow_pagination.mjs";
+import { extendDutyIncidents, extendWorkflowPagination } from "./openapi/workflow_pagination.mjs";
 import { extendOperationsAnalytics } from "./openapi/operations_analytics.mjs";
 import { extendPhase5FleetAndDr } from "./openapi/phase5_fleet_dr.mjs";
 import { extendPhase5GovernanceAndFinOps } from "./openapi/phase5_governance_finops.mjs";
@@ -285,5 +285,6 @@ extendExecutionObservation({ document, readSchema: (filename) =>
 extendKnowledge({ document, readSchema: (filename) =>
   JSON.parse(readFileSync(join(root, "schemas", filename), "utf8")) });
 extendWorkflowPagination(document);
+extendDutyIncidents(document, JSON.parse(readFileSync(join(root, "schemas", "incident.schema.json"), "utf8")));
 validateDocument();
 writeFileSync(output, `${JSON.stringify(document, null, 2)}\n`);

@@ -1,21 +1,21 @@
 import { useCallback } from "react";
 
-import type { CollectionEnvelope, IncidentView } from "@/api/types";
 import { usePageTool } from "@/webmcp/usePageTool";
 
 import {
   incidentIsStale,
   latestDiagnosisIsPartial,
 } from "./incidentPresentation";
+import { summaryQuality, type IncidentInboxPage, type IncidentInboxRow } from "./incidentQueue";
 
 type ReadIncidents = (
   signal: AbortSignal,
-) => Promise<CollectionEnvelope<IncidentView>>;
+) => Promise<IncidentInboxPage>;
 
 export function useIncidentListTool(
   scopeKey: string | undefined,
   read: ReadIncidents,
-  selectVisible: (items: IncidentView[]) => IncidentView[],
+  selectVisible: (items: IncidentInboxRow[]) => IncidentInboxRow[],
 ) {
   const readQueue = useCallback(
     async (signal: AbortSignal) => {
@@ -23,18 +23,27 @@ export function useIncidentListTool(
       signal.throwIfAborted();
       const visible = selectVisible(result.items);
       const observed = new Date(result.observed_at);
+      const now = Date.now();
+      if (result.expires_at && Date.parse(result.expires_at) <= now) throw new Error("Snapshot expired.");
       return {
         observed_at: result.observed_at,
         partial: result.partial,
         has_more: visible.length > 25 || Boolean(result.next_cursor),
-        incidents: visible.slice(0, 25).map((view) => ({
-          id: view.incident.id,
-          status: view.incident.status,
-          severity: view.incident.severity ?? null,
-          updated_at: view.incident.updated_at,
-          partial: latestDiagnosisIsPartial(view),
-          stale: incidentIsStale(view, observed),
-        })),
+        incidents: visible.slice(0, 25).map((view) => {
+          const { partial, stale } = "diagnosis_revisions" in view
+            ? { partial: latestDiagnosisIsPartial(view), stale: incidentIsStale(view, observed) }
+            : summaryQuality(view, now);
+          // v1 cannot represent an unknown quality flag.
+          if (partial === null || stale === null) throw new Error("Evidence quality unavailable.");
+          return {
+            id: view.incident.id,
+            status: view.incident.status,
+            severity: view.incident.severity ?? null,
+            updated_at: view.incident.updated_at,
+            partial,
+            stale,
+          };
+        }),
       };
     },
     [read, selectVisible],

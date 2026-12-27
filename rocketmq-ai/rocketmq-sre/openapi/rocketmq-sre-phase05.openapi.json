@@ -16909,6 +16909,123 @@
           }
         }
       }
+    },
+    "/v1/operations/duty-queue/incidents": {
+      "get": {
+        "operationId": "listDutyIncidents",
+        "summary": "Read authorized incidents and their diagnosis summaries in one snapshot",
+        "description": "Reuse the opaque cursor within the same authorized scope and page size. Discard expired or revoked snapshots. A null summary leaves revision count and evidence quality unknown.",
+        "security": [
+          {
+            "oidc": [
+              "rocketmq:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClusterId"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bounded incident snapshot with nullable diagnosis summaries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DutyIncidentPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Snapshot unavailable. Start a new read without a cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -49929,6 +50046,382 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "Incident": {
+        "description": "Versioned incident aggregate used by the diagnosis workflow.",
+        "properties": {
+          "cluster_id": {
+            "$ref": "#/components/schemas/Incident__ClusterId"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hypotheses": {
+            "items": {
+              "$ref": "#/components/schemas/Incident__Hypothesis"
+            },
+            "type": "array"
+          },
+          "id": {
+            "$ref": "#/components/schemas/Incident__IncidentId"
+          },
+          "last_alert_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "occurrence_count": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reopened_from_incident_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Incident__IncidentId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resource": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Incident__AlertSeverity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/Incident__IncidentStatus"
+          },
+          "symptom_family": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tenant_id": {
+            "$ref": "#/components/schemas/Incident__TenantId"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "tenant_id",
+          "cluster_id",
+          "title",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "Incident",
+        "type": "object"
+      },
+      "Incident__AlertSeverity": {
+        "description": "Stable alert severity independent of an upstream provider's spelling.",
+        "enum": [
+          "info",
+          "warning",
+          "error",
+          "critical"
+        ],
+        "type": "string"
+      },
+      "Incident__ClusterId": {
+        "description": "Internal identifier for an onboarded cluster.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "Incident__DiagnosticEvidence": {
+        "description": "Evidence linked to a hypothesis with an explicit rationale.",
+        "properties": {
+          "confidence_percent": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "evidence_id": {
+            "$ref": "#/components/schemas/Incident__EvidenceId"
+          },
+          "rationale": {
+            "type": "string"
+          },
+          "relation": {
+            "$ref": "#/components/schemas/Incident__EvidenceRelation"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "relation",
+          "rationale",
+          "confidence_percent"
+        ],
+        "type": "object"
+      },
+      "Incident__EvidenceId": {
+        "description": "Stable identifier for an evidence snapshot.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "Incident__EvidenceRelation": {
+        "description": "Whether a piece of evidence supports or contradicts a hypothesis.",
+        "enum": [
+          "supports",
+          "contradicts"
+        ],
+        "type": "string"
+      },
+      "Incident__Hypothesis": {
+        "description": "Explainable diagnostic hypothesis with supporting and counter-evidence.",
+        "properties": {
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/Incident__DiagnosticEvidence"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "missing_evidence": {
+            "description": "Evidence that must still be collected before this hypothesis can be\npromoted from an inconclusive state.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "statement": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/Incident__HypothesisStatus"
+          }
+        },
+        "required": [
+          "id",
+          "statement",
+          "status"
+        ],
+        "type": "object"
+      },
+      "Incident__HypothesisStatus": {
+        "description": "Evaluation state for a diagnostic hypothesis.",
+        "enum": [
+          "proposed",
+          "supported",
+          "rejected",
+          "inconclusive"
+        ],
+        "type": "string"
+      },
+      "Incident__IncidentId": {
+        "description": "Stable identifier for an SRE incident.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "Incident__IncidentStatus": {
+        "description": "Phase 00 incident lifecycle.",
+        "enum": [
+          "new",
+          "collecting",
+          "diagnosing",
+          "needs_evidence",
+          "monitoring",
+          "resolved",
+          "escalated"
+        ],
+        "type": "string"
+      },
+      "Incident__TenantId": {
+        "description": "Stable tenant boundary identifier.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "DutyDiagnosisSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "revision_count",
+          "latest_diagnosis_partial",
+          "observed_at",
+          "valid_until",
+          "source_gaps"
+        ],
+        "properties": {
+          "revision_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Zero confirms no revisions. Null means the count could not be verified."
+          },
+          "latest_diagnosis_partial": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Quality of the highest revision. Null means unknown or expired."
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Oldest verified observation cited by the latest diagnosis."
+          },
+          "valid_until": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inclusive freshness deadline for the evidence, independent of snapshot expiry."
+          },
+          "source_gaps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "DutyIncidentRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "incident",
+          "diagnosis_summary"
+        ],
+        "properties": {
+          "incident": {
+            "$ref": "#/components/schemas/Incident"
+          },
+          "diagnosis_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DutyDiagnosisSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "DutyIncidentPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "observed_at",
+          "expires_at",
+          "next_cursor",
+          "partial",
+          "warnings",
+          "items"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "rocketmq-sre.duty-incidents.v1"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "Snapshot truncation, independent of diagnosis quality."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "items": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/DutyIncidentRow"
+            }
+          },
+          "first_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque cursor to replay the first page of this frozen snapshot. Omitting the request cursor starts a new snapshot."
           }
         }
       }

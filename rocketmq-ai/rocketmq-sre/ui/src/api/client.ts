@@ -21,6 +21,7 @@ import type {
   ClusterSummary,
   ClusterForecastReport,
   CollectionEnvelope,
+  DutyIncidentPage,
   AnswerInvestigationPreview,
   CreateInvestigationRequest,
   ConversationView,
@@ -546,6 +547,11 @@ export interface SreApi extends KnowledgeSreApi {
     signal?: AbortSignal,
     options?: WorkflowListOptions,
   ) => Promise<CollectionEnvelope<IncidentView>>;
+  listDutyIncidents?: (
+    clusterId: string,
+    signal?: AbortSignal,
+    options?: WorkflowListOptions,
+  ) => Promise<DutyIncidentPage>;
   getIncident: (
     id: string,
     signal?: AbortSignal,
@@ -908,6 +914,25 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
         input,
         signal,
       ),
+    listDutyIncidents: async (clusterId, signal, options) => {
+      const { cursor, limit } = options ?? {};
+      if ((cursor !== undefined && !cursor.startsWith("duty.")) ||
+        (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 200))) {
+        throw new ApiError(400, "invalid_request", "Invalid duty queue page.");
+      }
+      const page = await get<DutyIncidentPage>(
+        apiQuery("/v1/operations/duty-queue/incidents", { cluster_id: clusterId, cursor, limit: limit?.toString() }),
+        signal,
+      );
+      if (page?.schema_version !== "rocketmq-sre.duty-incidents.v1" ||
+        !Number.isFinite(Date.parse(page.observed_at)) || !Number.isFinite(Date.parse(page.expires_at)) ||
+        (page.first_cursor != null && (typeof page.first_cursor !== "string" || !page.first_cursor.startsWith("duty."))) ||
+        (page.next_cursor !== null && (typeof page.next_cursor !== "string" || !page.next_cursor.startsWith("duty."))) ||
+        typeof page.partial !== "boolean" || !Array.isArray(page.items)) {
+        throw new ApiError(502, "source_unavailable", "Invalid duty queue response.");
+      }
+      return page;
+    },
     listIncidents: async (clusterId, signal, options) =>
       collection(
         await get<CollectionEnvelope<IncidentView> | IncidentView[]>(

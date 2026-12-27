@@ -616,6 +616,10 @@ export interface IncidentView {
   diagnosis_revisions: DiagnosisRevision[];
 }
 
+export type DutyDiagnosisSummary = ApiSchemas["DutyDiagnosisSummary"];
+export type DutyIncidentRow = ApiSchemas["DutyIncidentRow"];
+export type DutyIncidentPage = ApiSchemas["DutyIncidentPage"];
+
 export type InspectionTemplate = ApiSchemas["InspectionTemplate"];
 
 export type InspectionStatus =

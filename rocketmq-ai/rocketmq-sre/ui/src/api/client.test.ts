@@ -12,6 +12,38 @@ afterEach(() => {
 });
 
 describe("incident pagination", () => {
+  it("reads scoped duty pages with opaque cursors and rejects mixed protocols", async () => {
+    const cursor = "duty.opaque+/=";
+    const page = {
+      schema_version: "rocketmq-sre.duty-incidents.v1",
+      items: [], first_cursor: "duty.start", next_cursor: cursor, partial: false, warnings: [],
+      observed_at: "2026-12-01T10:00:00Z", expires_at: "2026-12-01T10:05:00Z",
+    };
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify(page)),
+    );
+    const read = createHttpSreApi().listDutyIncidents!;
+    const { signal } = new AbortController();
+    expect(await read("cluster/id", signal)).toEqual(page);
+    await read("cluster/id", signal, { cursor, limit: 200 });
+    for (const options of [{ limit: 0 }, { limit: 201 }, { cursor: "legacy" }]) {
+      await expect(read("cluster/id", signal, options)).rejects.toMatchObject({ status: 400 });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const url = new URL(String(fetchMock.mock.calls[1][0]), "http://localhost");
+    expect(url.pathname).toBe("/v1/operations/duty-queue/incidents");
+    expect(Object.fromEntries(url.searchParams)).toEqual({ cluster_id: "cluster/id", cursor, limit: "200" });
+    expect(fetchMock.mock.calls[1][1]?.signal).toBe(signal);
+    page.next_cursor = "legacy";
+    await expect(read("cluster/id", signal)).rejects.toMatchObject({ status: 502 });
+    page.next_cursor = cursor;
+    page.first_cursor = "legacy";
+    await expect(read("cluster/id", signal)).rejects.toMatchObject({ status: 502 });
+    page.first_cursor = "duty.start";
+    page.schema_version = "invalid";
+    await expect(read("cluster/id", signal)).rejects.toMatchObject({ status: 502 });
+  });
+
   it("keeps the legacy query and forwards only explicit page options", async () => {
     const cursor = "67fda870-8e3f-45e5-9a7d-05b17f92e061";
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>

@@ -1,6 +1,6 @@
 import { expect, test, type JSHandle, type Page } from "@playwright/test";
 import { DEMO_CLUSTER_ID, DEMO_TENANT_ID, phase1Assets, phase1Conversations, phase1Inspections, phase1Investigations, phase1Topology } from "../src/data/phase1Demo";
-import { correlationId, executionId, incidentId, installWebMcpData, planId, postmortemId, routeUrl } from "./fixtures/webmcpData";
+import { correlationId, dutyPage, dutyPath, executionId, incidentId, installWebMcpData, planId, postmortemId, routeUrl } from "./fixtures/webmcpData";
 import { run as savedRun, runList, runControls, runEvents } from "./fixtures/investigationRunData";
 import { investigation as savedInvestigation, oidcUser } from "./fixtures/evidenceData";
 import { demoOperationsReport, demoShiftHandoff } from "../src/data/phase2OperationsDemo";
@@ -240,7 +240,9 @@ for (const [route, name, expected, mode] of cases) {
       }
       for (const value of Object.values(snapshot)) if (Array.isArray(value)) expect(value.length).toBeLessThanOrEqual(25);
       if (name === "list_incident_queue") {
-        expect(result.calls).toEqual(["/v1/incidents?cluster_id=" + DEMO_CLUSTER_ID]);
+        expect(result.calls).toEqual(["/v1/operations/duty-queue/incidents?cluster_id=" + DEMO_CLUSTER_ID + "&cursor=duty.start&limit=50"]);
+        await expect(page.locator(".incident-inbox-counts span:last-child b").filter({ hasText: /^2$/ })).toBeVisible();
+        expect(http.calls.filter(call => call.url.pathname.startsWith("/v1/incidents/"))).toHaveLength(0);
         const ids = await page.locator(".incident-inbox-detail").evaluateAll(links => links.map(el => new URL((el as HTMLAnchorElement).href).pathname.split("/").at(-1)));
         expect(snapshot.incidents.map((row: { id: string }) => row.id)).toEqual(ids);
       } else {
@@ -422,7 +424,7 @@ test("an operator losing the selected cluster cannot receive a pending HTTP queu
     await page.goto(routeUrl("/incidents", true));
     await expect(page.locator(".incident-inbox-detail")).toHaveCount(2);
     await waitForTool(page, "list_incident_queue");
-    const hold = http.holdNext(call => call.url.pathname === "/v1/incidents");
+    const hold = http.holdNext(call => call.url.pathname === "/v1/operations/duty-queue/incidents");
     const call = page.evaluate(async () => {
       const mc = (document as ToolDocument).modelContext;
       const [tool] = await mc.getTools();
@@ -440,6 +442,37 @@ test("an operator losing the selected cluster cannot receive a pending HTTP queu
 });
 
 test.describe("manual pages without browser support", () => {
+  for (const [locale, width, none, unknown] of [
+    ["zh-CN", 390, "尚无修订", "修订数未知"],
+    ["en-US", 1280, "No revisions", "Revision count unknown"],
+  ] as const) {
+    test(`incident summaries distinguish two revisions, zero and unknown in ${locale}`, async ({ page, baseURL }) => {
+      await page.setViewportSize({ width, height: 844 });
+      const http = await installWebMcpData(page, baseURL!, locale);
+      try {
+        const snapshot = dutyPage();
+        const [first, second] = snapshot.items;
+        await page.route("**" + dutyPath + "?*", route => route.fulfill({ json: {
+          ...snapshot, items: [first,
+            { incident: second.incident, diagnosis_summary: { revision_count: 0, latest_diagnosis_partial: null,
+              observed_at: null, valid_until: null, source_gaps: ["no_diagnosis"] } },
+            { incident: { ...second.incident, id: "30000000-0000-4000-8000-000000000099" }, diagnosis_summary: null }],
+        }}));
+        await page.goto(routeUrl("/incidents", true));
+        const counts = page.locator(".incident-inbox-counts span:last-child");
+        await expect(counts).toHaveCount(3);
+        await expect(counts.filter({ hasText: none }).locator("b")).toHaveText("0");
+        await expect(counts.getByText("2", { exact: true })).toBeVisible();
+        await expect(counts.filter({ hasText: unknown })).toBeVisible();
+        expect(http.calls.filter(call => call.url.pathname.startsWith("/v1/incidents/"))).toHaveLength(0);
+        const link = page.locator(".incident-inbox-detail").first();
+        await link.focus();
+        await page.keyboard.press("Enter");
+        await expect(page).toHaveURL(/\/incidents\/[a-f0-9-]+/);
+      } finally { await http.dispose(); }
+    });
+  }
+
   for (const [route, name, ,mode] of cases) {
     test(name + " keeps its desktop route usable", async ({ page, baseURL }) => {
       const http = await installWebMcpData(page, baseURL!);

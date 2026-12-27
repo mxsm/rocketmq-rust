@@ -19,6 +19,7 @@ mod conversation_repository;
 #[cfg(test)]
 mod conversation_repository_tests;
 mod diagnosis_confirmation;
+pub(crate) mod duty;
 mod event_entry_model;
 mod event_entry_repository;
 #[cfg(test)]

@@ -3264,6 +3264,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/operations/duty-queue/incidents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read authorized incidents and their diagnosis summaries in one snapshot
+         * @description Reuse the opaque cursor within the same authorized scope and page size. Discard expired or revoked snapshots. A null summary leaves revision count and evidence quality unknown.
+         */
+        get: operations["listDutyIncidents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -13190,6 +13210,125 @@ export interface components {
             truncated: boolean;
             points: components["schemas"]["NameserverRouteHistoryPoint"][];
             current: components["schemas"]["NameserverRouteHistoryPoint"] | null;
+        };
+        /**
+         * Incident
+         * @description Versioned incident aggregate used by the diagnosis workflow.
+         */
+        Incident: {
+            cluster_id: components["schemas"]["Incident__ClusterId"];
+            /** Format: date-time */
+            created_at: string;
+            fingerprint?: string | null;
+            hypotheses?: components["schemas"]["Incident__Hypothesis"][];
+            id: components["schemas"]["Incident__IncidentId"];
+            /** Format: date-time */
+            last_alert_at?: string | null;
+            /**
+             * Format: uint32
+             * @default 0
+             */
+            occurrence_count: number;
+            owner?: string | null;
+            reopened_from_incident_id?: components["schemas"]["Incident__IncidentId"] | null;
+            resource?: string | null;
+            severity?: components["schemas"]["Incident__AlertSeverity"] | null;
+            status: components["schemas"]["Incident__IncidentStatus"];
+            symptom_family?: string | null;
+            tenant_id: components["schemas"]["Incident__TenantId"];
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /**
+         * @description Stable alert severity independent of an upstream provider's spelling.
+         * @enum {string}
+         */
+        Incident__AlertSeverity: "info" | "warning" | "error" | "critical";
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        Incident__ClusterId: string;
+        /** @description Evidence linked to a hypothesis with an explicit rationale. */
+        Incident__DiagnosticEvidence: {
+            /** Format: uint8 */
+            confidence_percent: number;
+            evidence_id: components["schemas"]["Incident__EvidenceId"];
+            rationale: string;
+            relation: components["schemas"]["Incident__EvidenceRelation"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        Incident__EvidenceId: string;
+        /**
+         * @description Whether a piece of evidence supports or contradicts a hypothesis.
+         * @enum {string}
+         */
+        Incident__EvidenceRelation: "supports" | "contradicts";
+        /** @description Explainable diagnostic hypothesis with supporting and counter-evidence. */
+        Incident__Hypothesis: {
+            evidence?: components["schemas"]["Incident__DiagnosticEvidence"][];
+            id: string;
+            /**
+             * @description Evidence that must still be collected before this hypothesis can be
+             *     promoted from an inconclusive state.
+             */
+            missing_evidence?: string[];
+            statement: string;
+            status: components["schemas"]["Incident__HypothesisStatus"];
+        };
+        /**
+         * @description Evaluation state for a diagnostic hypothesis.
+         * @enum {string}
+         */
+        Incident__HypothesisStatus: "proposed" | "supported" | "rejected" | "inconclusive";
+        /**
+         * Format: uuid
+         * @description Stable identifier for an SRE incident.
+         */
+        Incident__IncidentId: string;
+        /**
+         * @description Phase 00 incident lifecycle.
+         * @enum {string}
+         */
+        Incident__IncidentStatus: "new" | "collecting" | "diagnosing" | "needs_evidence" | "monitoring" | "resolved" | "escalated";
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        Incident__TenantId: string;
+        DutyDiagnosisSummary: {
+            /** @description Zero confirms no revisions. Null means the count could not be verified. */
+            revision_count: number | null;
+            /** @description Quality of the highest revision. Null means unknown or expired. */
+            latest_diagnosis_partial: boolean | null;
+            /** @description Oldest verified observation cited by the latest diagnosis. */
+            observed_at: string | null;
+            /** @description Inclusive freshness deadline for the evidence, independent of snapshot expiry. */
+            valid_until: string | null;
+            source_gaps: string[];
+        };
+        DutyIncidentRow: {
+            incident: components["schemas"]["Incident"];
+            diagnosis_summary: components["schemas"]["DutyDiagnosisSummary"] | null;
+        };
+        DutyIncidentPage: {
+            /** @constant */
+            schema_version: "rocketmq-sre.duty-incidents.v1";
+            /** Format: date-time */
+            observed_at: string;
+            /** Format: date-time */
+            expires_at: string;
+            next_cursor: string | null;
+            /** @description Snapshot truncation, independent of diagnosis quality. */
+            partial: boolean;
+            warnings: string[];
+            items: components["schemas"]["DutyIncidentRow"][];
+            /** @description Opaque cursor to replay the first page of this frozen snapshot. Omitting the request cursor starts a new snapshot. */
+            first_cursor?: string | null;
         };
     };
     responses: {
@@ -25910,6 +26049,85 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    listDutyIncidents: {
+        parameters: {
+            query: {
+                cluster_id: components["parameters"]["ClusterId"];
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Bounded incident snapshot with nullable diagnosis summaries */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DutyIncidentPage"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Snapshot unavailable. Start a new read without a cursor. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
             };
         };
     };

@@ -22,6 +22,7 @@ import {
   extendInvestigationRunTransport,
   INVESTIGATION_RUN_SCHEMA_FILES,
 } from "./investigation_run.mjs";
+import { extendDutyIncidents } from "./workflow_pagination.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const readSchema = (filename) =>
@@ -76,6 +77,7 @@ test("committed investigation components match the Rust-exported schemas", () =>
   const regenerated = structuredClone(published);
   extendInvestigationRunContracts({ schemas: regenerated.components.schemas, readSchema });
   extendInvestigationRunTransport({ document: regenerated });
+  extendDutyIncidents(regenerated, readSchema("incident.schema.json"));
   assert.deepEqual(
     regenerated.components.schemas,
     published.components.schemas,
@@ -137,10 +139,17 @@ test("the standalone extender preserves existing conversation contracts, line en
       join(root, "scripts/openapi/investigation_run.mjs"),
       join(temporary, "scripts/openapi/investigation_run.mjs"),
     );
-    for (const filename of Object.values(INVESTIGATION_RUN_SCHEMA_FILES)) {
+    copyFileSync(
+      join(root, "scripts/openapi/workflow_pagination.mjs"),
+      join(temporary, "scripts/openapi/workflow_pagination.mjs"),
+    );
+    for (const filename of [...Object.values(INVESTIGATION_RUN_SCHEMA_FILES), "incident.schema.json"]) {
       copyFileSync(join(root, "schemas", filename), join(temporary, "schemas", filename));
     }
     const document = existing();
+    for (const path of ["/v1/incidents", "/v1/investigations"]) {
+      document.paths[path] = { get: { parameters: [{ $ref: "#/components/parameters/ClusterId" }] } };
+    }
     document.components.schemas.ConversationStreamEvent = {
       type: "object",
       description: "existing conversation contract",
@@ -152,6 +161,11 @@ test("the standalone extender preserves existing conversation contracts, line en
     const encoded = readFileSync(output, "utf8");
     const extended = JSON.parse(encoded);
     assert.deepEqual(extended.paths["/existing"], document.paths["/existing"]);
+    assert.equal(extended.paths["/v1/operations/duty-queue/incidents"].get.operationId, "listDutyIncidents");
+    const page = extended.components.schemas.DutyIncidentPage;
+    assert(!page.required.includes("first_cursor"));
+    assert(page.required.includes("next_cursor"));
+    assert.deepEqual(page.properties.first_cursor.anyOf, [{ type: "string" }, { type: "null" }]);
     assert.ok(extended.paths["/v1/investigation-runs/{id}/events"].get);
     assert.deepEqual(
       extended.components.schemas.ConversationStreamEvent,

@@ -1,10 +1,10 @@
 import { expect, test, type JSHandle, type Page } from "@playwright/test";
 
 import { demoClusters } from "../src/data/demo";
-import { DEMO_CLUSTER_ID, DEMO_TENANT_ID, phase1Incidents } from "../src/data/phase1Demo";
+import { DEMO_CLUSTER_ID, DEMO_TENANT_ID } from "../src/data/phase1Demo";
 import { oidcUser } from "./fixtures/evidenceData";
 import { EvidenceHttpFixture } from "./fixtures/evidenceHttp";
-import { incidentId, installWebMcpData, routeUrl } from "./fixtures/webmcpData";
+import { dutyPage, dutyPath, incidentId, installWebMcpData, routeUrl } from "./fixtures/webmcpData";
 
 type Policy = {
   enabled: boolean;
@@ -74,8 +74,8 @@ for (const [tenant, allowedRoute, allowedTool, deniedRoute] of [
     const fixture = new EvidenceHttpFixture(page, baseURL!, call => {
       if (call.method === "GET" && call.url.pathname === "/v1/clusters")
         return { body: [{ ...demoClusters[0], id: DEMO_CLUSTER_ID, tenant_id: tenant }] };
-      if (call.method === "GET" && call.url.pathname === "/v1/incidents")
-        return { body: { ...phase1Incidents, items: [] } };
+      if (call.method === "GET" && call.url.pathname === dutyPath)
+        return { body: { ...dutyPage(), items: [] } };
     });
     await fixture.install(user);
     const policy = {
@@ -170,12 +170,12 @@ test("global rollback cancels an in-flight legacy incident read and preserves th
     expect(Object.keys(queue).sort()).toEqual(["has_more", "incidents", "observed_at", "partial"]);
     expect(queue.incidents.map((incident: { id: string }) => incident.id)).toContain(incidentId);
 
-    const pending = fixture.holdNext(call => call.method === "GET" && call.url.pathname === "/v1/incidents");
+    const pending = fixture.holdNext(call => call.method === "GET" && call.url.pathname === dutyPath);
     const inFlight = rejects(page, old);
     await pending.entered;
     await update({ ...initial, enabled: false });
     await expect.poll(() => names(page)).toEqual([]);
-    await expect.poll(() => fixture.aborted("/v1/incidents?")).toBe(true);
+    await expect.poll(() => fixture.aborted(dutyPath + "?")).toBe(true);
     await pending.release();
     expect(await inFlight).toBe(true);
     expect(await rejects(page, old)).toBe(true);
