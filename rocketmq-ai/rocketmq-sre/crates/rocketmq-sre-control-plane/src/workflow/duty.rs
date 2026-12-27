@@ -26,6 +26,7 @@ use uuid::Uuid;
 use crate::{ControlPlaneRequestFailure, PostgresRepository, auth::AuthContext};
 
 mod projection;
+pub(crate) mod queue;
 #[cfg(test)]
 mod tests;
 
@@ -50,6 +51,15 @@ struct DutyDiagnosisSummary {
     observed_at: Option<DateTime<Utc>>,
     valid_until: Option<DateTime<Utc>>,
     source_gaps: Vec<&'static str>,
+}
+
+impl DutyDiagnosisSummary {
+    fn expire_at(&mut self, now: DateTime<Utc>) {
+        if self.valid_until.is_some_and(|until| until < now) {
+            self.latest_diagnosis_partial = None;
+            self.source_gaps.push("evidence_stale");
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -138,11 +148,8 @@ impl Snapshot {
             .cloned()
             .collect::<Vec<_>>();
         for row in &mut items {
-            if let Some(summary) = &mut row.diagnosis_summary
-                && summary.valid_until.is_some_and(|until| until < now)
-            {
-                summary.latest_diagnosis_partial = None;
-                summary.source_gaps.push("evidence_stale");
+            if let Some(summary) = &mut row.diagnosis_summary {
+                summary.expire_at(now);
             }
         }
         Ok(DutyIncidentPage {

@@ -143,6 +143,7 @@ pub(crate) fn public_routes() -> Router<AppState> {
         .route("/v1/investigations/{id}", get(get_investigation))
         .route("/v1/investigations/{id}/promote", post(promote_investigation))
         .route("/v1/incidents", get(list_incidents).post(create_incident))
+        .route("/v1/operations/duty-queue", get(list_duty_queue))
         .route("/v1/operations/duty-queue/incidents", get(list_duty_incidents))
         .route("/v1/incidents/{id}", get(get_incident))
         .route("/v1/incidents/{id}/diagnose", post(diagnose_incident))
@@ -763,6 +764,18 @@ async fn create_incident(
         .create_incident(&auth, &request, correlation_id(&headers))
         .await
         .map(Json)
+}
+
+async fn list_duty_queue(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: Result<Query<crate::workflow::duty::queue::QueueQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<impl axum::response::IntoResponse, ControlPlaneRequestFailure> {
+    let Query(query) =
+        query.map_err(|_| ControlPlaneRequestFailure::validation("invalid_request", "invalid duty queue filters"))?;
+    let auth = state.auth.authorize(&headers, Some(query.cluster_id)).await?;
+    let page = state.workflow.duty.queue(&auth, &query).await?;
+    Ok(([(axum::http::header::CACHE_CONTROL, "private, no-store")], Json(page)))
 }
 
 async fn list_duty_incidents(

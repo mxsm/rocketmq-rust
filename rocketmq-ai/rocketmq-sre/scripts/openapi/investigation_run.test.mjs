@@ -86,6 +86,52 @@ test("committed investigation components match the Rust-exported schemas", () =>
   assert.deepEqual(regenerated.paths, published.paths);
 });
 
+test("duty queue keeps scoped first-page filters and disjoint counts separate from snapshot paging", () => {
+  const document = existing();
+  extendDutyIncidents(document, readSchema("incident.schema.json"));
+  const path = document.paths["/v1/operations/duty-queue"];
+  assert.deepEqual(Object.keys(path), ["get"]);
+  const { operationId, parameters, security, responses } = path.get;
+  assert.equal(operationId, "listDutyQueue");
+  assert.deepEqual(security, [{ oidc: ["rocketmq:read"] }]);
+  assert.deepEqual(parameters[0], { $ref: "#/components/parameters/ClusterId" });
+  assert.deepEqual(parameters.slice(1).map(({ name }) => name),
+    ["limit", "view", "mode", "from", "to", "owner", "resource", "severity", "status", "history"]);
+  const query = Object.fromEntries(parameters.slice(1).map(({ name, schema }) => [name, schema]));
+  assert.deepEqual(query.limit, { type: "integer", minimum: 1, maximum: 200 });
+  assert.equal(query.view.default, "overview");
+  assert.equal(query.mode.default, "all");
+  assert.deepEqual(query.mode.enum, ["all", "follow", "absolute", "calendar"]);
+  assert.equal(query.history.default, false);
+  for (const field of ["from", "to"]) assert.equal(query[field].format, "date-time");
+  for (const field of ["resource", "owner"]) {
+    assert.deepEqual(query[field], { type: "string", minLength: 1, maxLength: 512 });
+  }
+  assert.deepEqual(Object.keys(responses), ["200", "400", "401", "403", "503"]);
+  assert.equal(responses[200].headers["Cache-Control"].schema.const, "private, no-store");
+  assert.equal(responses[200].content["application/json"].schema.$ref, "#/components/schemas/DutyQueuePage");
+  const { DutyQueuePage: page, DutyQueueCount: count, DutyQueueRow: row } = document.components.schemas;
+  for (const schema of [page, count, row]) {
+    assert.equal(schema.additionalProperties, false);
+    assert.deepEqual(schema.required, Object.keys(schema.properties));
+  }
+  assert.equal(page.properties.items.items.$ref, "#/components/schemas/DutyQueueRow");
+  assert.equal(page.properties.counts.items.$ref, "#/components/schemas/DutyQueueCount");
+  assert.deepEqual(count.required, ["group", "carry_over", "total"]);
+  assert.deepEqual(row.properties.group, count.properties.group);
+  assert.deepEqual(row.properties.group.enum,
+    ["critical_unacked", "ack_overdue", "resolve_overdue", "unacked", "needs_evidence", "other", "history"]);
+  assert.deepEqual(row.properties.status, query.status);
+  assert.deepEqual(row.properties.severity.anyOf[0], query.severity);
+  assert.equal(row.properties.diagnosis_summary.anyOf[0].$ref, "#/components/schemas/DutyDiagnosisSummary");
+  for (const [schema, fields] of [
+    [page, ["window_start", "window_end", "next_cursor"]],
+    [row, ["owner", "severity", "resource", "due_at", "diagnosis_summary"]],
+  ]) {
+    for (const field of fields) assert.deepEqual(schema.properties[field].anyOf[1], { type: "null" });
+  }
+});
+
 test("run concurrency counters preserve decimal-string precision in components", () => {
   const document = existing();
   extendInvestigationRunContracts({ schemas: document.components.schemas, readSchema });
@@ -176,6 +222,7 @@ test("the standalone extender preserves existing conversation contracts, line en
       { $ref: "#/components/schemas/DiagnosisDispatch" },
     ]);
     assert.deepEqual(extended.paths["/existing"], document.paths["/existing"]);
+    assert.equal(extended.paths["/v1/operations/duty-queue"].get.operationId, "listDutyQueue");
     assert.equal(extended.paths["/v1/operations/duty-queue/incidents"].get.operationId, "listDutyIncidents");
     const page = extended.components.schemas.DutyIncidentPage;
     assert(!page.required.includes("first_cursor"));

@@ -197,6 +197,7 @@ mod tests {
         "/v1/models/status",
         "/v1/openapi.json",
         "/v1/operations/analytics",
+        "/v1/operations/duty-queue",
         "/v1/operations/duty-queue/incidents",
         "/v1/operations/reports",
         "/v1/operations/shift-handoff",
@@ -280,6 +281,33 @@ mod tests {
                     .any(|field| field == "schema_version")
             );
         }
+    }
+
+    #[test]
+    fn duty_queue_is_a_scoped_first_page_without_legacy_paging() {
+        let document = document();
+        let path = &document["paths"]["/v1/operations/duty-queue"];
+        assert_eq!(path.as_object().unwrap().len(), 1);
+        let get = &path["get"];
+        assert_eq!(get["operationId"], "listDutyQueue");
+        assert_eq!(get["security"][0]["oidc"], serde_json::json!(["rocketmq:read"]));
+        assert_eq!(get["parameters"][0]["$ref"], "#/components/parameters/ClusterId");
+        let response = &get["responses"]["200"];
+        assert_eq!(
+            response["headers"]["Cache-Control"]["schema"]["const"],
+            "private, no-store"
+        );
+        assert_eq!(
+            response["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/DutyQueuePage"
+        );
+        assert!(
+            get["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|parameter| { !matches!(parameter["name"].as_str(), Some("cursor" | "tenant_id" | "subject")) })
+        );
     }
 
     #[test]

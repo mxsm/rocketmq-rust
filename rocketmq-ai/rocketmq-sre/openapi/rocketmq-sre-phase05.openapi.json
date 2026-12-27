@@ -17026,6 +17026,213 @@
           }
         }
       }
+    },
+    "/v1/operations/duty-queue": {
+      "get": {
+        "operationId": "listDutyQueue",
+        "summary": "Read the prioritized duty queue for one authorized cluster",
+        "description": "Counts and rows share one server snapshot. Active results exclude merged and suppressed incidents. Explicit windows filter update times using current status. Narrow the filters when partial is true.",
+        "security": [
+          {
+            "oidc": [
+              "rocketmq:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClusterId"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "description": "Defaults to 8 for overview and 50 for incidents."
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "overview",
+                "incidents"
+              ],
+              "default": "overview"
+            },
+            "description": "Overview includes investigations."
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "follow",
+                "absolute",
+                "calendar"
+              ],
+              "default": "all"
+            },
+            "description": "Follow covers the latest 24 hours. Supply both from and to only in absolute or calendar mode."
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "Inclusive start. Required in absolute and calendar modes."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "Required end, inclusive in absolute mode and exclusive in calendar mode."
+          },
+          {
+            "name": "owner",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "description": "Exact incident owner. Assignment alone does not acknowledge an incident."
+          },
+          {
+            "name": "resource",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "description": "Exact resource key."
+          },
+          {
+            "name": "severity",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "critical",
+                "error",
+                "warning",
+                "info"
+              ]
+            },
+            "description": "Incident severity. Investigations have no severity."
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "new",
+                "open",
+                "collecting",
+                "diagnosing",
+                "needs_evidence",
+                "monitoring",
+                "resolved",
+                "escalated",
+                "closed",
+                "promoted"
+              ]
+            },
+            "description": "Exact workflow status within the selected view and history setting."
+          },
+          {
+            "name": "history",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Select only resolved or escalated incidents and closed or promoted investigations. No carry-over."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authorized duty counts and first page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DutyQueuePage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -50610,6 +50817,271 @@
           }
         ],
         "description": "A completed revision or a historical queued dispatch. Verify the incident ID and revision owner before use. If the outcome is uncertain, read the authorized incident without replaying the POST."
+      },
+      "DutyQueueCount": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "group",
+          "carry_over",
+          "total"
+        ],
+        "properties": {
+          "group": {
+            "type": "string",
+            "enum": [
+              "critical_unacked",
+              "ack_overdue",
+              "resolve_overdue",
+              "unacked",
+              "needs_evidence",
+              "other",
+              "history"
+            ]
+          },
+          "carry_over": {
+            "type": "boolean",
+            "description": "An active critical unacknowledged or overdue incident last updated before the window."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "DutyQueueRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "group",
+          "carry_over",
+          "title",
+          "status",
+          "owner",
+          "severity",
+          "resource",
+          "updated_at",
+          "due_at",
+          "diagnosis_summary"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "incident",
+              "investigation"
+            ]
+          },
+          "group": {
+            "type": "string",
+            "enum": [
+              "critical_unacked",
+              "ack_overdue",
+              "resolve_overdue",
+              "unacked",
+              "needs_evidence",
+              "other",
+              "history"
+            ]
+          },
+          "carry_over": {
+            "type": "boolean",
+            "description": "An active critical unacknowledged or overdue incident last updated before the window."
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "new",
+              "open",
+              "collecting",
+              "diagnosing",
+              "needs_evidence",
+              "monitoring",
+              "resolved",
+              "escalated",
+              "closed",
+              "promoted"
+            ]
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "critical",
+                  "error",
+                  "warning",
+                  "info"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resource": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "diagnosis_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DutyDiagnosisSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "DutyQueuePage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "cluster_id",
+          "view",
+          "mode",
+          "history",
+          "observed_at",
+          "window_start",
+          "window_end",
+          "counts",
+          "items",
+          "partial",
+          "next_cursor",
+          "warnings"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "rocketmq-sre.duty-queue.v1"
+          },
+          "cluster_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "view": {
+            "type": "string",
+            "enum": [
+              "overview",
+              "incidents"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "all",
+              "follow",
+              "absolute",
+              "calendar"
+            ]
+          },
+          "history": {
+            "type": "boolean"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "window_start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "window_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "counts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DutyQueueCount"
+            },
+            "description": "Disjoint counts across all authorized matches before the page limit, split by carry-over."
+          },
+          "items": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/DutyQueueRow"
+            }
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "More matches exist than this first page can show."
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Always null for this first-page query."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
       }
     }
   },
