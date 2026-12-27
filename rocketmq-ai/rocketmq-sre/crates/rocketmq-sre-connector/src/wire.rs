@@ -15,6 +15,7 @@
 use chrono::DateTime;
 use chrono::Utc;
 use rmcp::model::JsonObject;
+use rocketmq_sre_contracts::ConsumerLagTarget;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
@@ -70,6 +71,15 @@ pub enum EvidenceOperation {
 }
 
 impl EvidenceOperation {
+    pub(crate) fn consumer_lag(target: ConsumerLagTarget<'_>) -> Self {
+        Self::ConsumerLag {
+            topic: target.topic().to_owned(),
+            consumer_group: target.group().to_owned(),
+            limit: Some(MAX_PAGE_LIMIT),
+            cursor: None,
+        }
+    }
+
     #[must_use]
     pub const fn tool_name(&self) -> &'static str {
         match self {
@@ -126,8 +136,8 @@ impl EvidenceOperation {
                 limit,
                 cursor,
             } => {
-                validate_identifier("topic", topic)?;
-                validate_identifier("consumer_group", consumer_group)?;
+                ConsumerLagTarget::new(consumer_group, topic)
+                    .ok_or_else(|| invalid_query("consumer lag requires one exact group and topic"))?;
                 validate_page(*limit, cursor.as_deref())
             }
         }

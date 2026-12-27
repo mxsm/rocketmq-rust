@@ -49,18 +49,23 @@ fn webhook(start: i64, end: Option<i64>) -> AlertmanagerWebhook {
     webhook
 }
 
-fn normalized(input: &AlertmanagerWebhook, received: i64) -> AlertEvent {
+fn try_normalize(input: &AlertmanagerWebhook, received: i64) -> Result<AlertEvent, ControlPlaneRequestFailure> {
     let auth = AuthContext {
         tenant_id: TenantId::from_uuid(Uuid::from_u128(1)),
         subject: "fixture".into(),
         clusters: [input.cluster_id].into(),
         roles: Default::default(),
     };
-    normalize_alertmanager(&auth, input, &input.alerts[0], at(received)).unwrap()
+    normalize_alertmanager(&auth, input, &input.alerts[0], at(received))
+}
+
+fn normalized(input: &AlertmanagerWebhook, received: i64) -> AlertEvent {
+    try_normalize(input, received).unwrap()
 }
 
 fn observe(input: &AlertmanagerWebhook, generation: Generation) -> Result<Observation, Review> {
-    Observation::alertmanager(&normalized(input, 20), input, &input.alerts[0], Some(generation))
+    let event = try_normalize(input, 20).map_err(|_| Review::InvalidTarget)?;
+    Observation::alertmanager(&event, input, &input.alerts[0], Some(generation))
 }
 
 #[test]
@@ -218,7 +223,7 @@ fn stream_key_isolates_scope_and_ambiguous_legacy_aliases() {
         assert_eq!(b.decide(Some(&a), None, None), Err(Review::IncompatibleStream));
     }
     input.alerts[0].labels.insert("consumer_group".into(), "search".into());
-    assert_eq!(event.source_event_id, normalized(&input, 11).source_event_id);
+    assert_ne!(event.source_event_id, normalized(&input, 11).source_event_id);
     let b = observe(&input, TIME).unwrap();
     assert_ne!(a.key, b.key);
     let candidates = [a.key.cycle.stream, b.key.cycle.stream];
@@ -236,4 +241,62 @@ fn stream_key_isolates_scope_and_ambiguous_legacy_aliases() {
     assert_eq!(observe(&input, TIME), Err(Review::InvalidTarget));
     input.alerts[0].labels.remove("consumer_group");
     assert_eq!(observe(&input, TIME), Err(Review::InvalidTarget));
+}
+
+#[test]
+fn lag_binding_preserves_legacy_replay_without_retaining_raw_labels() {
+    let mut input = webhook(0, None);
+    input.alerts[0].fingerprint.clear();
+    input.alerts[0].labels.insert("private".into(), "ignore".into());
+    let pair = normalized(&input, 10);
+    assert_eq!(pair.affected_resource.kind, ResourceKind::ConsumerGroup);
+    assert_eq!(pair.affected_resource.key, "billing/orders");
+    assert_eq!(pair.correlation_key.resource_key, "billing/orders");
+    assert!(pair.labels.is_empty());
+    input.common_labels.remove("topic");
+    input.alerts[0].labels.remove("consumer_group");
+    input.alerts[0]
+        .labels
+        .insert("resource_kind".into(), "consumer_group".into());
+    input.alerts[0]
+        .labels
+        .insert("resource_key".into(), "billing/orders".into());
+    let legacy = normalized(&input, 11);
+    assert_eq!(legacy.id, pair.id);
+    assert_eq!(legacy.fingerprint, pair.fingerprint);
+    assert_eq!(legacy.source_event_id, pair.source_event_id);
+    for (name, value) in [
+        ("topic", "other"),
+        ("consumer_group", "search"),
+        ("rocketmq_resource_key", "search/orders"),
+        ("resource_key", "billing/orders/extra"),
+        ("resource_kind", "broker"),
+    ] {
+        let mut conflicting = input.clone();
+        conflicting.alerts[0].labels.insert(name.into(), value.into());
+        assert!(try_normalize(&conflicting, 12).is_err(), "{name}");
+    }
+    let mut repeated = webhook(0, None);
+    repeated.common_labels.insert("consumer_group".into(), "search".into());
+    assert!(try_normalize(&repeated, 12).is_err());
+}
+
+#[test]
+fn unrelated_resource_labels_preserve_topic_and_runtime_alerts() {
+    let mut input = webhook(0, None);
+    input.common_labels.remove("symptom_family");
+    input.alerts[0].labels.insert("alertname".into(), "TopicRoute".into());
+    let topic = normalized(&input, 1).affected_resource;
+    assert_eq!(topic.kind, ResourceKind::Topic);
+    assert_eq!(topic.key, "orders");
+    input.alerts[0]
+        .labels
+        .insert("alertname".into(), "ConsumerRuntime".into());
+    input.alerts[0]
+        .labels
+        .insert("resource_kind".into(), "consumer_group".into());
+    input.alerts[0].labels.insert("resource_key".into(), "billing".into());
+    let runtime = normalized(&input, 1).affected_resource;
+    assert_eq!(runtime.kind, ResourceKind::ConsumerGroup);
+    assert_eq!(runtime.key, "billing");
 }

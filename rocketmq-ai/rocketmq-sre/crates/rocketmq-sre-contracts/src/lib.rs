@@ -558,6 +558,7 @@ pub use release::ReleaseReadinessSnapshot;
 pub use release::ReleaseReport;
 pub use release::ReleaseStatus;
 pub use release::ReleaseWorkflow;
+pub use resource::ConsumerLagTarget;
 pub use resource::ResourceQuarantine;
 pub use runbook::ChangeConflict;
 pub use runbook::ChangeConflictCode;

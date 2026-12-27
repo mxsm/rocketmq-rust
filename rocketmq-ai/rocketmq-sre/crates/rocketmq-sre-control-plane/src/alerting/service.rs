@@ -53,6 +53,8 @@ use crate::auth::AuthContext;
 use crate::workflow::WorkflowService;
 use crate::workflow::WorkflowStreamEvent;
 
+mod target;
+
 const DEFAULT_PUBLIC_BASE_URL: &str = "http://localhost:3004";
 
 /// Authenticated alert ingestion, deterministic correlation and read-only
@@ -271,7 +273,7 @@ impl AlertingService {
     }
 }
 
-fn normalize_alertmanager(
+pub(super) fn normalize_alertmanager(
     auth: &AuthContext,
     webhook: &AlertmanagerWebhook,
     alert: &AlertmanagerAlert,
@@ -282,24 +284,27 @@ fn normalize_alertmanager(
     let alert_name = labels
         .get("alertname")
         .ok_or_else(|| ControlPlaneRequestFailure::validation("invalid_alert_schema", "alertname is required"))?;
-    let resource_kind = labels
-        .get("rocketmq_resource_kind")
-        .or_else(|| labels.get("resource_kind"))
-        .map(|value| parse_resource_kind(value))
-        .transpose()?
-        .or_else(|| infer_resource_kind(&labels))
-        .unwrap_or(ResourceKind::Cluster);
-    let resource_key = labels
-        .get("rocketmq_resource_key")
-        .or_else(|| labels.get("resource_key"))
-        .or_else(|| inferred_resource_key(resource_kind, &labels))
-        .cloned()
-        .unwrap_or_else(|| webhook.cluster_id.to_string());
-    validate_identity("resource key", &resource_key, 512)?;
     let symptom_family = labels
         .get("symptom_family")
         .map_or_else(|| normalize_identifier(alert_name), |value| normalize_identifier(value));
     validate_identity("symptom family", &symptom_family, 128)?;
+    let (resource_kind, resource_key) = target::alertmanager(webhook, alert, &labels, &symptom_family)?;
+    validate_identity("resource key", &resource_key, 512)?;
+    let display_key = if resource_kind == ResourceKind::Cluster
+        && !labels.contains_key("rocketmq_resource_key")
+        && !labels.contains_key("resource_key")
+        && !labels.contains_key("cluster")
+    {
+        "cluster"
+    } else {
+        resource_key.as_str()
+    };
+    let summary = format!(
+        "{} on {}:{}",
+        normalize_display(alert_name),
+        resource_kind_name(resource_kind),
+        display_key
+    );
     let source_event_id = if alert.fingerprint.trim().is_empty() {
         format!(
             "sha256:{}",
@@ -338,16 +343,7 @@ fn normalize_alertmanager(
         symptom_family,
         parse_severity(labels.get("severity").map(String::as_str))?,
         status,
-        format!(
-            "{} on {}:{}",
-            normalize_display(alert_name),
-            resource_kind_name(resource_kind),
-            labels
-                .get("rocketmq_resource_key")
-                .or_else(|| labels.get("resource_key"))
-                .or_else(|| inferred_resource_key(resource_kind, &labels))
-                .map_or("cluster", String::as_str)
-        ),
+        summary,
         event_labels,
         Vec::new(),
         sequence,
@@ -360,6 +356,8 @@ fn normalize_integration_event(
     auth: &AuthContext,
     request: &IntegrationEventRequest,
 ) -> Result<AlertEvent, ControlPlaneRequestFailure> {
+    let symptom = normalize_identifier(&request.symptom_family);
+    target::validate_integration(request, &symptom)?;
     let summary = if safe_summary(&request.summary) {
         request.summary.trim().to_owned()
     } else {
@@ -378,7 +376,7 @@ fn normalize_integration_event(
         request.resource_kind,
         request.resource_key.clone(),
         request.display_name.clone(),
-        normalize_identifier(&request.symptom_family),
+        symptom,
         request.severity,
         request.status,
         summary,

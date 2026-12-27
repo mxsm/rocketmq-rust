@@ -56,6 +56,7 @@ use rocketmq_sre_contracts::ClusterId;
 use rocketmq_sre_contracts::ConnectorCapabilityState;
 use rocketmq_sre_contracts::ConnectorSourceCapability;
 use rocketmq_sre_contracts::ConnectorSourceStatus;
+use rocketmq_sre_contracts::ConsumerLagTarget;
 use rocketmq_sre_contracts::CoverageStatus;
 use rocketmq_sre_contracts::EvidenceContent;
 use rocketmq_sre_contracts::EvidenceExposure;
@@ -1038,27 +1039,15 @@ fn mcp_operation(resource: &str) -> Result<EvidenceOperation, ConnectorError> {
             broker_name: broker_name.to_owned(),
         });
     }
-    if let Some(value) = resource.strip_prefix("consumer-groups/") {
-        let parts = value.split('/').collect::<Vec<_>>();
-        if let [consumer_group, "lag", topic] = parts.as_slice() {
-            return Ok(EvidenceOperation::ConsumerLag {
-                topic: (*topic).to_owned(),
-                consumer_group: (*consumer_group).to_owned(),
-                limit: Some(200),
-                cursor: None,
-            });
-        }
-    }
-    if let Some((consumer_group, topic)) = resource
-        .strip_prefix("admin/consumer-lag/")
-        .and_then(|value| value.split_once('/'))
-    {
-        return Ok(EvidenceOperation::ConsumerLag {
-            topic: topic.to_owned(),
-            consumer_group: consumer_group.to_owned(),
-            limit: Some(200),
-            cursor: None,
-        });
+    let lag_target = if resource.starts_with("consumer-groups/") {
+        ConsumerLagTarget::from_resource(resource)
+    } else {
+        resource
+            .strip_prefix("admin/consumer-lag/")
+            .and_then(ConsumerLagTarget::parse)
+    };
+    if let Some(target) = lag_target {
+        return Ok(EvidenceOperation::consumer_lag(target));
     }
     Err(ConnectorError::new(
         ConnectorFailure::InvalidEvidenceQuery,
@@ -1366,6 +1355,26 @@ mod tests {
         let first = resource.clone();
         pseudonymize_evidence_resource(&mut resource, b"tenant-key");
         assert_eq!(resource, first);
+    }
+
+    #[test]
+    fn consumer_lag_legacy_routes_require_the_same_two_identifiers() {
+        let expected = EvidenceOperation::ConsumerLag {
+            consumer_group: "billing".to_owned(),
+            topic: "orders".to_owned(),
+            limit: Some(200),
+            cursor: None,
+        };
+        assert_eq!(mcp_operation("consumer-groups/billing/lag/orders").unwrap(), expected);
+        assert_eq!(mcp_operation("admin/consumer-lag/billing/orders").unwrap(), expected);
+        for resource in [
+            "consumer-groups/billing,search/lag/orders",
+            "consumer-groups//lag/orders",
+            "admin/consumer-lag/billing/orders/extra",
+            "admin/consumer-lag/billing/",
+        ] {
+            assert!(mcp_operation(resource).is_err());
+        }
     }
 
     #[test]

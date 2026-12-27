@@ -99,6 +99,13 @@ impl PostgresRepository {
                 None
             }
             Some(candidate) => Some(candidate),
+            // Topology can connect two consumers through one topic. A lag observation
+            // belongs only to its exact pair, even within the same correlation window.
+            None if event.affected_resource.kind == rocketmq_sre_contracts::ResourceKind::ConsumerGroup
+                && rocketmq_sre_contracts::ConsumerLagTarget::parse(&event.affected_resource.key).is_some() =>
+            {
+                None
+            }
             None => topology_candidate(&mut transaction, event).await?,
         };
 
@@ -1500,6 +1507,7 @@ fn to_u16(value: i32, _field: &'static str) -> Result<u16, ControlPlaneError> {
 
 #[cfg(test)]
 mod tests {
+    mod lag;
     mod worker;
 
     use std::collections::BTreeSet;
@@ -2049,6 +2057,8 @@ mod tests {
             ("broker:broker-a", "controller:controller-a", "controlled_by", 3),
             ("controller:controller-a", "node:node-a", "runs_on", 4),
             ("node:node-a", "pod:broker-a-0", "runs_on", 5),
+            ("consumer_group:billing/orders", "topic:orders", "consumes", 6),
+            ("consumer_group:search/orders", "topic:orders", "consumes", 7),
         ] {
             sqlx::query(
                 "INSERT INTO topology_edges (

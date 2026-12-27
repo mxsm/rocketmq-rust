@@ -14,6 +14,7 @@
 
 use chrono::DateTime;
 use chrono::Utc;
+use rocketmq_sre_contracts::ConsumerLagTarget;
 use rocketmq_sre_contracts::ConversationAnswerRevision;
 use rocketmq_sre_contracts::ConversationQueryIntent;
 use rocketmq_sre_contracts::ConversationQueryKind;
@@ -249,10 +250,12 @@ pub(super) fn model_intent(
             require_exact_arguments(call, &["consumer_group", "topic"])?;
             let consumer_group = argument_identifier(&call.arguments, "consumer_group")?;
             let topic = argument_identifier(&call.arguments, "topic")?;
+            let target = ConsumerLagTarget::new(&consumer_group, &topic)
+                .ok_or_else(|| policy_rejection("consumer lag target is invalid"))?;
             intent(
                 ConversationQueryKind::ConsumerLag,
                 "rocketmq-mcp",
-                format!("consumer-lag/{consumer_group}/{topic}"),
+                target.resource(),
                 window,
             )
         }
@@ -369,31 +372,15 @@ fn resource_intent(resource: &str, window: u32) -> Result<ConversationQueryInten
             window,
         ));
     }
-    if let Some(value) = resource.strip_prefix("consumer-groups/") {
-        let parts = value.split('/').collect::<Vec<_>>();
-        if let [consumer_group, "lag", topic] = parts.as_slice() {
-            validate_identifier(consumer_group)?;
-            validate_identifier(topic)?;
-            return Ok(intent(
-                ConversationQueryKind::ConsumerLag,
-                "rocketmq-mcp",
-                format!("consumer-lag/{consumer_group}/{topic}"),
-                window,
-            ));
-        }
-    }
-    if let Some(value) = resource.strip_prefix("consumer-lag/") {
-        let parts = value.split('/').collect::<Vec<_>>();
-        if let [consumer_group, topic] = parts.as_slice() {
-            validate_identifier(consumer_group)?;
-            validate_identifier(topic)?;
-            return Ok(intent(
-                ConversationQueryKind::ConsumerLag,
-                "rocketmq-mcp",
-                resource.to_owned(),
-                window,
-            ));
-        }
+    if let Some(target) = ConsumerLagTarget::from_resource(resource) {
+        validate_identifier(target.group())?;
+        validate_identifier(target.topic())?;
+        return Ok(intent(
+            ConversationQueryKind::ConsumerLag,
+            "rocketmq-mcp",
+            target.resource(),
+            window,
+        ));
     }
     if let Some((mode, metric)) = resource
         .strip_prefix("metrics/")
@@ -604,6 +591,11 @@ mod tests {
         assert_eq!(intent.kind, ConversationQueryKind::ConsumerLag);
         assert_eq!(intent.source, "rocketmq-mcp");
         assert_eq!(intent.resource, "consumer-lag/orders/order-topic");
+        assert_eq!(
+            intent,
+            resource_intent("consumer_group:orders/order-topic", 300).unwrap()
+        );
+        assert!(resource_intent("consumer_group:orders/order-topic/extra", 300).is_err());
         assert_eq!(diagnostic_pack_for_intent(&intent), Some("consumer-lag.v2"));
         assert!(deterministic_intent("run arbitrary query", Some("promql/up"), None).is_err());
     }
