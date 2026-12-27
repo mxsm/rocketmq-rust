@@ -547,30 +547,12 @@ mod tests {
     use crate::base::client_config::ClientConfig;
 
     #[test]
-    fn test_rebalance_config_default() {
-        let config = RebalanceConfig::default();
-        assert_eq!(config.wait_interval_ms, 20000);
-        assert_eq!(config.min_interval_ms, 1000);
-        assert!(config.enable_dynamic_interval);
-    }
-
-    #[test]
-    fn test_rebalance_config_new() {
-        let config = RebalanceConfig::new();
-        assert_eq!(config.wait_interval_ms, 20000);
-        assert_eq!(config.min_interval_ms, 1000);
-    }
-
-    #[test]
-    fn test_rebalance_config_custom() {
-        let config = RebalanceConfig {
-            wait_interval_ms: 10000,
-            min_interval_ms: 500,
-            enable_dynamic_interval: false,
-        };
-        assert_eq!(config.wait_interval_ms, 10000);
-        assert_eq!(config.min_interval_ms, 500);
-        assert!(!config.enable_dynamic_interval);
+    fn default_rebalance_intervals_and_dynamic_mode() {
+        for config in [RebalanceConfig::new(), RebalanceConfig::default()] {
+            assert_eq!(config.wait_interval_ms, 20_000);
+            assert_eq!(config.min_interval_ms, 1_000);
+            assert!(config.enable_dynamic_interval);
+        }
     }
 
     #[test]
@@ -585,70 +567,42 @@ mod tests {
     }
 
     #[test]
-    fn test_rebalance_config_validate_success() {
-        let config = RebalanceConfig {
-            wait_interval_ms: 5000,
-            min_interval_ms: 1000,
-            enable_dynamic_interval: true,
-        };
-        assert!(config.validate().is_ok());
-    }
+    fn validate_rebalance_intervals() {
+        for (wait_interval_ms, min_interval_ms, expected) in [
+            (5_000, 1_000, Ok(())),
+            (5_000, 5_000, Ok(())),
+            (1, 1, Ok(())),
+            (u64::MAX - 1, 1, Ok(())),
+            (0, 1_000, Err("wait_interval_ms must be greater than 0")),
+            (5_000, 0, Err("min_interval_ms must be greater than 0")),
+        ] {
+            let config = RebalanceConfig {
+                wait_interval_ms,
+                min_interval_ms,
+                ..Default::default()
+            };
+            assert_eq!(config.validate(), expected.map_err(String::from), "{config:?}");
+        }
 
-    #[test]
-    fn test_rebalance_config_validate_zero_wait_interval() {
-        let config = RebalanceConfig {
-            wait_interval_ms: 0,
-            min_interval_ms: 1000,
-            enable_dynamic_interval: true,
+        let reversed = RebalanceConfig {
+            wait_interval_ms: 1_000,
+            min_interval_ms: 5_000,
+            ..Default::default()
         };
-        assert!(config.validate().is_err());
-        assert_eq!(
-            config.validate().unwrap_err(),
-            "wait_interval_ms must be greater than 0"
-        );
-    }
-
-    #[test]
-    fn test_rebalance_config_validate_zero_min_interval() {
-        let config = RebalanceConfig {
-            wait_interval_ms: 5000,
-            min_interval_ms: 0,
-            enable_dynamic_interval: true,
-        };
-        assert!(config.validate().is_err());
-        assert_eq!(config.validate().unwrap_err(), "min_interval_ms must be greater than 0");
-    }
-
-    #[test]
-    fn test_rebalance_config_validate_min_greater_than_wait() {
-        let config = RebalanceConfig {
-            wait_interval_ms: 1000,
-            min_interval_ms: 5000,
-            enable_dynamic_interval: true,
-        };
-        assert!(config.validate().is_err());
-        let err = config.validate().unwrap_err();
+        let err = reversed.validate().unwrap_err();
         assert!(err.contains("min_interval_ms"));
         assert!(err.contains("wait_interval_ms"));
     }
 
     #[test]
-    fn test_rebalance_config_validate_equal_intervals() {
-        let config = RebalanceConfig {
-            wait_interval_ms: 5000,
-            min_interval_ms: 5000,
-            enable_dynamic_interval: true,
-        };
-        assert!(config.validate().is_ok());
-    }
-
-    #[test]
-    fn test_rebalance_service_new() {
+    fn rebalance_service_before_start() {
         let service = RebalanceService::new(ClientMetrics::noop());
-        assert!(!service.is_running());
         assert_eq!(service.get_service_name(), "RebalanceService");
-        assert_eq!(service.config().wait_interval_ms, 20000);
-        assert_eq!(service.config().min_interval_ms, 1000);
+        assert!(!service.is_running());
+        assert!(!service.is_healthy(60_000));
+        assert_eq!(service.get_metrics(), (0, 0, 0, 0));
+        assert_eq!(service.config().wait_interval_ms, 20_000);
+        assert_eq!(service.config().min_interval_ms, 1_000);
     }
 
     #[test]
@@ -747,16 +701,19 @@ mod tests {
     }
 
     #[test]
-    fn test_rebalance_service_with_config() {
-        let config = RebalanceConfig {
-            wait_interval_ms: 10000,
-            min_interval_ms: 500,
-            enable_dynamic_interval: false,
-        };
-        let service = RebalanceService::with_config(config.clone(), ClientMetrics::noop());
-        assert_eq!(service.config().wait_interval_ms, 10000);
-        assert_eq!(service.config().min_interval_ms, 500);
-        assert!(!service.config().enable_dynamic_interval);
+    fn rebalance_service_keeps_custom_intervals_and_dynamic_mode() {
+        for (wait_interval_ms, min_interval_ms, enable_dynamic_interval) in [(10_000, 500, false), (15_000, 750, true)]
+        {
+            let config = RebalanceConfig {
+                wait_interval_ms,
+                min_interval_ms,
+                enable_dynamic_interval,
+            };
+            let service = RebalanceService::with_config(config, ClientMetrics::noop());
+            assert_eq!(service.config().wait_interval_ms, wait_interval_ms);
+            assert_eq!(service.config().min_interval_ms, min_interval_ms);
+            assert_eq!(service.config().enable_dynamic_interval, enable_dynamic_interval);
+        }
     }
 
     #[test]
@@ -776,40 +733,6 @@ mod tests {
             service.config().min_interval_ms,
             RebalanceConfig::default().min_interval_ms
         );
-    }
-
-    #[test]
-    fn test_rebalance_service_initial_state() {
-        let service = RebalanceService::new(ClientMetrics::noop());
-        assert!(!service.is_running());
-
-        let (total, success, fail, last_ts) = service.get_metrics();
-        assert_eq!(total, 0);
-        assert_eq!(success, 0);
-        assert_eq!(fail, 0);
-        assert_eq!(last_ts, 0);
-    }
-
-    #[test]
-    fn test_rebalance_service_is_healthy_not_started() {
-        let service = RebalanceService::new(ClientMetrics::noop());
-        // Service not started should be unhealthy
-        assert!(!service.is_healthy(60000));
-    }
-
-    #[test]
-    fn test_rebalance_service_config_access() {
-        let config = RebalanceConfig {
-            wait_interval_ms: 15000,
-            min_interval_ms: 750,
-            enable_dynamic_interval: true,
-        };
-        let service = RebalanceService::with_config(config, ClientMetrics::noop());
-
-        let retrieved_config = service.config();
-        assert_eq!(retrieved_config.wait_interval_ms, 15000);
-        assert_eq!(retrieved_config.min_interval_ms, 750);
-        assert!(retrieved_config.enable_dynamic_interval);
     }
 
     #[test]
@@ -836,12 +759,6 @@ mod tests {
     }
 
     #[test]
-    fn test_rebalance_service_get_service_name() {
-        let service = RebalanceService::new(ClientMetrics::noop());
-        assert_eq!(service.get_service_name(), "RebalanceService");
-    }
-
-    #[test]
     fn test_rebalance_config_from_env_fallback() {
         // When env vars are not set, should use defaults
         std::env::remove_var("rocketmq.client.rebalance.waitInterval");
@@ -850,24 +767,5 @@ mod tests {
         let config = RebalanceConfig::from_env();
         assert_eq!(config.wait_interval_ms, 20000);
         assert_eq!(config.min_interval_ms, 1000);
-    }
-
-    #[test]
-    fn test_rebalance_config_edge_cases() {
-        // Test with very small intervals
-        let config = RebalanceConfig {
-            wait_interval_ms: 1,
-            min_interval_ms: 1,
-            enable_dynamic_interval: true,
-        };
-        assert!(config.validate().is_ok());
-
-        // Test with very large intervals
-        let config = RebalanceConfig {
-            wait_interval_ms: u64::MAX - 1,
-            min_interval_ms: 1,
-            enable_dynamic_interval: true,
-        };
-        assert!(config.validate().is_ok());
     }
 }
