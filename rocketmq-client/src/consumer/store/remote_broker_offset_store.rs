@@ -183,20 +183,19 @@ impl OffsetStoreTrait for RemoteBrokerOffsetStore {
         if mqs.is_empty() {
             return;
         }
-        let mut unused_mq = HashSet::new();
+        let mut unused_mq = Vec::new();
         let mut used_mq = Vec::new();
         {
             let mut offset_table = self.offset_table.write();
-            for (mq, offset) in offset_table.iter() {
-                if mqs.contains(mq) {
+            for (mq, _) in offset_table.extract_if(|mq, offset| {
+                let used = mqs.contains(mq);
+                if used {
                     used_mq.push((mq.clone(), offset.get_offset()));
-                } else {
-                    unused_mq.insert(mq.clone());
                 }
-            }
-            for mq in &unused_mq {
-                offset_table.remove(mq);
+                !used
+            }) {
                 info!("remove unused mq, {}, {}", mq, self.group_name);
+                unused_mq.push(mq);
             }
         }
         if !unused_mq.is_empty() {
