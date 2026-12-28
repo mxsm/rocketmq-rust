@@ -311,30 +311,34 @@ async fn running_is_published_only_after_async_start_initialization() {
 }
 
 #[tokio::test]
-async fn request_wait_preserves_an_early_send_failure_and_its_typed_cause() {
+async fn request_preserves_the_send_failure_before_and_after_the_deadline() {
+    let producer = running_producer_without_client();
+    let holder = &producer.request_future_holder;
     let source = ClientError::from_shared(Arc::new(rocketmq_error::Error::caused_by(
         &rocketmq_error::TRANSPORT_CONNECTION_FAILED,
         std::io::Error::other("send failed"),
     )));
-    let future = Arc::new(RequestResponseFuture::new("id".into(), 3_000, None));
-    DefaultMQProducerImpl::request_send_callback(future.clone()).on_exception(&source);
+    for elapsed in [2_999, 3_000, 3_001] {
+        let future = Arc::new(RequestResponseFuture::new("id".into(), 3_000, None));
+        holder.put_request("id".into(), future.clone()).await;
+        DefaultMQProducerImpl::request_send_callback(future.clone()).on_exception(&source);
 
-    let error = DefaultMQProducerImpl::wait_response(3_000, future, 0)
-        .await
-        .unwrap_err();
+        let error = producer.finish_request(&future, Ok(None), elapsed).await.unwrap_err();
+        assert!(holder.get_request("id").await.is_none());
 
-    assert_error(&error, &rocketmq_error::PROTOCOL_RESPONSE_FAILED);
-    assert_context_field(
-        &error,
-        "operation",
-        rocketmq_error::ViewValueRef::Text("request_response_callback"),
-    );
-    let retained = error.source_ref::<ClientError>().expect("retained client error");
-    assert!(Arc::ptr_eq(source.shared_error(), retained.shared_error()));
-    assert_eq!(
-        error.source_ref::<std::io::Error>().expect("retained I/O cause").kind(),
-        std::io::ErrorKind::Other
-    );
+        assert_error(&error, &rocketmq_error::PROTOCOL_RESPONSE_FAILED);
+        assert_context_field(
+            &error,
+            "operation",
+            rocketmq_error::ViewValueRef::Text("request_response_callback"),
+        );
+        let retained = error.source_ref::<ClientError>().expect("retained client error");
+        assert!(Arc::ptr_eq(source.shared_error(), retained.shared_error()));
+        assert_eq!(
+            error.source_ref::<std::io::Error>().expect("retained I/O cause").kind(),
+            std::io::ErrorKind::Other
+        );
+    }
 }
 
 #[test]
@@ -1389,17 +1393,22 @@ fn async_remaining_timeout_requires_positive_budget_like_java() {
     assert_eq!(DefaultMQProducerImpl::remaining_async_timeout(3_000, 3_001), None);
 }
 
-#[test]
-fn request_remaining_timeout_returns_typed_error_instead_of_underflow() {
-    assert_eq!(
-        DefaultMQProducerImpl::remaining_request_timeout(3_000, 2_999).expect("one ms remains"),
-        1
-    );
+#[tokio::test]
+async fn request_at_deadline_returns_a_buffered_reply_or_a_typed_timeout_and_cleans_up() {
+    let producer = running_producer_without_client();
+    let holder = &producer.request_future_holder;
+    let reply = Arc::new(RequestResponseFuture::new("reply".into(), 3_000, None));
+    holder.put_request("reply".into(), reply.clone()).await;
+    reply.set_response_msg(Box::new(StoredMessage::default()));
+    producer.finish_request(&reply, Ok(None), 3_000).await.unwrap();
+    assert!(holder.get_request("reply").await.is_none());
 
     for elapsed in [3_000, 3_001] {
-        let error = DefaultMQProducerImpl::remaining_request_timeout(3_000, elapsed)
-            .expect_err("exhausted request budget should be a typed timeout");
+        let missing = Arc::new(RequestResponseFuture::new("missing".into(), 3_000, None));
+        holder.put_request("missing".into(), missing.clone()).await;
+        let error = producer.finish_request(&missing, Ok(None), elapsed).await.unwrap_err();
         assert!(error.is(&rocketmq_error::CORE_OPERATION_TIMED_OUT));
+        assert!(holder.get_request("missing").await.is_none());
     }
 }
 

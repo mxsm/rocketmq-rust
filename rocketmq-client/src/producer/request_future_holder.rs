@@ -140,8 +140,7 @@ impl RequestFutureHolder {
         }
 
         for rf in rf_list {
-            let cause = crate::ClientError::timeout("request_reply", rf.get_timeout_millis());
-            rf.set_cause(cause);
+            rf.record_timeout("request_reply", rf.get_timeout_millis());
             rf.execute_request_callback();
         }
     }
@@ -474,10 +473,21 @@ mod tests {
         );
         let request = Arc::new(RequestResponseFuture::new("corr-timeout".into(), 0, Some(callback)));
 
+        let failed = Arc::new(RequestResponseFuture::new("failed".into(), 0, None));
+        failed.fail_send(crate::ClientError::response_process_failed(
+            "request_response_callback",
+            "send failed",
+        ));
+        holder.put_request("failed".into(), failed.clone()).await;
         holder.put_request("corr-timeout".to_string(), request).await;
         tokio::time::sleep(Duration::from_millis(1)).await;
         holder.scan_expired_request().await;
 
+        assert!(holder.get_request("failed").await.is_none());
+        assert!(failed
+            .get_cause()
+            .unwrap()
+            .is(&rocketmq_error::PROTOCOL_RESPONSE_FAILED));
         assert!(holder.get_request("corr-timeout").await.is_none());
         assert!(callback_called.load(Ordering::SeqCst));
     }

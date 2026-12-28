@@ -1184,19 +1184,9 @@ impl DefaultMQProducerImpl {
                 deadline,
             )
             .await;
-        self.check_request_send(correlation_id.as_str(), send_result).await?;
-        let cost = begin_timestamp.elapsed().as_millis() as u64;
-        let remaining_timeout = match Self::remaining_request_timeout(timeout, cost) {
-            Ok(remaining_timeout) => remaining_timeout,
-            Err(error) => {
-                self.request_future_holder.remove_request(correlation_id.as_str()).await;
-                return Err(error);
-            }
-        };
-        let result = Self::wait_response(timeout, request_response_future, remaining_timeout).await;
-
-        self.request_future_holder.remove_request(correlation_id.as_str()).await;
-        result
+        let elapsed = begin_timestamp.elapsed().as_millis() as u64;
+        self.finish_request(&request_response_future, send_result, elapsed)
+            .await
     }
 
     pub async fn request_with_selector_callback<S, T>(
@@ -1274,19 +1264,9 @@ impl DefaultMQProducerImpl {
             )
             .await
             .map_err(|input| producer_retry_input_error(input, None));
-        self.check_request_send(correlation_id.as_str(), send_result).await?;
-        let cost = begin_timestamp.elapsed().as_millis() as u64;
-        let remaining_timeout = match Self::remaining_request_timeout(timeout, cost) {
-            Ok(remaining_timeout) => remaining_timeout,
-            Err(error) => {
-                self.request_future_holder.remove_request(correlation_id.as_str()).await;
-                return Err(error);
-            }
-        };
-        let result = Self::wait_response(timeout, request_response_future, remaining_timeout).await;
-
-        self.request_future_holder.remove_request(correlation_id.as_str()).await;
-        result
+        let elapsed = begin_timestamp.elapsed().as_millis() as u64;
+        self.finish_request(&request_response_future, send_result, elapsed)
+            .await
     }
 
     pub async fn request_to_queue_with_callback(
@@ -1392,37 +1372,32 @@ impl DefaultMQProducerImpl {
                 deadline,
             )
             .await;
-        self.check_request_send(correlation_id.as_str(), send_result).await?;
-
-        let cost = begin_timestamp.elapsed().as_millis() as u64;
-        let remaining_timeout = match Self::remaining_request_timeout(timeout, cost) {
-            Ok(remaining_timeout) => remaining_timeout,
-            Err(error) => {
-                self.request_future_holder.remove_request(correlation_id.as_str()).await;
-                return Err(error);
-            }
-        };
-
-        let result = Self::wait_response(timeout, request_response_future, remaining_timeout).await;
-
-        self.request_future_holder.remove_request(correlation_id.as_str()).await;
-        result
+        let elapsed = begin_timestamp.elapsed().as_millis() as u64;
+        self.finish_request(&request_response_future, send_result, elapsed)
+            .await
     }
 
-    pub(super) async fn wait_response(
-        timeout: u64,
-        request_response_future: Arc<RequestResponseFuture>,
-        remaining_timeout: u64,
+    pub(super) async fn finish_request(
+        &self,
+        future: &RequestResponseFuture,
+        send_result: crate::ClientResult<Option<SendResult>>,
+        elapsed: u64,
     ) -> crate::ClientResult<Box<StoredMessage>> {
-        let response_message = request_response_future
-            .wait_response_message(Duration::from_millis(remaining_timeout))
-            .await;
+        let correlation_id = future.get_correlation_id();
+        self.check_request_send(correlation_id, send_result).await?;
+        let timeout = future.get_timeout_millis();
+        // A retry can exhaust the budget after the transport has already reported its result.
+        let response_message = match Self::remaining_async_timeout(timeout, elapsed) {
+            Some(remaining) => future.wait_response_message(Duration::from_millis(remaining)).await,
+            None => future.get_response_msg(),
+        };
+        self.request_future_holder.remove_request(correlation_id).await;
 
         if let Some(response_message) = response_message {
             Ok(response_message)
-        } else if request_response_future.is_send_request_ok().await {
+        } else if future.is_send_request_ok().await {
             Err(crate::ClientError::timeout("send request message", timeout))
-        } else if let Some(cause) = request_response_future.get_cause() {
+        } else if let Some(cause) = future.get_cause() {
             Err((*cause).clone())
         } else {
             Err(ClientError::response_process_failed(
