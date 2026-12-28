@@ -1316,7 +1316,10 @@ impl DefaultMQProducer {
 
     #[inline]
     pub fn set_batch_max_delay_ms_option(&mut self, delay_ms: Option<u32>) {
-        self.update_producer_config(|config| config.batch_max_delay_ms = delay_ms);
+        match delay_ms {
+            Some(delay_ms) => self.set_batch_max_delay_ms(delay_ms),
+            None => self.update_producer_config(|config| config.batch_max_delay_ms = None),
+        }
     }
 
     #[inline]
@@ -1334,7 +1337,10 @@ impl DefaultMQProducer {
 
     #[inline]
     pub fn set_batch_max_bytes_option(&mut self, bytes: Option<u64>) {
-        self.update_producer_config(|config| config.batch_max_bytes = bytes);
+        match bytes {
+            Some(bytes) => self.set_batch_max_bytes(bytes),
+            None => self.update_producer_config(|config| config.batch_max_bytes = None),
+        }
     }
 
     #[inline]
@@ -1352,7 +1358,10 @@ impl DefaultMQProducer {
 
     #[inline]
     pub fn set_total_batch_max_bytes_option(&mut self, bytes: Option<u64>) {
-        self.update_producer_config(|config| config.total_batch_max_bytes = bytes);
+        match bytes {
+            Some(bytes) => self.set_total_batch_max_bytes(bytes),
+            None => self.update_producer_config(|config| config.total_batch_max_bytes = None),
+        }
     }
 
     /// Returns the current immutable producer configuration snapshot.
@@ -3138,6 +3147,14 @@ mod tests {
         assert_eq!(accumulator.batch_max_delay_ms(), 20);
         assert_eq!(accumulator.batch_max_bytes(), 128 * 1024);
         assert_eq!(accumulator.total_batch_max_bytes(), 16 * 1024 * 1024);
+
+        producer.set_batch_max_delay_ms_option(Some(15));
+        producer.set_batch_max_bytes_option(Some(64 * 1024));
+        producer.set_total_batch_max_bytes_option(Some(8 * 1024 * 1024));
+
+        assert_eq!(accumulator.batch_max_delay_ms(), 15);
+        assert_eq!(accumulator.batch_max_bytes(), 64 * 1024);
+        assert_eq!(accumulator.total_batch_max_bytes(), 8 * 1024 * 1024);
     }
 
     #[test]
