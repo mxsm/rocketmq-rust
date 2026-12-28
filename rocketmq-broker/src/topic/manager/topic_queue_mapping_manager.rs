@@ -437,7 +437,8 @@ impl TopicQueueMappingManager {
             .map_err(crate::runtime_to_rocketmq_error)
     }
 
-    /// Takes over the mappings of the master, unless the slave already has this version of them.
+    /// Takes over the mappings of the master, unless the slave already has this version of the same
+    /// mappings.
     ///
     /// Returns whether the table was replaced and has to be persisted.
     pub(crate) fn replace_from_master(
@@ -446,8 +447,15 @@ impl TopicQueueMappingManager {
         master_version: &DataVersion,
     ) -> bool {
         let mut data_version = self.data_version.lock();
-        // Older slaves saved the version of the master without its mappings, so compare the size too.
-        if *data_version == *master_version && self.topic_queue_mapping_table.len() == mappings.len() {
+        // Older slaves saved the version of the master without its mappings, so compare those too.
+        if *data_version == *master_version
+            && self.topic_queue_mapping_table.len() == mappings.len()
+            && mappings.iter().all(|(topic, mapping)| {
+                self.topic_queue_mapping_table
+                    .get(topic)
+                    .is_some_and(|current| current.as_ref() == mapping)
+            })
+        {
             return false;
         }
         self.topic_queue_mapping_table
@@ -1011,5 +1019,29 @@ mod tests {
         slave.topic_queue_mapping_table.clear();
         assert!(synchronize(&slave));
         assert_same_as_master(&slave);
+
+        // It may also have that version with as many mappings as the master, one of them stale.
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let broker_config = Arc::new(BrokerConfig {
+            store_path_root_dir: temp_dir.path().to_string_lossy().into_owned().into(),
+            ..BrokerConfig::default()
+        });
+        let slave = TopicQueueMappingManager::new(Arc::clone(&broker_config));
+        for (topic, epoch) in [("kept", 1), ("added", 1)] {
+            let mut mapping = TopicQueueMappingDetail::default();
+            mapping.topic_queue_mapping_info.epoch = epoch;
+            slave
+                .topic_queue_mapping_table
+                .insert(CheetahString::from_static_str(topic), Arc::new(mapping));
+        }
+        slave.data_version.lock().assign_new_one(&master.data_version());
+
+        assert!(synchronize(&slave));
+        assert_same_as_master(&slave);
+        slave.persist().expect("persist");
+        let restarted = TopicQueueMappingManager::new(broker_config);
+        assert!(restarted.load());
+        assert_same_as_master(&restarted);
+        assert!(!synchronize(&slave));
     }
 }
