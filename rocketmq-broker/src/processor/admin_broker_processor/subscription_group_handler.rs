@@ -603,6 +603,12 @@ impl SubscriptionGroupHandler {
                 .clear_in_flight_message_num_by_group_name(&request_header.group_name);
         }
 
+        if broker_runtime_inner.broker_config().auto_delete_unused_stats {
+            broker_runtime_inner
+                .broker_stats_manager()
+                .on_group_deleted(&request_header.group_name);
+        }
+
         Ok(Some(RemotingCommand::create_success_response_command()))
     }
 
@@ -688,6 +694,11 @@ impl SubscriptionGroupHandler {
                 .pop_inflight_message_counter()
                 .clear_in_flight_message_num_by_group_name(&group);
         }
+        if broker_runtime_inner.broker_config().auto_delete_unused_stats {
+            for group in &groups {
+                broker_runtime_inner.broker_stats_manager().on_group_deleted(group);
+            }
+        }
         Ok(Some(RemotingCommand::create_success_response_command()))
     }
 
@@ -747,8 +758,10 @@ mod tests {
     use crate::config::broker_config::BrokerConfig;
     use bytes::Bytes;
     use cheetah_string::CheetahString;
+    use rocketmq_observability::stats::Stats;
     use rocketmq_protocol::code::request_code::RequestCode;
     use rocketmq_protocol::code::response_code::ResponseCode;
+    use rocketmq_protocol::protocol::body::delete_subscription_group_list_request_body::DeleteSubscriptionGroupListRequestBody;
     use rocketmq_protocol::protocol::body::subscription_group_list::SubscriptionGroupList;
     use rocketmq_protocol::protocol::body::supervised_mutation::{
         ExpectedState, MutationPersistenceState, StateCasResultBody, SupervisedSubscriptionGroupConfig,
@@ -998,6 +1011,73 @@ mod tests {
         assert!(!admin
             .consumer_offset_manager()
             .has_offset_reset("group-a", "topic-a", 0));
+
+        let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
+    }
+
+    #[tokio::test]
+    async fn delete_subscription_group_removes_its_stats_when_unused_stats_are_deleted() {
+        let temp_root = temp_test_root("delete-group-stats");
+        let broker_config = Arc::new(BrokerConfig {
+            store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
+            auth_config_path: temp_root.join("auth.json").to_string_lossy().into_owned().into(),
+            auto_delete_unused_stats: true,
+            ..BrokerConfig::default()
+        });
+        let message_store_config = Arc::new(MessageStoreConfig {
+            store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
+            ..MessageStoreConfig::default()
+        });
+        let mut runtime = BrokerRuntime::new(broker_config, message_store_config);
+        assert!(runtime.initialize().await.is_ok());
+        let admin = runtime.admin_runtime_for_test();
+        let stats = admin.broker_stats_manager();
+        for group in ["group-a", "group-b", "group-c"] {
+            stats.inc_group_get_nums(group, "topic-a", 1);
+        }
+        let has_stats = |group: &str| {
+            stats
+                .get_stats_item(Stats::GROUP_GET_NUMS, &format!("topic-a@{group}"))
+                .is_some()
+        };
+        let handler = SubscriptionGroupHandler::new();
+        let metadata = AdminRequestMetadata::network_for_test("127.0.0.1:10911".parse().expect("test peer"));
+
+        let mut request = RemotingCommand::create_request_command(
+            RequestCode::DeleteSubscriptionGroup,
+            DeleteSubscriptionGroupRequestHeader {
+                group_name: CheetahString::from_static_str("group-a"),
+                clean_offset: false,
+                rpc_request_header: None,
+            },
+        );
+        request.make_custom_header_to_net();
+        handler
+            .delete_subscription_group(&admin, &metadata, RequestCode::DeleteSubscriptionGroup, &mut request)
+            .await
+            .expect("delete group request should succeed");
+        assert!(!has_stats("group-a"));
+        assert!(has_stats("group-b"));
+
+        let mut request = RemotingCommand::create_remoting_command(RequestCode::DeleteSubscriptionGroupList).set_body(
+            DeleteSubscriptionGroupListRequestBody {
+                group_name_list: vec![CheetahString::from_static_str("group-b")],
+                clean_offset: false,
+            }
+            .encode()
+            .expect("encode group list"),
+        );
+        handler
+            .delete_subscription_group_list(
+                &admin,
+                &metadata,
+                RequestCode::DeleteSubscriptionGroupList,
+                &mut request,
+            )
+            .await
+            .expect("delete group list request should succeed");
+        assert!(!has_stats("group-b"));
+        assert!(has_stats("group-c"));
 
         let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
     }
