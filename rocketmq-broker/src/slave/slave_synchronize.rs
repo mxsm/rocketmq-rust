@@ -414,8 +414,6 @@ where
             topic_config_coordinator.persist_and_wait().await?;
         }
 
-        // Sync topic queue mapping if present and data version differs
-        let version = topic_wrapper.mapping_data_version;
         let Some(topic_queue_mapping_manager) = self.context.topic_queue_mapping_manager.upgrade() else {
             warn!(
                 "Topic queue mapping manager is unavailable, skip synchronization from {}",
@@ -423,12 +421,10 @@ where
             );
             return Ok(());
         };
-        if version != topic_queue_mapping_manager.data_version() {
-            topic_queue_mapping_manager
-                .data_version_clone()
-                .lock()
-                .assign_new_one(&version);
-
+        if topic_queue_mapping_manager.replace_from_master(
+            topic_wrapper.topic_queue_mapping_detail_map,
+            &topic_wrapper.mapping_data_version,
+        ) {
             self.context
                 .persist_config_manager("broker.topic-queue-mapping", topic_queue_mapping_manager)
                 .await?;
