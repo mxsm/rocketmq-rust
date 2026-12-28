@@ -16,12 +16,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::{BufMut, Bytes, BytesMut};
+use bytes::{Bytes, BytesMut};
 use rocketmq_store_api::{StoreError, StoreOperation};
 use tokio::time::Instant;
 
 use crate::config::TieredStoreConfig;
-use crate::dispatcher::local_source::LocalMessage;
+use crate::dispatcher::local_source::{LocalCqUnit, LocalMessage, LocalRecordReader};
 use crate::file::{TieredFlatFile, TieredFlatFileStore, CONSUME_QUEUE_UNIT_SIZE};
 use crate::provider::TieredStoreProvider;
 
@@ -41,7 +41,10 @@ pub(super) struct GroupCommit {
     used: Arc<AtomicUsize>,
     bytes: usize,
     oldest: Option<Instant>,
+    // Index fields only. The records follow each other in `log`, whose length
+    // equals `bytes` until the group is sealed.
     messages: Vec<LocalMessage>,
+    log: BytesMut,
     pending: Option<BatchWrite>,
     indexed: usize,
 }
@@ -71,6 +74,7 @@ impl GroupCommit {
             bytes: 0,
             oldest: None,
             messages: Vec::new(),
+            log: BytesMut::new(),
             pending: None,
             indexed: 0,
         }
@@ -113,9 +117,36 @@ impl GroupCommit {
         true
     }
 
+    /// Undoes `reserve`, together with anything read into that space.
     pub fn release(&mut self, size: usize) {
         self.bytes -= size;
         self.used.fetch_sub(size, Ordering::AcqRel);
+        if self.bytes == 0 {
+            // An idle or waiting queue keeps no buffer.
+            self.log = BytesMut::new();
+        } else {
+            self.log.truncate(self.bytes);
+        }
+    }
+
+    /// Allocates once for the records about to be read instead of growing per record.
+    pub fn make_room(&mut self, size: usize) {
+        self.log.reserve(size);
+    }
+
+    /// Reads a record into the space that `reserve` admitted last.
+    pub fn read(
+        &mut self,
+        reader: &mut dyn LocalRecordReader,
+        unit: &LocalCqUnit,
+    ) -> Result<Option<LocalMessage>, StoreError> {
+        reader.append(unit, &mut self.log)
+    }
+
+    /// The bytes read since the last `push`.
+    pub fn unpushed(&self, size: usize) -> &[u8] {
+        let start = self.bytes.saturating_sub(size);
+        self.log.get(start..).unwrap_or_default()
     }
 
     pub fn push(&mut self, message: LocalMessage) {
@@ -129,24 +160,27 @@ impl GroupCommit {
         if log_start.saturating_add(self.bytes as u64) > i64::MAX as u64 {
             return Err(invalid());
         }
-        let mut log = BytesMut::with_capacity(self.bytes);
+        if self.log.len() != self.bytes {
+            return Err(invalid());
+        }
         let mut queue = BytesMut::with_capacity(self.len() * CONSUME_QUEUE_UNIT_SIZE);
         let mut earliest = i64::MAX;
         let mut latest = i64::MIN;
-        for message in &mut self.messages {
-            queue.put_i64((log_start + log.len() as u64) as i64);
-            queue.put_i32(message.unit.size);
-            queue.put_i64(message.unit.tags_code);
-            log.extend_from_slice(&message.bytes);
-            // Release local mapped-file leases before provider I/O or retries.
-            message.bytes = Bytes::new();
+        let mut position = log_start;
+        for message in &self.messages {
+            let mut unit = [0; CONSUME_QUEUE_UNIT_SIZE];
+            unit[..8].copy_from_slice(&(position as i64).to_be_bytes());
+            unit[8..12].copy_from_slice(&message.unit.size.to_be_bytes());
+            unit[12..].copy_from_slice(&message.unit.tags_code.to_be_bytes());
+            queue.extend_from_slice(&unit);
+            position += message.unit.size as u64;
             earliest = earliest.min(message.store_timestamp);
             latest = latest.max(message.store_timestamp);
         }
         self.pending = Some(BatchWrite {
             log_start,
             queue_start,
-            log: log.freeze(),
+            log: std::mem::take(&mut self.log).freeze(),
             queue: queue.freeze(),
             earliest,
             latest,

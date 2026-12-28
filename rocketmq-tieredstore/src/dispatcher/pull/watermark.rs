@@ -60,6 +60,17 @@ impl Shard {
     }
 }
 
+const RECENT_QUEUES: usize = 64;
+
+/// Spreads queues and topics cheaply. A collision only costs the map lookup.
+fn recent_slot(topic: &str, queue_id: i32) -> usize {
+    let tail = topic.as_bytes().last().copied().unwrap_or_default();
+    (queue_id as usize)
+        .wrapping_add(topic.len() * 7)
+        .wrapping_add(usize::from(tail) * 13)
+        % RECENT_QUEUES
+}
+
 #[derive(Default)]
 struct Topic {
     policy: TieredTopicPolicy,
@@ -73,6 +84,9 @@ pub struct QueueWatermarks {
     pub(crate) master: AtomicBool,
     pub(crate) promoted: Notify,
     topics: DashMap<String, Topic>,
+    // The queues notified last, so that a busy queue costs no map lookup per
+    // message. Registrations are permanent and an entry never goes stale.
+    recent: Mutex<[Option<Arc<Watermark>>; RECENT_QUEUES]>,
     filter: TieredTopicFilter,
     metrics: Arc<TieredStoreMetrics>,
     // A saturated worker may never dequeue a new signal before shutdown.
@@ -87,6 +101,7 @@ impl QueueWatermarks {
             master: AtomicBool::new(true),
             promoted: Notify::new(),
             topics: DashMap::new(),
+            recent: Mutex::new([const { None }; RECENT_QUEUES]),
             new_queues: Mutex::default(),
             filter,
             metrics,
@@ -131,10 +146,19 @@ impl QueueWatermarks {
         true
     }
 
-    /// The hot path borrows the topic and only updates atomics and a Notify permit.
+    /// The hot path borrows the topic, finds the queue among the recent ones and only updates
+    /// atomics and a Notify permit.
     pub fn notify(&self, topic: &str, queue_id: i32, max_offset_exclusive: i64) {
         if queue_id < 0 || max_offset_exclusive < 0 {
             return;
+        }
+        let mut recent = self.recent.lock();
+        let recent = &mut recent[recent_slot(topic, queue_id)];
+        if let Some(signal) = recent {
+            if signal.queue_id == queue_id && signal.topic == topic {
+                self.raise(signal, max_offset_exclusive);
+                return;
+            }
         }
         let signal = match self.known(topic, queue_id) {
             Some(existing) => existing,
@@ -168,12 +192,17 @@ impl QueueWatermarks {
                 entry.clone()
             }
         };
+        self.raise(&signal, max_offset_exclusive);
+        *recent = Some(signal);
+    }
+
+    fn raise(&self, signal: &Watermark, max_offset_exclusive: i64) {
         signal.high.fetch_max(max_offset_exclusive, Ordering::Release);
         if signal.resume.load(Ordering::Acquire) < 0 {
             return;
         }
         self.metrics.record_dispatch_request();
-        self.wake(&signal);
+        self.wake(signal);
     }
 
     pub(crate) fn forget_policy(&self, topic: &str) {

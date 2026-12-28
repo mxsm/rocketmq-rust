@@ -15,22 +15,24 @@
 //! Check the stored body, including compression or inner-batch framing, as
 //! written to the CommitLog. Never decompress or unpack before verification.
 
-use bytes::Bytes;
 use rocketmq_model::utils::crc32_utils::crc32;
-use rocketmq_protocol::message::frame::{FrameError, FrameView};
+use rocketmq_protocol::message::frame::{parse_frame, FrameError};
 
 #[cfg(test)]
 std::thread_local! {
     pub(crate) static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-pub(crate) fn verify(bytes: &Bytes) -> Result<(), FrameError> {
+pub(crate) fn verify(record: &[u8]) -> Result<(), FrameError> {
     #[cfg(test)]
     CHECKS.set(CHECKS.get() + 1);
-    let frame = FrameView::parse(bytes)?;
-    let body = frame.body();
+    let (layout, meta) = parse_frame(record)?;
+    for (section, name) in [(&layout.topic, "topic"), (&layout.properties, "properties")] {
+        std::str::from_utf8(&record[section.clone()]).map_err(|_| FrameError::InvalidUtf8(name))?;
+    }
+    let body = &record[layout.body];
     // Match CommitLogRecordBodyMode::ReadAndVerify for empty bodies.
-    if !body.is_empty() && crc32(body) != frame.meta().body_crc {
+    if !body.is_empty() && crc32(body) != meta.body_crc {
         return Err(FrameError::CrcMismatch);
     }
     Ok(())

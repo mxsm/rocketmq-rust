@@ -19,6 +19,7 @@ pub mod provider_impl;
 pub mod rate_limited;
 
 use bytes::Bytes;
+use rocketmq_runtime::TaskGroup;
 use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
 
@@ -41,6 +42,19 @@ pub use rate_limited::RateLimitedProvider;
 
 #[trait_variant::make(Send)]
 pub trait TieredStoreProvider: Sync + Clone + 'static {
+    /// Gives the provider the task group that owns its background and blocking work.
+    ///
+    /// A store calls this once, before it clones the provider for its components. Clones made
+    /// earlier stay unbound. A provider that wraps another one must forward the call: without it
+    /// [`PosixProvider`] does its file I/O on the calling thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the provider cannot set up its workers.
+    fn bind_task_group(&mut self, _owner: &TaskGroup) -> Result<(), StoreError> {
+        Ok(())
+    }
+
     async fn create_segment(
         &self,
         operation: StoreOperation,
