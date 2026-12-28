@@ -352,6 +352,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(store):** Derive CommitLog IPv6 flags from the born and store hosts for single and batch messages ([#13459](https://github.com/mxsm/rocketmq-rust/issues/13459)).
 - **fix(model):** Decode message properties with Java's empty-value and duplicate-key semantics consistently across model and protocol readers ([#13456](https://github.com/mxsm/rocketmq-rust/issues/13456)).
 - **fix(protocol):** Consumers now see each unpacked inner message's own flag and consecutive queue offset. Decoding a compressed body clears the compressed bit and preserves the compression type ([#13457](https://github.com/mxsm/rocketmq-rust/issues/13457)).
+- **fix(broker):** Keep the in-flight count of a POP that arrives while another acknowledgement removes the emptied counter ([#16327](https://github.com/mxsm/rocketmq-rust/issues/16327)).
 - **fix(protocol):** Reject physical message IDs whose encoded port is outside the socket port range ([#13319](https://github.com/mxsm/rocketmq-rust/issues/13319)).
 - **fix(client):** Reuse the IPv6 Broker connection when looking up messages by physical ID ([#13289](https://github.com/mxsm/rocketmq-rust/issues/13289)).
 - **fix(broker):** Stop an offset reset with an error when the offset for the requested time cannot be resolved, instead of sending the consumer group back to offset 0 ([#16333](https://github.com/mxsm/rocketmq-rust/issues/16333)).
