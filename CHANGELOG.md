@@ -226,6 +226,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(broker):** Use the same POP Lite timestamp for ordered delivery and the response so a new receipt can extend visibility ([#15575](https://github.com/mxsm/rocketmq-rust/issues/15575)).
 - **fix(broker):** Keep distinct POP checkpoints separate during delivery and revive so an ACK for one queue or group cannot suppress another message's retry ([#16243](https://github.com/mxsm/rocketmq-rust/issues/16243)).
 - **fix(client):** Keep the original first POP timestamp when a message is delivered again with a new receipt ([#15510](https://github.com/mxsm/rocketmq-rust/issues/15510)).
+- **fix(broker):** Answer a `QueryConsumerOffset` request for an empty queue with offset 0, so a new group does not skip a message that is stored before it asks for the maximum offset ([#16329](https://github.com/mxsm/rocketmq-rust/issues/16329)).
 - **fix(client):** Preserve leading and embedded percent signs in consumer group names and retain retry and DLQ topic prefixes in consume traces ([#15454](https://github.com/mxsm/rocketmq-rust/issues/15454)).
 - **fix(client):** Use the client message ID when a consumer rebuilds a retry message with a missing or blank origin ID ([#15440](https://github.com/mxsm/rocketmq-rust/issues/15440)).
 - **test(sre):** Restore the PostgreSQL capacity freeze and investigation checks by modeling the Prometheus range that covers their evidence ([#16251](https://github.com/mxsm/rocketmq-rust/issues/16251)).
