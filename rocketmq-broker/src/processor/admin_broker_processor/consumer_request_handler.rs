@@ -58,6 +58,7 @@ use rocketmq_transport::api::error_response;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::ServerRequestCommand;
 use rocketmq_transport::api::ServerRequestResult;
+use rocketmq_transport::api::TransportError;
 use tracing::warn;
 
 use crate::broker::broker_admin_runtime::BrokerAdminRuntime;
@@ -69,6 +70,7 @@ const CALL_CONSUMER_TIMEOUT: Duration = Duration::from_millis(10_000);
 #[derive(Clone)]
 pub(super) struct ConsumerRequestHandler {
     broker_to_client: Broker2Client,
+    call_consumer_timeout: Duration,
 }
 
 impl ConsumerRequestHandler {
@@ -79,6 +81,7 @@ impl ConsumerRequestHandler {
     pub fn new_with_factory(command_factory: RemotingCommandFactory) -> Self {
         Self {
             broker_to_client: Broker2Client::new(command_factory),
+            call_consumer_timeout: CALL_CONSUMER_TIMEOUT,
         }
     }
 }
@@ -839,7 +842,19 @@ impl ConsumerRequestHandler {
             }
         };
 
-        match transport.request_sender().request(command, CALL_CONSUMER_TIMEOUT).await {
+        let result = transport
+            .request_sender()
+            .request(command, self.call_consumer_timeout)
+            .await
+            .or_else(|error| {
+                // A request that was written but not answered in time fails with a transport error.
+                if is_response_timeout(&error) {
+                    Ok(ServerRequestResult::DeadlineExpired)
+                } else {
+                    Err(error)
+                }
+            });
+        match result {
             Ok(result) => match consumer_answer(result, consumer_group, client_id) {
                 Ok(answer) => Ok(Some(answer)),
                 Err((code, remark)) => Ok(Some(response.set_code(code).set_remark(remark))),
@@ -994,6 +1009,12 @@ impl ConsumerRequestHandler {
     }
 }
 
+fn is_response_timeout(error: &TransportError) -> bool {
+    std::error::Error::source(error)
+        .and_then(|source| source.downcast_ref::<rocketmq_error::SharedError>())
+        .is_some_and(|cause| cause.code() == rocketmq_error::TRANSPORT_RESPONSE_TIMEOUT.code())
+}
+
 /// Returns the consumer's answer, or the code and remark for a request it did not answer.
 fn consumer_answer(
     result: ServerRequestResult,
@@ -1023,9 +1044,21 @@ const fn consumer_request_failure_response() -> (ResponseCode, &'static str) {
 
 #[cfg(test)]
 mod tests {
+    use crate::client::client_session_info::ClientSessionInfo;
+    use crate::processor::processor_test_support::start_processor_server_with_session_registry;
+    use futures::FutureExt;
+    use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
+    use rocketmq_model::common::mq_version::RocketMqVersion;
+    use rocketmq_protocol::protocol::header::get_consumer_running_info_request_header::GetConsumerRunningInfoRequestHeader;
+    use rocketmq_protocol::protocol::LanguageCode;
+    use rocketmq_transport::api::AdmissionController;
+    use rocketmq_transport::api::AdmissionLimits;
+    use rocketmq_transport::api::SessionEvent;
     use std::collections::HashMap;
+    use std::collections::HashSet;
     use std::net::SocketAddr;
     use std::sync::Arc;
+    use std::time::Duration;
     use std::time::SystemTime;
 
     use crate::config::broker_config::BrokerConfig;
@@ -1097,6 +1130,97 @@ mod tests {
             assert_eq!(code, ResponseCode::SystemError);
             assert_eq!(remark, "consumer request rejected");
         }
+    }
+
+    #[tokio::test]
+    async fn consumer_that_reads_a_request_and_never_answers_is_reported_as_a_timeout() {
+        let mut runtime = new_test_runtime("consumer-no-reply").await;
+        let (mut processor, _) = runtime
+            .init_processor_checked()
+            .expect("initialize canonical Broker processor");
+        processor.set_auth_disabled_by_validated_config();
+        let registration = runtime.runtime_state_mut().consumer_manager().client_registration();
+        let session_registry = runtime.session_registry_for_test();
+        let mut session_events = session_registry.subscribe();
+        let (mut client, _server) = start_processor_server_with_session_registry(
+            "consumer-no-reply",
+            processor,
+            Arc::new(AdmissionController::new(AdmissionLimits::default())),
+            session_registry,
+        )
+        .await;
+        client
+            .send_command(RemotingCommand::new_request(RequestCode::GetBrokerConfig, Bytes::new()))
+            .await
+            .expect("activate the consumer session");
+        let session_id = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let SessionEvent::Connected(view) = session_events.recv().await.expect("receive session event") {
+                    break view.id();
+                }
+            }
+        })
+        .await
+        .expect("consumer session should connect");
+        let group = CheetahString::from_static_str("group-a");
+        assert!(registration.register_consumer_session(
+            &group,
+            ClientSessionInfo::new(
+                session_id,
+                "client-a".into(),
+                None,
+                LanguageCode::RUST,
+                RocketMqVersion::V5_0_0.ordinal() as i32,
+            ),
+            ConsumeType::ConsumePassively,
+            MessageModel::Clustering,
+            ConsumeFromWhere::ConsumeFromLastOffset,
+            HashSet::new(),
+            false,
+        ));
+
+        let mut handler = ConsumerRequestHandler::new();
+        handler.call_consumer_timeout = Duration::from_millis(500);
+        let admin = runtime.admin_runtime_for_test();
+        let mut request = RemotingCommand::create_request_command(
+            RequestCode::GetConsumerRunningInfo,
+            GetConsumerRunningInfoRequestHeader {
+                consumer_group: group.clone(),
+                client_id: "client-a".into(),
+                jstack_enable: false,
+                rpc_request_header: None,
+            },
+        );
+        request.make_custom_header_to_net();
+
+        let written = async {
+            loop {
+                let command = client
+                    .receive_command()
+                    .await
+                    .expect("consumer connection")
+                    .expect("frame for the consumer");
+                if RequestCode::from(command.code()) == RequestCode::GetConsumerRunningInfo {
+                    break;
+                }
+            }
+        };
+        let (response, ()) = tokio::join!(
+            handler.call_consumer(&admin, request, "group-a", "client-a"),
+            tokio::time::timeout(Duration::from_secs(5), written)
+                .map(|result| result.expect("the request should be written to the consumer")),
+        );
+        let response = response
+            .expect("calling the consumer should succeed")
+            .expect("calling the consumer should return a response");
+
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::ConsumeMsgTimeout);
+        assert_eq!(
+            response.remark().map(CheetahString::as_str),
+            Some("consumer <group-a> <client-a> Timeout")
+        );
+
+        let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
     }
 
     fn temp_test_root(label: &str) -> std::path::PathBuf {
