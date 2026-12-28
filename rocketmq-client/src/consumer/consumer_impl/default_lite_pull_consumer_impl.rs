@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::future::Future;
@@ -2429,17 +2430,18 @@ impl DefaultLitePullConsumerImpl {
     ) -> ClientResult<()> {
         self.make_sure_state_ok()?;
 
-        if message_queues.is_empty() {
-            return Ok(());
-        }
-
+        // A skipped queue may still have an older offset in the store.
+        let mut selected = Cow::Borrowed(message_queues);
         for mq in message_queues {
-            self.commit_assigned_message_queue_offset(mq).await?;
+            let updated = self.commit_assigned_message_queue_offset(mq).await?;
+            if persist && !updated {
+                selected.to_mut().remove(mq);
+            }
         }
 
-        if persist {
+        if persist && !selected.is_empty() {
             if let Some(offset_store) = self.offset_store() {
-                offset_store.persist_selected(message_queues).await;
+                offset_store.persist_selected(&selected).await;
             }
         }
 
@@ -2455,7 +2457,7 @@ impl DefaultLitePullConsumerImpl {
             return Ok(());
         }
 
-        let mqs_to_persist: HashSet<MessageQueue> = offsets.keys().cloned().collect();
+        let mut mqs_to_persist = HashSet::new();
 
         for (mq, offset) in offsets {
             if offset == -1 {
@@ -2470,11 +2472,14 @@ impl DefaultLitePullConsumerImpl {
                         tracing::error!("Failed to update offset for queue {:?}: {}", mq, e);
                         continue;
                     }
+                    if persist {
+                        mqs_to_persist.insert(mq);
+                    }
                 }
             }
         }
 
-        if persist {
+        if !mqs_to_persist.is_empty() {
             if let Some(offset_store) = self.offset_store() {
                 offset_store.persist_selected(&mqs_to_persist).await;
             }
@@ -4755,7 +4760,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn commit_message_queues_uses_assigned_consume_offset_like_java() {
+    async fn batch_commits_persist_only_updated_queues() {
         let group = CheetahString::from_static_str("lite_pull_commit_set_group");
         let impl_ = DefaultLitePullConsumerImpl::new(
             crate::runtime::test_client_runtime("lite-pull-impl-test"),
@@ -4776,7 +4781,9 @@ mod tests {
         offset_store.update_offset(&mq, 5, false).await;
         *impl_.offset_store.write().expect("offset store lock") = Some(offset_store.clone());
 
-        let queues = HashSet::from([mq.clone()]);
+        let stale = MessageQueue::from_parts("topic-commit-set", "broker-a", 1);
+        offset_store.update_offset(&stale, 42, false).await;
+        let queues = HashSet::from([mq.clone(), stale.clone()]);
         impl_
             .commit_message_queues(&queues, false)
             .await
@@ -4789,6 +4796,17 @@ mod tests {
         impl_.commit_message_queues(&queues, true).await.unwrap();
         assert_eq!(offset_store.test_persist_all_count(), 1);
         assert_eq!(offset_store.test_persisted_offset(&mq), Some(101));
+        assert_eq!(offset_store.test_persisted_offset(&stale), None);
+
+        impl_
+            .commit(HashMap::from([(mq.clone(), 102), (stale.clone(), 43)]), true)
+            .await
+            .unwrap();
+        assert_eq!(offset_store.test_persisted_offset(&mq), Some(102));
+        assert_eq!(offset_store.test_persisted_offset(&stale), None);
+
+        impl_.commit(HashMap::from([(mq, -1)]), true).await.unwrap();
+        assert_eq!(offset_store.test_persist_all_count(), 2);
     }
 
     #[tokio::test]
@@ -4799,8 +4817,10 @@ mod tests {
             Arc::new(LitePullConsumerConfig::default()),
         );
         impl_.set_service_state(ServiceState::Running);
+        let client = test_instance("lite-pull-partial-commit");
+        client.mq_client_api_impl.store(None);
         let store = Arc::new(OffsetStore::new_with_remote(RemoteBrokerOffsetStore::new(
-            test_instance("lite-pull-partial-commit"),
+            client,
             "lite_pull_partial_commit_group".into(),
         )));
         *impl_.offset_store.write().unwrap() = Some(store.clone());
@@ -4814,7 +4834,14 @@ mod tests {
             .await
             .unwrap();
 
-        // The selected queue has no offset yet, so this exercises the remote store without a broker.
+        // Exercise remote persistence without contacting a broker.
+        let pq = impl_.assigned_message_queue.get_process_queue(&selected).await.unwrap();
+        assert!(
+            impl_
+                .assigned_message_queue
+                .update_consume_offset(&selected, 10, &pq)
+                .await
+        );
         impl_
             .commit_message_queues(&HashSet::from([selected]), true)
             .await
