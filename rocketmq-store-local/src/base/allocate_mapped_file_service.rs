@@ -1307,7 +1307,9 @@ impl AllocateMappedFileService {
         })
     }
 
-    /// Synchronous allocation method (compatibility wrapper)
+    /// Asynchronously requests one mapped file through [`Self::submit_request`].
+    /// This compatibility wrapper skips preallocation of the following file.
+    /// Use [`Self::allocate_mapped_file_blocking`] to wait synchronously.
     pub async fn allocate_mapped_file(
         &self,
         file_path: String,
