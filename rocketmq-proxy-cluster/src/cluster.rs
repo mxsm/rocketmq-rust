@@ -137,6 +137,9 @@ mod cluster_admission;
 #[path = "cluster_dead_letter.rs"]
 mod cluster_dead_letter;
 
+#[path = "cluster_detached.rs"]
+mod cluster_detached;
+
 #[cfg(feature = "bench-support")]
 #[doc(hidden)]
 #[path = "cluster_bench_support.rs"]
@@ -1176,10 +1179,13 @@ mod cluster_execution;
 use cluster_admission::ClusterExecutionLanes;
 #[cfg(test)]
 use cluster_admission::ClusterExecutionPolicy;
+use cluster_detached::DetachedCommand;
+use cluster_detached::LanePermits;
 #[cfg(test)]
 use cluster_execution::run_cluster_lane;
 use cluster_execution::ClusterCommand;
 use cluster_execution::ClusterTaskExecutor;
+use cluster_execution::ForwardedRequest;
 use cluster_execution::LaneSendReply;
 
 #[derive(Clone)]
@@ -1407,7 +1413,14 @@ fn cluster_client_config(config: &ClusterConfig) -> RocketmqClientConfig {
     client_config
 }
 
-async fn handle_cluster_command(config: &ClusterConfig, state: &mut ClusterWorkerState, command: ClusterCommand) {
+/// Runs a command in its lane, or hands it back to the requesting task when the command does not
+/// need the lane's order. `permits` stay with the command until it finishes.
+async fn handle_cluster_command(
+    config: &ClusterConfig,
+    state: &mut ClusterWorkerState,
+    command: ClusterCommand,
+    permits: LanePermits,
+) {
     match command {
         ClusterCommand::ReadinessCheck { reply } => {
             let _ = reply.send(cluster_readiness_inner(config, state).await);
@@ -1467,7 +1480,10 @@ async fn handle_cluster_command(config: &ClusterConfig, state: &mut ClusterWorke
             deadline,
             reply,
         } => {
-            let _ = reply.send(receive_message_inner(config, state, request, deadline).await);
+            let prepared = prepare_receive(config, state, &request).await;
+            let _ = reply.send(
+                prepared.map(|(client, broker)| DetachedCommand::new(client, (request, broker), deadline, permits)),
+            );
         }
         ClusterCommand::PullMessage {
             request,
@@ -1481,21 +1497,24 @@ async fn handle_cluster_command(config: &ClusterConfig, state: &mut ClusterWorke
             deadline,
             reply,
         } => {
-            let _ = reply.send(ack_message_inner(config, state, request, deadline).await);
+            let client = state.client(config).await;
+            let _ = reply.send(client.map(|client| DetachedCommand::new(client, request, deadline, permits)));
         }
         ClusterCommand::ForwardMessageToDeadLetterQueue {
             request,
             deadline,
             reply,
         } => {
-            let _ = reply.send(forward_message_to_dead_letter_queue_inner(config, state, request, deadline).await);
+            let client = state.client(config).await;
+            let _ = reply.send(client.map(|client| DetachedCommand::new(client, request, deadline, permits)));
         }
         ClusterCommand::ChangeInvisibleDuration {
             request,
             deadline,
             reply,
         } => {
-            let _ = reply.send(change_invisible_duration_request_inner(config, state, request, deadline).await);
+            let client = state.client(config).await;
+            let _ = reply.send(client.map(|client| DetachedCommand::new(client, request, deadline, permits)));
         }
         ClusterCommand::UpdateOffset {
             request,
@@ -1540,7 +1559,13 @@ async fn handle_cluster_command(config: &ClusterConfig, state: &mut ClusterWorke
             timeout_millis,
             reply,
         } => {
-            let _ = reply.send(forward_remoting_inner(config, state, broker_name, request, timeout_millis).await);
+            let client = state.client(config).await;
+            let forwarded = ForwardedRequest {
+                broker_name,
+                request,
+                timeout_millis,
+            };
+            let _ = reply.send(client.map(|client| DetachedCommand::new(client, forwarded, None, permits)));
         }
     }
 }
@@ -1550,13 +1575,14 @@ fn proxy_client_result<T>(result: Result<T, CanonicalError>) -> ProxyResult<T> {
 }
 
 async fn forward_remoting_inner(
-    config: &ClusterConfig,
-    state: &mut ClusterWorkerState,
-    broker_name: String,
-    request: RemotingCommand,
-    timeout_millis: u64,
+    client: &dyn ClusterClientIo,
+    forwarded: ForwardedRequest,
 ) -> ProxyResult<RemotingCommand> {
-    let client = state.client(config).await?;
+    let ForwardedRequest {
+        broker_name,
+        request,
+        timeout_millis,
+    } = forwarded;
     let broker_name = CheetahString::from(broker_name);
     let broker_addr = client
         .find_subscribe_broker_addr(&broker_name, MASTER_ID, true)
@@ -2103,13 +2129,12 @@ fn collect_send_topics(request: &SendMessageRequest) -> Vec<CheetahString> {
         .collect()
 }
 
-async fn receive_message_inner(
+/// Finds the client and the Broker of a receive in its lane, which owns the route cache.
+async fn prepare_receive(
     config: &ClusterConfig,
     state: &mut ClusterWorkerState,
-    request: ReceiveMessageRequest,
-    deadline: Option<Duration>,
-) -> ProxyResult<ReceiveMessagePlan> {
-    let started = tokio::time::Instant::now();
+    request: &ReceiveMessageRequest,
+) -> ProxyResult<(Arc<dyn ClusterClientIo>, BrokerTarget)> {
     let client = state.client(config).await?;
     let broker_target = resolve_broker_target(
         client.as_ref(),
@@ -2121,6 +2146,17 @@ async fn receive_message_inner(
         request.target.broker_addr.as_deref(),
     )
     .await?;
+    Ok((client, broker_target))
+}
+
+async fn receive_message_inner(
+    config: &ClusterConfig,
+    client: &dyn ClusterClientIo,
+    request: ReceiveMessageRequest,
+    broker_target: BrokerTarget,
+    deadline: Option<Duration>,
+) -> ProxyResult<ReceiveMessagePlan> {
+    let started = tokio::time::Instant::now();
     let timeout_ms = effective_pop_timeout_ms(config, deadline, request.long_polling_timeout);
     let request_header = build_pop_request_header(&broker_target.broker_name, &request);
     let mut pop_result = client
@@ -2133,15 +2169,8 @@ async fn receive_message_inner(
         .await?;
     if let Some(record) = pop_result.undecodable.take() {
         let remaining = deadline.map(|deadline| deadline.saturating_sub(started.elapsed()));
-        cluster_dead_letter::dead_letter_undecodable(
-            client.as_ref(),
-            config,
-            &broker_target,
-            &request,
-            &record,
-            remaining,
-        )
-        .await;
+        cluster_dead_letter::dead_letter_undecodable(client, config, &broker_target, &request, &record, remaining)
+            .await;
     }
 
     let queue = MessageQueue::from_parts(
@@ -2187,12 +2216,11 @@ async fn pull_message_inner(
 
 async fn ack_message_inner(
     config: &ClusterConfig,
-    state: &mut ClusterWorkerState,
+    client: &dyn ClusterClientIo,
     request: AckMessageRequest,
     deadline: Option<Duration>,
 ) -> ProxyResult<Vec<AckMessageResultEntry>> {
     let timeout_ms = effective_request_timeout_ms(config.mq_client_api_timeout_ms, deadline);
-    let client = state.client(config).await?;
     let group_name = request.group.to_cheetah_string();
     let topic = request.topic.to_cheetah_string();
     let batch_inputs = request
@@ -2234,9 +2262,8 @@ async fn ack_message_inner(
                 &retry,
             )?);
             let actual_broker_name =
-                resolve_subscription_broker_name(client.as_ref(), &route_topic, &batch_request.broker_name, queue_id)
-                    .await;
-            let broker_addr = find_subscribe_broker_addr(client.as_ref(), &actual_broker_name, &route_topic)
+                resolve_subscription_broker_name(client, &route_topic, &batch_request.broker_name, queue_id).await;
+            let broker_addr = find_subscribe_broker_addr(client, &actual_broker_name, &route_topic)
                 .await
                 .ok_or_else(|| canonical::broker_not_found(&actual_broker_name))?;
             client
@@ -2269,7 +2296,7 @@ async fn ack_message_inner(
     for index in fallback_indexes {
         statuses[index] = Some(
             ack_message_entry_inner(
-                client.as_ref(),
+                client,
                 &request.group,
                 &request.topic,
                 &request.entries[index],
@@ -2296,13 +2323,12 @@ async fn ack_message_inner(
 
 async fn forward_message_to_dead_letter_queue_inner(
     config: &ClusterConfig,
-    state: &mut ClusterWorkerState,
+    client: &dyn ClusterClientIo,
     request: ForwardMessageToDeadLetterQueueRequest,
     deadline: Option<Duration>,
 ) -> ProxyResult<ForwardMessageToDeadLetterQueuePlan> {
     let timeout_ms = effective_request_timeout_ms(config.mq_client_api_timeout_ms, deadline);
     let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
-    let client = state.client(config).await?;
     let topic_name = request
         .lite_topic
         .as_deref()
@@ -2315,12 +2341,12 @@ async fn forward_message_to_dead_letter_queue_inner(
         group_name.as_str(),
     )?;
     let actual_broker_name =
-        resolve_subscription_broker_name(client.as_ref(), &parsed.topic, &parsed.broker_name, parsed.queue_id).await;
-    let broker_addr = find_subscribe_broker_addr(client.as_ref(), &actual_broker_name, &parsed.topic)
+        resolve_subscription_broker_name(client, &parsed.topic, &parsed.broker_name, parsed.queue_id).await;
+    let broker_addr = find_subscribe_broker_addr(client, &actual_broker_name, &parsed.topic)
         .await
         .ok_or_else(|| canonical::broker_not_found(&actual_broker_name))?;
     let message = cluster_dead_letter::read_original_message(
-        client.as_ref(),
+        client,
         &broker_addr,
         &actual_broker_name,
         &request,
@@ -2340,8 +2366,7 @@ async fn forward_message_to_dead_letter_queue_inner(
             request.max_delivery_attempts,
         )
         .await?;
-    cluster_dead_letter::acknowledge_forwarded(client.as_ref(), &broker_addr, &request, &parsed, deadline, timeout_ms)
-        .await;
+    cluster_dead_letter::acknowledge_forwarded(client, &broker_addr, &request, &parsed, deadline, timeout_ms).await;
 
     Ok(ForwardMessageToDeadLetterQueuePlan {
         status: ProxyStatusMapper::ok_payload(),
@@ -2350,13 +2375,12 @@ async fn forward_message_to_dead_letter_queue_inner(
 
 async fn change_invisible_duration_request_inner(
     config: &ClusterConfig,
-    state: &mut ClusterWorkerState,
+    client: &dyn ClusterClientIo,
     request: ChangeInvisibleDurationRequest,
     deadline: Option<Duration>,
 ) -> ProxyResult<ChangeInvisibleDurationPlan> {
     let timeout_ms = effective_request_timeout_ms(config.mq_client_api_timeout_ms, deadline);
-    let client = state.client(config).await?;
-    change_invisible_duration_inner(client.as_ref(), config, &request, timeout_ms).await
+    change_invisible_duration_inner(client, config, &request, timeout_ms).await
 }
 
 async fn update_offset_request_inner(

@@ -37,6 +37,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 
+#[path = "cluster_behavior_tests/concurrent_consume.rs"]
+mod concurrent_consume;
 #[path = "cluster_behavior_tests/concurrent_send.rs"]
 mod concurrent_send;
 #[path = "cluster_behavior_tests/dead_letter.rs"]
@@ -167,6 +169,7 @@ struct ScriptedClientIo {
     pull_delay: Option<Duration>,
     pull_wait_poll_gate: Option<CancellationToken>,
     shutdown_block: Option<Arc<Notify>>,
+    call_gate: Option<Arc<concurrent_consume::CallGate>>,
 }
 
 impl ScriptedClientIo {
@@ -201,6 +204,7 @@ impl ScriptedClientIo {
             pull_delay: None,
             pull_wait_poll_gate: None,
             shutdown_block: None,
+            call_gate: None,
         }
     }
 
@@ -228,6 +232,12 @@ impl ScriptedClientIo {
 
     fn record(&self, event: &'static str) {
         self.events.lock().expect("event log lock poisoned").push(event);
+    }
+
+    async fn pass_call_gate(&self) {
+        if let Some(gate) = &self.call_gate {
+            gate.pass().await;
+        }
     }
 
     fn push_route(&self, route: TopicRouteData) {
@@ -365,6 +375,7 @@ impl ClusterClientIo for ScriptedClientIo {
         _timeout_millis: u64,
     ) -> Result<PopResult, CanonicalError> {
         self.record("client.pop");
+        self.pass_call_gate().await;
         Self::scripted(&self.pops, "pop_message")
     }
 
@@ -388,6 +399,7 @@ impl ClusterClientIo for ScriptedClientIo {
     ) -> Result<AckResult, CanonicalError> {
         self.record("client.batch-ack");
         self.ack_calls.fetch_add(1, Ordering::AcqRel);
+        self.pass_call_gate().await;
         Self::scripted(&self.acks, "batch_ack_message")
     }
 
@@ -590,6 +602,7 @@ impl ClusterClientIo for ScriptedClientIo {
         assert!(request.get_body().is_none());
         assert!((1..=3_000).contains(&timeout_millis));
         self.metadata_calls.fetch_add(1, Ordering::AcqRel);
+        self.pass_call_gate().await;
         if let Some(delay) = self.metadata_delay {
             tokio::time::sleep(delay).await;
         }
