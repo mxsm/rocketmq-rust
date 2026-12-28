@@ -139,6 +139,7 @@ use crate::error::canonical;
 use crate::error::ProxyError;
 use crate::error::ProxyResult;
 use crate::message::remoting_message;
+use crate::processor::AssignmentSource;
 use crate::processor::ConsumerFilterExpression;
 use crate::processor::GetOffsetRequest;
 use crate::processor::MessageQueueTarget;
@@ -1249,6 +1250,7 @@ where
                     topic: ResourceIdentity::new(String::new(), request_body.topic.to_string()),
                     group: ResourceIdentity::new(String::new(), request_body.consumer_group.to_string()),
                     endpoints: Vec::new(),
+                    source: AssignmentSource::Broker,
                 },
             )
             .await

@@ -49,16 +49,30 @@ pub struct QueryRoutePlan {
     pub topic_message_type: ProxyTopicMessageType,
 }
 
+/// Who decides which queues the answer to a queue assignment query contains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssignmentSource {
+    /// The caller derives the queues from the topic route and the subscription group.
+    ///
+    /// gRPC consumers use this. They send their heartbeats to the Proxy, so the Broker does
+    /// not know them and would assign no queues to them.
+    Route,
+    /// The Broker balances the queues among the consumers registered with it.
+    Broker,
+}
+
 #[derive(Debug, Clone)]
 pub struct QueryAssignmentRequest {
     pub topic: ResourceIdentity,
     pub group: ResourceIdentity,
     pub endpoints: Vec<ResolvedEndpoint>,
+    pub source: AssignmentSource,
 }
 
 #[derive(Debug, Clone)]
 pub struct QueryAssignmentPlan {
     pub route: TopicRouteData,
+    /// The Broker's assignment, or `None` for [`AssignmentSource::Route`].
     pub assignments: Option<Vec<MessageQueueAssignment>>,
     pub subscription_group: Option<SubscriptionGroupMetadata>,
 }
@@ -701,15 +715,20 @@ impl MessagingProcessor for DefaultMessagingProcessor {
         request: QueryAssignmentRequest,
     ) -> ProxyResult<QueryAssignmentPlan> {
         let route_service = self.service_manager.route_service();
-        let assignment_service = self.service_manager.assignment_service();
         let metadata_service = self.service_manager.metadata_service();
 
         let route = route_service
             .query_route(context, &request.topic, &request.endpoints)
             .await?;
-        let assignments = assignment_service
-            .query_assignment(context, &request.topic, &request.group, &request.endpoints)
-            .await?;
+        let assignments = match request.source {
+            AssignmentSource::Route => None,
+            AssignmentSource::Broker => {
+                self.service_manager
+                    .assignment_service()
+                    .query_assignment(context, &request.topic, &request.group, &request.endpoints)
+                    .await?
+            }
+        };
         let subscription_group = metadata_service
             .subscription_group(context, &request.topic, &request.group)
             .await?;
