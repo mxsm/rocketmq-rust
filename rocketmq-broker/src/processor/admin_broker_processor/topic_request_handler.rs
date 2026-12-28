@@ -671,10 +671,33 @@ impl TopicRequestHandler {
         request: &mut RemotingCommand,
     ) -> crate::broker_error::BrokerResult<Option<RemotingCommand>> {
         let broker_runtime_inner = broker_config_request_handler.broker_runtime_inner();
-        let request_body = CreateTopicListRequestBody::decode(request.body().as_ref().unwrap().as_ref()).unwrap();
+        let Some(encoded) = request.body() else {
+            return Ok(Some(
+                RemotingCommand::create_java_default_error_response_command()
+                    .set_code(ResponseCode::InvalidParameter)
+                    .set_remark("The specified topic list is blank."),
+            ));
+        };
+        let request_body = match CreateTopicListRequestBody::decode(encoded.as_ref()) {
+            Ok(body) => body,
+            Err(_) => {
+                return Ok(Some(
+                    RemotingCommand::create_java_default_error_response_command()
+                        .set_code(ResponseCode::InvalidParameter)
+                        .set_remark("The specified topic list body is invalid."),
+                ));
+            }
+        };
         let mut topic_names = String::new();
         for topic_config in request_body.topic_config_list.iter() {
-            topic_names.push_str(topic_config.topic_name.as_ref().unwrap().as_str());
+            let Some(topic_name) = topic_config.topic_name.as_ref() else {
+                return Ok(Some(
+                    RemotingCommand::create_java_default_error_response_command()
+                        .set_code(ResponseCode::InvalidParameter)
+                        .set_remark("The specified topic is blank."),
+                ));
+            };
+            topic_names.push_str(topic_name.as_str());
             topic_names.push(';');
         }
         info!(
@@ -1764,6 +1787,42 @@ mod tests {
                 .read_queue_nums,
             2
         );
+
+        let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
+    }
+
+    #[tokio::test]
+    async fn topic_list_without_a_body_or_a_topic_name_is_rejected() {
+        let runtime = new_test_runtime("invalid-topic-list").await;
+        let admin = runtime.admin_runtime_for_test();
+        let handler = TopicRequestHandler::new();
+        let broker_config_request_handler = BrokerConfigRequestHandler::new(admin.clone());
+
+        for body in [
+            None,
+            Some("{not-json"),
+            Some(r#"{"topicConfigList":[{"writeQueueNums":4}]}"#),
+        ] {
+            let mut request = RemotingCommand::create_remoting_command(RequestCode::UpdateAndCreateTopicList);
+            if let Some(body) = body {
+                request.set_body_mut_ref(body.as_bytes().to_vec());
+            }
+            let response = handler
+                .update_and_create_topic_list(
+                    &broker_config_request_handler,
+                    &AdminRequestMetadata::network_for_test("127.0.0.1:10911".parse().expect("test peer")),
+                    RequestCode::UpdateAndCreateTopicList,
+                    &mut request,
+                )
+                .await
+                .expect("an invalid topic list should return normally")
+                .expect("an invalid topic list should return a response");
+            assert_eq!(
+                ResponseCode::from(response.code()),
+                ResponseCode::InvalidParameter,
+                "body: {body:?}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
     }
