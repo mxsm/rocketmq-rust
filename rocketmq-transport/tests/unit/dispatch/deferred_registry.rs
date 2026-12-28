@@ -619,10 +619,11 @@ fn typed_builder_failure_preserves_source_and_parts_while_outer_formatting_is_re
     let registry = DeferredRegistry::<u64>::new();
     let original = harness.identity(4);
     let cleanup = crate::dispatch::DeferredSessionCleanupOwner::new(harness.session.view().id());
-    let outcome = registry.register_with(harness.parts_with_cleanup::<u64>(original, &cleanup), |_| {
-        Err(BuilderFailure("secret business key"))
-    });
-    let DeferredRegistrationResult::BuilderRejected { error: source, parts } = outcome else {
+    let initial_registration_result = registry
+        .register_with(harness.parts_with_cleanup::<u64>(original, &cleanup), |_| {
+            Err(BuilderFailure("secret business key"))
+        });
+    let DeferredRegistrationResult::BuilderRejected { error: source, parts } = initial_registration_result else {
         panic!("builder failure must retain its error and exact parts");
     };
     assert_eq!(source.0, "secret business key");
