@@ -52,6 +52,7 @@ use crate::consumer::listener::consume_return_type::ConsumeReturnType;
 use crate::consumer::listener::message_listener_concurrently::ArcMessageListenerConcurrently;
 use crate::hook::consume_message_context::ConsumeMessageContext;
 use crate::runtime::spawn_consume_listener_with_context;
+use crate::utils::resize_available_permits;
 use rocketmq_runtime::ChildServiceContext;
 
 const POP_CONCURRENT_SCHEDULER_CAPACITY: usize = 4_096;
@@ -104,20 +105,6 @@ impl ConsumeMessagePopConcurrentlyService {
 
     fn consumer_impl(&self) -> Option<Arc<DefaultMQPushConsumerImpl>> {
         self.default_mqpush_consumer_impl.as_ref().and_then(Weak::upgrade)
-    }
-
-    fn resize_available_permits(semaphore: &Semaphore, old_total: usize, new_total: usize) {
-        let available = semaphore.available_permits();
-        let in_flight = old_total.saturating_sub(available);
-        let target_available = new_total.saturating_sub(in_flight);
-
-        match target_available.cmp(&available) {
-            std::cmp::Ordering::Greater => semaphore.add_permits(target_available - available),
-            std::cmp::Ordering::Less => {
-                let _ = semaphore.forget_permits(available - target_available);
-            }
-            std::cmp::Ordering::Equal => {}
-        }
     }
 
     fn get_max_reconsume_times(&self) -> i32 {
@@ -185,7 +172,7 @@ impl ConsumeMessageServiceTrait for ConsumeMessagePopConcurrentlyService {
             && core_pool_size < self.consumer_config.consume_thread_max as usize
         {
             let old_size = self.max_concurrency.swap(core_pool_size, Ordering::AcqRel);
-            Self::resize_available_permits(&self.concurrency_limiter, old_size, core_pool_size);
+            resize_available_permits(&self.concurrency_limiter, old_size, core_pool_size);
         }
     }
 
