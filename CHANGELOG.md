@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store):** Correct the `AckFrontier::policy_frontier` Rustdoc: `-1` can also mean that required replica acknowledgements are missing, and `decide` checks the frontier, authority and offset before it waits for an offset above the limit ([#16277](https://github.com/mxsm/rocketmq-rust/issues/16277)).
 - **docs(store):** Correct the `ConsumeQueue` entry layout in its Rustdoc: the 4-byte field is the full CommitLog record size, not the body size, and the 8-byte field holds the tags code or a consume queue extension address. Remove the unmatched closing `pre` tag ([#16255](https://github.com/mxsm/rocketmq-rust/issues/16255)).
 - **refactor(transport):** Name the three one-way handler rejection results `deadline_rejection`, `security_rejection` and `queue_capacity_rejection` in `handler_route_one_way_boundary_rejections_do_not_write_frames`, so each assertion identifies the condition that caused the rejection ([#16097](https://github.com/mxsm/rocketmq-rust/issues/16097)).
 - **docs(store):** Correct the `MessageEncoderPool::generate_topic_queue_key` Rustdoc: the reusable scratch buffer does not avoid allocations, because formatting the queue ID creates a temporary string and the caller receives a clone of the completed key ([#16100](https://github.com/mxsm/rocketmq-rust/issues/16100)).
