@@ -889,21 +889,22 @@ where
         init_mode: i32,
         init: bool,
     ) -> i64 {
-        let mut offset;
         let policy = self.context.policy.snapshot();
-        if init_mode == ConsumeInitMode::MIN || topic.starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX) {
-            offset = self.context.store.min_offset(topic, queue_id).unwrap_or(0);
-        } else if policy.init_pop_offset_by_check_msg_in_mem
-            && self.context.store.min_offset(topic, queue_id).unwrap_or(0) <= 0
-            && self.context.store.check_in_mem(topic, queue_id).unwrap_or(false)
-        {
-            offset = 0;
+        let offset = if init_mode == ConsumeInitMode::MIN || topic.starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX) {
+            self.context.store.min_offset(topic, queue_id).unwrap_or(0)
         } else {
-            offset = self.context.store.max_offset(topic, queue_id).unwrap_or(1) - 1;
-            if offset < 0 {
-                offset = 0;
+            // Read before the in-memory check: messages that arrive in an empty queue after the
+            // check would otherwise move the start past the first of them.
+            let max_offset = self.context.store.max_offset(topic, queue_id).unwrap_or(0);
+            let starts_at_zero = policy.init_pop_offset_by_check_msg_in_mem
+                && self.context.store.min_offset(topic, queue_id).unwrap_or(0) <= 0
+                && self.context.store.check_in_mem(topic, queue_id).unwrap_or(false);
+            if starts_at_zero {
+                0
+            } else {
+                (max_offset - 1).max(0)
             }
-        }
+        };
 
         // whichever initMode
         if init {
