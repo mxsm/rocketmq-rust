@@ -128,7 +128,7 @@ impl DefaultMQPullConsumerBuilder {
         self
     }
 
-    /// Builds the Classic Pull facade.
+    /// Builds the Classic Pull facade, checking pull timeouts in whole milliseconds.
     ///
     /// # Errors
     ///
@@ -139,15 +139,15 @@ impl DefaultMQPullConsumerBuilder {
         let consumer_group = self
             .consumer_group
             .ok_or_else(|| crate::mq_client_err!("consumer_group is required"))?;
-        if self.broker_suspend_max_time.is_zero() {
+        if self.broker_suspend_max_time.as_millis() == 0 {
             return Err(crate::mq_client_err!("broker suspend timeout must be positive"));
         }
-        if self.consumer_timeout_when_suspend <= self.broker_suspend_max_time {
+        if self.consumer_timeout_when_suspend.as_millis() <= self.broker_suspend_max_time.as_millis() {
             return Err(crate::mq_client_err!(
                 "consumer timeout when suspended must exceed broker suspend timeout"
             ));
         }
-        if self.consumer_pull_timeout.is_zero() {
+        if self.consumer_pull_timeout.as_millis() == 0 {
             return Err(crate::mq_client_err!("consumer pull timeout must be positive"));
         }
         if self.queue_refresh_interval.is_zero() {

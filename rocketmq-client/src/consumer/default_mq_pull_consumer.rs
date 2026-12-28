@@ -97,7 +97,7 @@ impl PullOptions {
         self
     }
 
-    /// Validates the complete option set.
+    /// Validates the complete option set using whole milliseconds for both timeouts.
     ///
     /// # Errors
     ///
@@ -119,13 +119,15 @@ impl PullOptions {
         if self.max_size_in_bytes <= 0 {
             return Err(crate::mq_client_err!("maxSizeInBytes <= 0"));
         }
-        if self.timeout.is_zero() {
+        let timeout_ms = self.timeout.as_millis();
+        let suspend_ms = self.broker_suspend_timeout.as_millis();
+        if timeout_ms == 0 {
             return Err(crate::mq_client_err!("pull timeout must be positive"));
         }
-        if self.broker_suspend_timeout.is_zero() {
+        if suspend_ms == 0 {
             return Err(crate::mq_client_err!("broker suspend timeout must be positive"));
         }
-        if self.block_if_not_found && self.timeout <= self.broker_suspend_timeout {
+        if self.block_if_not_found && timeout_ms <= suspend_ms {
             return Err(crate::mq_client_err!(
                 "block-if-not-found timeout must exceed broker suspend timeout"
             ));

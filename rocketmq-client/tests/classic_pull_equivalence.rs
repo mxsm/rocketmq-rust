@@ -99,6 +99,13 @@ fn typed_options_validate_java_pull_arguments() {
     assert_eq!(options.timeout_value(), Duration::from_secs(4));
     assert_eq!(options.broker_suspend_timeout_value(), Duration::from_secs(3));
     assert!(options.is_block_if_not_found());
+    assert_client_exception(
+        &options
+            .timeout(Duration::from_micros(3_000_500))
+            .validate()
+            .unwrap_err(),
+        "block-if-not-found timeout must exceed broker suspend timeout",
+    );
 
     assert!(PullOptions::new(queue.clone(), MessageSelector::by_tag("*"), -1, 1).is_err());
     assert!(PullOptions::new(queue.clone(), MessageSelector::by_tag("*"), 0, 0).is_err());
@@ -116,6 +123,14 @@ fn configured_facade_fails_closed_before_start_without_unsupported_error() {
         .build()
         .expect("runtime owner should start");
     let runtime = client_runtime(&owner, "client");
+    let error = DefaultMQPullConsumer::builder(runtime.clone())
+        .consumer_group("ClassicPullGroup")
+        .consumer_pull_timeout(Duration::from_micros(500))
+        .build()
+        .err()
+        .expect("a sub-millisecond pull timeout must be rejected");
+    assert_client_exception(&error, "consumer pull timeout must be positive");
+
     let consumer = DefaultMQPullConsumer::builder(runtime.clone())
         .consumer_group("ClassicPullGroup")
         .build()
