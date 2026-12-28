@@ -725,12 +725,12 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
         }
     }
 
-    /// Gracefully cancels every client task generation and closes connections by
-    /// one absolute deadline.
+    /// The caller that starts graceful shutdown uses one absolute deadline for
+    /// background tasks, worker tasks and connection closes. The report identifies
+    /// work that exceeded that deadline.
     ///
-    /// The same deadline is passed to background tasks, worker tasks, and each
-    /// connection close operation. This method awaits task and connection drain
-    /// attempts; the returned reports identify work that exceeded the deadline.
+    /// A caller joining a shutdown in progress waits for the owner's report.
+    /// The joining caller's own deadline does not bound that wait.
     pub async fn shutdown_graceful(&self, deadline: ShutdownDeadline) -> ClientShutdownReport {
         let shutdown = { self.lifecycle.lock().acquire_shutdown() };
         match shutdown {
