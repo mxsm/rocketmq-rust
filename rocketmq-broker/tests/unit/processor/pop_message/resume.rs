@@ -48,8 +48,13 @@ fn available_ha_port() -> usize {
 }
 
 async fn runtime(label: &str) -> (BrokerRuntime, PathBuf) {
+    runtime_with_memory_check(label, true).await
+}
+
+async fn runtime_with_memory_check(label: &str, check_msg_in_mem: bool) -> (BrokerRuntime, PathBuf) {
     let root = temp_test_root(label);
     let broker_config = Arc::new(BrokerConfig {
+        init_pop_offset_by_check_msg_in_mem: check_msg_in_mem,
         store_path_root_dir: root.to_string_lossy().into_owned().into(),
         auth_config_path: root.join("auth.json").to_string_lossy().into_owned().into(),
         ..BrokerConfig::default()
@@ -94,6 +99,39 @@ fn stored_message() -> AppendMessage {
     );
     message.message_mut().set_wait_store_msg_ok(false).unwrap();
     message
+}
+
+#[tokio::test]
+async fn a_new_group_starts_at_the_position_its_init_mode_asks_for() {
+    let topic = CheetahString::from_static_str("topic-a");
+    let group = CheetahString::from_static_str("group-new");
+    for (label, check_msg_in_mem, start_of_max) in [("start-in-memory", true, 0), ("start-at-end", false, 2)] {
+        let (mut runtime, root) = runtime_with_memory_check(label, check_msg_in_mem).await;
+        let processor = runtime.pop_message_processor_for_test();
+        let start = |init_mode| processor.get_init_offset(&topic, &group, 0, init_mode, false);
+        assert_eq!(
+            start(ConsumeInitMode::MAX),
+            0,
+            "{label}: an empty queue has no last message"
+        );
+
+        for _ in 0..3 {
+            let put = processor
+                .context
+                .store
+                .put_local(stored_message())
+                .await
+                .expect("append message");
+            assert_eq!(put.put_message_status(), PutMessageStatus::PutOk);
+        }
+        runtime.reput_message_store_once_for_test().await;
+
+        assert_eq!(processor.context.store.max_offset(&topic, 0).ok(), Some(3), "{label}");
+        assert_eq!(start(ConsumeInitMode::MIN), 0, "{label}");
+        assert_eq!(start(ConsumeInitMode::MAX), start_of_max, "{label}");
+        runtime.shutdown_message_store_for_test().await;
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
 
 #[tokio::test]

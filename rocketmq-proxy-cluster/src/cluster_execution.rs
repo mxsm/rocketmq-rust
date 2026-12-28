@@ -67,23 +67,29 @@ use rocketmq_proxy_core::SubscriptionGroupMetadata;
 use rocketmq_proxy_core::UpdateOffsetPlan;
 use rocketmq_proxy_core::UpdateOffsetRequest;
 use rocketmq_runtime::ChildServiceContext;
-use rocketmq_runtime::ResourcePermit;
 use rocketmq_runtime::ShutdownDeadline;
 use rocketmq_security_api::OutboundSigner;
 use tokio::sync::oneshot;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+use super::ack_message_inner;
 use super::build_proxy_producer_group;
+use super::change_invisible_duration_request_inner;
 use super::cluster_admission::ClusterCommandClass;
 use super::cluster_admission::ClusterExecutionLanes;
 use super::cluster_admission::ClusterExecutionPolicy;
-use super::cluster_admission::ClusterInflightPermit;
 use super::cluster_admission::ClusterLaneRegistration;
+use super::cluster_detached::DetachedCommand;
+use super::cluster_detached::LanePermits;
 use super::collect_send_topics;
 use super::effective_send_timeout_ms;
+use super::forward_message_to_dead_letter_queue_inner;
+use super::forward_remoting_inner;
 use super::handle_cluster_command;
 use super::prepare_send;
+use super::receive_message_inner;
+use super::BrokerTarget;
 use super::ClusterClientFactory;
 use super::ClusterProducerFactory;
 use super::ClusterWorkerState;
@@ -122,14 +128,14 @@ pub(super) type SendFastPaths = RwLock<HashMap<String, Arc<SendFastPath>>>;
 /// from the lane, so the requesting task sends with a fresh handle instead of queueing on the
 /// lane and waiting to be woken with a prepared send. Every request of a connection then no
 /// longer passes through one task. The lane closes its fast paths before it shuts their
-/// producer down; a send counts in the lane's [`LaneSendTracker`] before it checks `open`, so
+/// producer down; a send counts in the lane's [`LaneCallTracker`] before it checks `open`, so
 /// the lane either sees it running or the send sees the path closed.
 pub(super) struct SendFastPath {
     handles: SharedProducerHandles,
     /// Sorted and deduplicated, as the producer keeps them.
     topics: Vec<CheetahString>,
     timeout: u64,
-    sends: Arc<LaneSendTracker>,
+    calls: Arc<LaneCallTracker>,
     open: AtomicBool,
 }
 
@@ -143,7 +149,7 @@ impl SendFastPath {
 struct FastSendAdmission {
     path: Arc<SendFastPath>,
     timeout: u64,
-    _lane: LaneSendGuard,
+    _lane: LaneCallGuard,
 }
 
 pub(super) enum ClusterCommand {
@@ -197,7 +203,7 @@ pub(super) enum ClusterCommand {
     ReceiveMessage {
         request: ReceiveMessageRequest,
         deadline: Option<Duration>,
-        reply: oneshot::Sender<ProxyResult<ReceiveMessagePlan>>,
+        reply: oneshot::Sender<ProxyResult<DetachedCommand<(ReceiveMessageRequest, BrokerTarget)>>>,
     },
     PullMessage {
         request: PullMessageRequest,
@@ -207,17 +213,17 @@ pub(super) enum ClusterCommand {
     AckMessage {
         request: AckMessageRequest,
         deadline: Option<Duration>,
-        reply: oneshot::Sender<ProxyResult<Vec<AckMessageResultEntry>>>,
+        reply: oneshot::Sender<ProxyResult<DetachedCommand<AckMessageRequest>>>,
     },
     ForwardMessageToDeadLetterQueue {
         request: ForwardMessageToDeadLetterQueueRequest,
         deadline: Option<Duration>,
-        reply: oneshot::Sender<ProxyResult<ForwardMessageToDeadLetterQueuePlan>>,
+        reply: oneshot::Sender<ProxyResult<DetachedCommand<ForwardMessageToDeadLetterQueueRequest>>>,
     },
     ChangeInvisibleDuration {
         request: ChangeInvisibleDurationRequest,
         deadline: Option<Duration>,
-        reply: oneshot::Sender<ProxyResult<ChangeInvisibleDurationPlan>>,
+        reply: oneshot::Sender<ProxyResult<DetachedCommand<ChangeInvisibleDurationRequest>>>,
     },
     UpdateOffset {
         request: UpdateOffsetRequest,
@@ -253,8 +259,15 @@ pub(super) enum ClusterCommand {
         broker_name: String,
         request: RemotingCommand,
         timeout_millis: u64,
-        reply: oneshot::Sender<ProxyResult<RemotingCommand>>,
+        reply: oneshot::Sender<ProxyResult<DetachedCommand<ForwardedRequest>>>,
     },
+}
+
+/// A Remoting request to forward to a Broker unchanged.
+pub(super) struct ForwardedRequest {
+    pub(super) broker_name: String,
+    pub(super) request: RemotingCommand,
+    pub(super) timeout_millis: u64,
 }
 
 /// The reply a lane gives to a send command.
@@ -271,9 +284,7 @@ pub(super) enum LaneSendReply {
 /// execution limits still count it, and keeps its lane from retiring the producer.
 pub(super) struct DispatchedSend {
     send: PreparedSend,
-    _inflight: ClusterInflightPermit,
-    _active: ResourcePermit,
-    _lane: LaneSendGuard,
+    _permits: LanePermits,
 }
 
 impl DispatchedSend {
@@ -305,9 +316,9 @@ fn send_keeps_lane_order(request: &SendMessageRequest) -> bool {
         })
 }
 
-/// Counts the sends a lane has dispatched to requesting tasks.
+/// Counts the calls a lane has handed to requesting tasks, and the sends on its fast paths.
 #[derive(Default)]
-struct LaneSendTracker {
+struct LaneCallTracker {
     active: AtomicUsize,
     /// Fast-path sends ever entered: they never reach the lane's queue, so this tells an idle
     /// lane that its producers are still in use.
@@ -315,14 +326,14 @@ struct LaneSendTracker {
     idle: Notify,
 }
 
-impl LaneSendTracker {
-    fn enter(self: &Arc<Self>) -> LaneSendGuard {
+impl LaneCallTracker {
+    fn enter(self: &Arc<Self>) -> LaneCallGuard {
         // SeqCst pairs with closing a fast path: see `SendFastPath`.
         self.active.fetch_add(1, Ordering::SeqCst);
-        LaneSendGuard(self.clone())
+        LaneCallGuard(self.clone())
     }
 
-    fn enter_fast(self: &Arc<Self>) -> LaneSendGuard {
+    fn enter_fast(self: &Arc<Self>) -> LaneCallGuard {
         self.fast_entered.fetch_add(1, Ordering::Relaxed);
         self.enter()
     }
@@ -348,9 +359,9 @@ impl LaneSendTracker {
     }
 }
 
-struct LaneSendGuard(Arc<LaneSendTracker>);
+pub(super) struct LaneCallGuard(Arc<LaneCallTracker>);
 
-impl Drop for LaneSendGuard {
+impl Drop for LaneCallGuard {
     fn drop(&mut self) {
         if self.0.active.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.0.idle.notify_waiters();
@@ -620,11 +631,18 @@ impl ClusterTaskExecutor {
         request: ReceiveMessageRequest,
         deadline: Option<Duration>,
     ) -> ProxyResult<ReceiveMessagePlan> {
-        self.execute(|reply| ClusterCommand::ReceiveMessage {
-            request,
-            deadline,
-            reply,
-        })
+        self.execute_then(
+            |reply| ClusterCommand::ReceiveMessage {
+                request,
+                deadline,
+                reply,
+            },
+            |detached| {
+                detached.run(|client, (request, broker), deadline| async move {
+                    receive_message_inner(&self.runtime.config, client.as_ref(), request, broker, deadline).await
+                })
+            },
+        )
         .await
     }
 
@@ -646,11 +664,18 @@ impl ClusterTaskExecutor {
         request: AckMessageRequest,
         deadline: Option<Duration>,
     ) -> ProxyResult<Vec<AckMessageResultEntry>> {
-        self.execute(|reply| ClusterCommand::AckMessage {
-            request,
-            deadline,
-            reply,
-        })
+        self.execute_then(
+            |reply| ClusterCommand::AckMessage {
+                request,
+                deadline,
+                reply,
+            },
+            |detached| {
+                detached.run(|client, request, deadline| async move {
+                    ack_message_inner(&self.runtime.config, client.as_ref(), request, deadline).await
+                })
+            },
+        )
         .await
     }
 
@@ -659,11 +684,19 @@ impl ClusterTaskExecutor {
         request: ForwardMessageToDeadLetterQueueRequest,
         deadline: Option<Duration>,
     ) -> ProxyResult<ForwardMessageToDeadLetterQueuePlan> {
-        self.execute(|reply| ClusterCommand::ForwardMessageToDeadLetterQueue {
-            request,
-            deadline,
-            reply,
-        })
+        self.execute_then(
+            |reply| ClusterCommand::ForwardMessageToDeadLetterQueue {
+                request,
+                deadline,
+                reply,
+            },
+            |detached| {
+                detached.run(|client, request, deadline| async move {
+                    forward_message_to_dead_letter_queue_inner(&self.runtime.config, client.as_ref(), request, deadline)
+                        .await
+                })
+            },
+        )
         .await
     }
 
@@ -672,11 +705,19 @@ impl ClusterTaskExecutor {
         request: ChangeInvisibleDurationRequest,
         deadline: Option<Duration>,
     ) -> ProxyResult<ChangeInvisibleDurationPlan> {
-        self.execute(|reply| ClusterCommand::ChangeInvisibleDuration {
-            request,
-            deadline,
-            reply,
-        })
+        self.execute_then(
+            |reply| ClusterCommand::ChangeInvisibleDuration {
+                request,
+                deadline,
+                reply,
+            },
+            |detached| {
+                detached.run(|client, request, deadline| async move {
+                    change_invisible_duration_request_inner(&self.runtime.config, client.as_ref(), request, deadline)
+                        .await
+                })
+            },
+        )
         .await
     }
 
@@ -752,12 +793,18 @@ impl ClusterTaskExecutor {
         request: RemotingCommand,
         timeout_millis: u64,
     ) -> ProxyResult<RemotingCommand> {
-        self.execute(|reply| ClusterCommand::ForwardRemoting {
-            broker_name,
-            request,
-            timeout_millis,
-            reply,
-        })
+        self.execute_then(
+            |reply| ClusterCommand::ForwardRemoting {
+                broker_name,
+                request,
+                timeout_millis,
+                reply,
+            },
+            |detached| {
+                detached
+                    .run(|client, forwarded, _| async move { forward_remoting_inner(client.as_ref(), forwarded).await })
+            },
+        )
         .await
     }
 
@@ -863,7 +910,7 @@ impl ClusterTaskExecutor {
         if !path.covers(&collect_send_topics(request), timeout) {
             return None;
         }
-        let lane = path.sends.enter_fast();
+        let lane = path.calls.enter_fast();
         if !path.open.load(Ordering::SeqCst) {
             return None;
         }
@@ -988,7 +1035,7 @@ pub(super) async fn run_cluster_lane(
     fast_paths: Arc<SendFastPaths>,
 ) {
     let queue = &registration.queue;
-    let sends = Arc::new(LaneSendTracker::default());
+    let calls = Arc::new(LaneCallTracker::default());
     let mut fast_entered_at_last_idle = 0;
     loop {
         let idle = tokio::time::sleep(lanes.idle_timeout());
@@ -1004,14 +1051,14 @@ pub(super) async fn run_cluster_lane(
                 None => break,
             },
             () = &mut idle => {
-                let fast_entered = sends.fast_entered();
-                if !sends.is_idle() || fast_entered != fast_entered_at_last_idle {
-                    // Dispatched or fast-path sends use this lane's producers.
+                let fast_entered = calls.fast_entered();
+                if !calls.is_idle() || fast_entered != fast_entered_at_last_idle {
+                    // Detached calls or fast-path sends use this lane's client or producers.
                     fast_entered_at_last_idle = fast_entered;
                     continue;
                 }
-                withdraw_send_fast_paths(&fast_paths, &state, &sends);
-                shutdown_cluster_state(&config, &mut state, &shutdown_context, &sends).await;
+                withdraw_send_fast_paths(&fast_paths, &state, &calls);
+                shutdown_cluster_state(&config, &mut state, &shutdown_context, &calls).await;
                 if lanes.retire(&registration) {
                     return;
                 }
@@ -1065,6 +1112,11 @@ pub(super) async fn run_cluster_lane(
 
         let mut command = queued.command;
         command.apply_queue_wait(queued.enqueued_at.elapsed());
+        let permits = LanePermits {
+            _inflight: inflight_permit,
+            _active: active_permit,
+            _lane: calls.enter(),
+        };
         let command = match command {
             ClusterCommand::SendMessage {
                 request,
@@ -1078,7 +1130,6 @@ pub(super) async fn run_cluster_lane(
                     request_id,
                     reply,
                 };
-                let permits = (inflight_permit, active_permit, sends.enter());
                 let shutdown_during_dispatch = tokio::select! {
                     biased;
                     () = cancellation.cancelled() => {
@@ -1089,7 +1140,7 @@ pub(super) async fn run_cluster_lane(
                         lanes.record_cancelled();
                         false
                     },
-                    () = dispatch_send(&config, &mut state, send, permits, &fast_paths, &sends) => false,
+                    () = dispatch_send(&config, &mut state, send, permits, &fast_paths, &calls) => false,
                 };
                 if shutdown_during_dispatch {
                     break;
@@ -1108,10 +1159,8 @@ pub(super) async fn run_cluster_lane(
                 lanes.record_cancelled();
                 false
             },
-            () = handle_cluster_command(&config, &mut state, command) => false,
+            () = handle_cluster_command(&config, &mut state, command, permits) => false,
         };
-        drop(inflight_permit);
-        drop(active_permit);
         if shutdown_during_command {
             break;
         }
@@ -1122,8 +1171,8 @@ pub(super) async fn run_cluster_lane(
             message: "proxy cluster command execution stopped during shutdown".to_owned(),
         });
     }
-    withdraw_send_fast_paths(&fast_paths, &state, &sends);
-    shutdown_cluster_state(&config, &mut state, &shutdown_context, &sends).await;
+    withdraw_send_fast_paths(&fast_paths, &state, &calls);
+    shutdown_cluster_state(&config, &mut state, &shutdown_context, &calls).await;
     lanes.retire(&registration);
 }
 
@@ -1133,9 +1182,9 @@ async fn dispatch_send(
     config: &ClusterConfig,
     state: &mut ClusterWorkerState,
     send: DetachableSend,
-    (inflight, active, lane): (ClusterInflightPermit, ResourcePermit, LaneSendGuard),
+    permits: LanePermits,
     fast_paths: &SendFastPaths,
-    sends: &Arc<LaneSendTracker>,
+    calls: &Arc<LaneCallTracker>,
 ) {
     let DetachableSend {
         request,
@@ -1148,12 +1197,10 @@ async fn dispatch_send(
     let outcome = match prepare_send(config, state, request, client_id, request_id).await {
         SendStep::Finished(entries) => LaneSendReply::Completed(entries),
         SendStep::Ready(send) => {
-            publish_send_fast_path(fast_paths, state, producer_group, timeout, sends);
+            publish_send_fast_path(fast_paths, state, producer_group, timeout, calls);
             LaneSendReply::Dispatched(DispatchedSend {
                 send,
-                _inflight: inflight,
-                _active: active,
-                _lane: lane,
+                _permits: permits,
             })
         }
     };
@@ -1167,7 +1214,7 @@ fn publish_send_fast_path(
     state: &ClusterWorkerState,
     producer_group: String,
     timeout: u64,
-    sends: &Arc<LaneSendTracker>,
+    calls: &Arc<LaneCallTracker>,
 ) {
     let Some(producer) = state.send_producers.get(producer_group.as_str()) else {
         return;
@@ -1178,7 +1225,7 @@ fn publish_send_fast_path(
     {
         let paths = fast_paths.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(path) = paths.get(producer_group.as_str()) {
-            if Arc::ptr_eq(&path.sends, sends)
+            if Arc::ptr_eq(&path.calls, calls)
                 && path.open.load(Ordering::SeqCst)
                 && path.timeout == timeout
                 && path.topics == topics
@@ -1194,7 +1241,7 @@ fn publish_send_fast_path(
         handles,
         topics,
         timeout,
-        sends: sends.clone(),
+        calls: calls.clone(),
         open: AtomicBool::new(true),
     });
     fast_paths
@@ -1204,12 +1251,12 @@ fn publish_send_fast_path(
 }
 
 /// Closes and removes this lane's fast paths before it shuts their producers down.
-fn withdraw_send_fast_paths(fast_paths: &SendFastPaths, state: &ClusterWorkerState, sends: &Arc<LaneSendTracker>) {
+fn withdraw_send_fast_paths(fast_paths: &SendFastPaths, state: &ClusterWorkerState, calls: &Arc<LaneCallTracker>) {
     let mut paths = fast_paths.write().unwrap_or_else(std::sync::PoisonError::into_inner);
     for producer_group in state.send_producers.keys() {
         if paths
             .get(producer_group.as_str())
-            .is_some_and(|path| Arc::ptr_eq(&path.sends, sends))
+            .is_some_and(|path| Arc::ptr_eq(&path.calls, calls))
         {
             if let Some(path) = paths.remove(producer_group.as_str()) {
                 path.open.store(false, Ordering::SeqCst);
@@ -1222,15 +1269,16 @@ async fn shutdown_cluster_state(
     config: &ClusterConfig,
     state: &mut ClusterWorkerState,
     shutdown_context: &ChildServiceContext,
-    sends: &LaneSendTracker,
+    calls: &LaneCallTracker,
 ) {
     let shutdown_deadline = cluster_shutdown_deadline(shutdown_context, config.shutdown_timeout());
-    // Dispatched sends use clones of this lane's producers: let them finish first.
-    if tokio::time::timeout(shutdown_deadline.remaining(), sends.wait_idle())
+    // Dispatched sends use clones of this lane's producers, and detached calls use its client:
+    // let them finish first.
+    if tokio::time::timeout(shutdown_deadline.remaining(), calls.wait_idle())
         .await
         .is_err()
     {
-        tracing::warn!("proxy cluster dispatched sends exceeded the shared shutdown deadline");
+        tracing::warn!("proxy cluster dispatched calls exceeded the shared shutdown deadline");
     }
     for (producer_group, mut producer) in state.send_producers.drain() {
         if tokio::time::timeout(shutdown_deadline.remaining(), producer.shutdown())

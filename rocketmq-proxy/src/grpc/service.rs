@@ -2129,6 +2129,8 @@ where
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::time::Duration;
@@ -2831,6 +2833,77 @@ mod tests {
         let response = service.query_assignment(request).await.unwrap().into_inner();
         assert_eq!(response.status.unwrap().code, v2::Code::Ok as i32);
         assert_eq!(response.assignments[0].message_queue.as_ref().unwrap().id, 0);
+    }
+
+    /// Answers like a Broker that knows no consumer of the group: no queues.
+    #[derive(Default)]
+    struct EmptyAssignmentService {
+        calls: AtomicUsize,
+    }
+
+    impl rocketmq_proxy_core::AssignmentService for EmptyAssignmentService {
+        fn query_assignment<'a>(
+            &'a self,
+            _context: &'a CoreProxyContext,
+            _topic: &'a ResourceIdentity,
+            _group: &'a ResourceIdentity,
+            _endpoints: &'a [crate::context::ResolvedEndpoint],
+        ) -> rocketmq_proxy_core::ProxyServiceFuture<
+            'a,
+            Option<Vec<rocketmq_model::common::message::message_queue_assignment::MessageQueueAssignment>>,
+        > {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(Some(Vec::new())) })
+        }
+    }
+
+    #[tokio::test]
+    async fn query_assignment_uses_the_route_when_the_broker_does_not_know_the_consumer() {
+        let route_service = StaticRouteService::default();
+        route_service.insert(ResourceIdentity::new("", "TopicA"), sample_route());
+        let assignment_service = Arc::new(EmptyAssignmentService::default());
+        let manager = ClusterServiceManager::with_services(
+            Arc::new(route_service),
+            Arc::new(StaticMetadataService::default()),
+            assignment_service.clone(),
+            Arc::new(crate::service::DefaultMessageService),
+            Arc::new(DefaultConsumerService),
+            Arc::new(DefaultTransactionService),
+        );
+        let service = ProxyGrpcService::new(
+            Arc::new(ProxyConfig::default()),
+            Arc::new(DefaultMessagingProcessor::new(Arc::new(manager))),
+            ClientSessionRegistry::default(),
+        );
+        let resource = |name: &str| {
+            Some(v2::Resource {
+                resource_namespace: String::new(),
+                name: name.to_owned(),
+            })
+        };
+        let mut request = Request::new(v2::QueryAssignmentRequest {
+            topic: resource("TopicA"),
+            group: resource("GroupA"),
+            endpoints: Some(v2::Endpoints {
+                scheme: v2::AddressScheme::IPv4 as i32,
+                addresses: vec![v2::Address {
+                    host: "127.0.0.1".to_owned(),
+                    port: 8081,
+                }],
+            }),
+        });
+        request
+            .metadata_mut()
+            .insert("x-mq-client-id", MetadataValue::from_static("client-a"));
+
+        let response = service.query_assignment(request).await.unwrap().into_inner();
+
+        assert_eq!(response.status.unwrap().code, v2::Code::Ok as i32);
+        assert_eq!(response.assignments.len(), 1);
+        let queue = response.assignments[0].message_queue.as_ref().unwrap();
+        assert_eq!(queue.id, -1, "one queue stands for all queues of the Broker");
+        assert_eq!(queue.broker.as_ref().unwrap().name, "broker-a");
+        assert_eq!(assignment_service.calls.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]

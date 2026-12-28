@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store):** Describe `MappedFileFailure::Violation` as any failed mapped-file contract check, including invalid write positions, commit lengths, leases and configuration, not only an out-of-bounds access ([#16377](https://github.com/mxsm/rocketmq-rust/issues/16377)).
+- **feat(proxy):** Start a new gRPC consumer group at the same position as the Java Proxy: at the last message of a queue whose first message is no longer in the Broker's memory, instead of always at the oldest message. Groups with stored progress are not affected ([#16372](https://github.com/mxsm/rocketmq-rust/issues/16372)).
+- **perf(proxy):** In cluster mode, run the receives, acknowledgements, invisible-duration changes and dead-letter forwards of a consumer group, and the Remoting requests forwarded to a Broker, concurrently instead of one per Broker round trip. The default of `cluster.longPollMaxInflight` rises from 256 to 1,024, because every idle consumer now holds a long poll at each Broker ([#16360](https://github.com/mxsm/rocketmq-rust/issues/16360)).
 - **docs(store):** Correct the `HAService::get_ha_client` Rustdoc: it returns `Some` with a shared reference to the HA client, or `None`, not a reference to an `Option` ([#16291](https://github.com/mxsm/rocketmq-rust/issues/16291)).
 - **docs(runtime):** Clarify that `rejected_count` in `QueueSnapshot` and `BudgetSnapshot` counts rejection events recorded by the budget, so a push that succeeds after coalescing can still add one for its rejected initial reservation ([#16292](https://github.com/mxsm/rocketmq-rust/issues/16292)).
 - **docs(store):** Describe `MessageStoreEngine::finish_commit_log_dispatch` as a hook that does no work in the local file store or in the RocksDB store, which delegates to it, instead of a RocksDB-only callback at the end of each batch ([#16309](https://github.com/mxsm/rocketmq-rust/issues/16309)).
@@ -218,6 +221,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **feat(protocol):** Decode a batch of CommitLog frames into `StoredMessage` with shared body and property bytes. `FrameView` exposes validated V1 and V2 fields and lets callers select CRC checks and decompression. CommitLog readers now reject out-of-range host ports that previously truncated to a different port ([#13464](https://github.com/mxsm/rocketmq-rust/issues/13464)).
 
 ### Fixed
+- **fix(broker):** Do not skip the first messages of an empty queue when several arrive while a POP consumer group determines its start position there ([#16372](https://github.com/mxsm/rocketmq-rust/issues/16372)).
+- **fix(proxy):** Answer a gRPC `QueryAssignment` from the topic route in cluster mode, like the Java Proxy, instead of returning no queues because the Broker does not know the Proxy's consumers ([#16359](https://github.com/mxsm/rocketmq-rust/issues/16359)).
 - **docs(namesrv):** Clarify the deadline and durability behavior of `KVConfigManager::delete_kv_config`, including missing keys and timeouts after submission ([#15993](https://github.com/mxsm/rocketmq-rust/issues/15993)).
 
 - **fix(admin-cli):** Read a `consumeMessage` begin or end timestamp without milliseconds (`yyyy-MM-dd#HH:mm:ss`) in the local time zone, like the form with milliseconds, instead of UTC ([#16018](https://github.com/mxsm/rocketmq-rust/issues/16018)).
@@ -289,6 +294,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(broker):** Read from the corrected offset when the stored POP offset is out of range, so the request returns messages at once, and stop reporting the backlog of a locked queue to an ordered POP ([#15559](https://github.com/mxsm/rocketmq-rust/issues/15559)).
 - **fix(protocol):** Read data version queries from Java 4.9.8 brokers that omit `stateVersion` ([#15334](https://github.com/mxsm/rocketmq-rust/issues/15334)).
 - **fix(protocol):** Read topic routes and cluster information from Java 4.9.8 NameServers that omit `enableActingMaster` ([#15287](https://github.com/mxsm/rocketmq-rust/issues/15287)).
+- **fix(broker):** Read the delay offsets of a RocketMQ Java master, whose `offsetTable` has unquoted integer keys, so a slave no longer keeps its old offsets ([#16331](https://github.com/mxsm/rocketmq-rust/issues/16331)).
 - **fix(protocol):** Read queue offsets from older Java brokers that omit `topicPutTps` in topic statistics. The missing rate defaults to zero ([#15268](https://github.com/mxsm/rocketmq-rust/issues/15268)).
 - **fix(protocol):** Cap large Lite subscription quotas at the maximum 32-bit value so they no longer wrap to a smaller limit ([#15216](https://github.com/mxsm/rocketmq-rust/issues/15216)).
 - **fix(broker):** Keep the remaining message count of the topic when PeekMessage also reads the retry topic, and return the matching status as the remark ([#15568](https://github.com/mxsm/rocketmq-rust/issues/15568)).
@@ -309,10 +315,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(protocol):** Rust Brokers now compress registration bodies (`compressedRegister=true`) with zlib, the format Apache RocketMQ uses, so Java NameServers accept them. Rust NameServers accept both zlib and the raw DEFLATE that 1.1.0 and earlier Brokers send ([#13852](https://github.com/mxsm/rocketmq-rust/issues/13852)).
   - Upgrade every Rust NameServer before upgrading Brokers that send compressed registrations. A Rust NameServer at 1.1.0 or earlier rejects the zlib body, so the Broker's registration fails and its routes expire from that NameServer.
 - **docs(namesrv):** Describe the JSON object of string values returned by `NamesrvConfig::get_all_configs_format_string` instead of calling it Java-compatible ([#13939](https://github.com/mxsm/rocketmq-rust/issues/13939)).
+- **fix(broker):** Delete the statistics of a removed subscription group when `autoDeleteUnusedStats` is on ([#16365](https://github.com/mxsm/rocketmq-rust/issues/16365)).
 - **fix(broker):** Use the last pulled offset in the consume statistics, so the in-flight count is no longer always 0 for a group or negative for a Broker ([#15563](https://github.com/mxsm/rocketmq-rust/issues/15563)).
 - **docs(transport):** Correct the `TransportClient` retry guarantee. A failed connection can fall back to another NameServer within the original deadline. The client does not replay a request after writing it ([#14592](https://github.com/mxsm/rocketmq-rust/issues/14592)).
 - **docs(transport):** Clarify that `HttpTinyClient`'s encoding argument sets the `Content-Type` charset while query and form pairs are percent-encoded from UTF-8 ([#13881](https://github.com/mxsm/rocketmq-rust/issues/13881)).
 - **fix(broker):** Use the next mapping segment to translate static topic pull retry offsets so consumers advance past the previous segment ([#13766](https://github.com/mxsm/rocketmq-rust/issues/13766)).
+- **fix(broker):** Wait 10 seconds, as in Java, for a consumer to answer a running info or direct consumption request, and report a consumer that does not answer in time with `CONSUME_MSG_TIMEOUT` instead of a generic system error ([#16334](https://github.com/mxsm/rocketmq-rust/issues/16334)).
 - **docs(broker):** Document that the transactional service constructor panics when the transaction metrics checkpoint cannot be loaded ([#13992](https://github.com/mxsm/rocketmq-rust/issues/13992)).
 - **fix(broker):** In strict lock mode, ask the replicas only for the queues the Broker itself could lock, so a queue that another client holds there can't be granted by the replicas ([#15561](https://github.com/mxsm/rocketmq-rust/issues/15561)).
 - **docs(model):** Make the SIMD JSON round-trip example runnable and show the mutable byte buffer required for in-place parsing ([#13773](https://github.com/mxsm/rocketmq-rust/issues/13773)).
@@ -349,6 +357,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(store):** Derive CommitLog IPv6 flags from the born and store hosts for single and batch messages ([#13459](https://github.com/mxsm/rocketmq-rust/issues/13459)).
 - **fix(model):** Decode message properties with Java's empty-value and duplicate-key semantics consistently across model and protocol readers ([#13456](https://github.com/mxsm/rocketmq-rust/issues/13456)).
 - **fix(protocol):** Consumers now see each unpacked inner message's own flag and consecutive queue offset. Decoding a compressed body clears the compressed bit and preserves the compression type ([#13457](https://github.com/mxsm/rocketmq-rust/issues/13457)).
+- **fix(broker):** Keep the in-flight count of a POP that arrives while another acknowledgement removes the emptied counter ([#16327](https://github.com/mxsm/rocketmq-rust/issues/16327)).
 - **fix(protocol):** Reject physical message IDs whose encoded port is outside the socket port range ([#13319](https://github.com/mxsm/rocketmq-rust/issues/13319)).
 - **fix(client):** Reuse the IPv6 Broker connection when looking up messages by physical ID ([#13289](https://github.com/mxsm/rocketmq-rust/issues/13289)).
 - **fix(broker):** Stop an offset reset with an error when the offset for the requested time cannot be resolved, instead of sending the consumer group back to offset 0 ([#16333](https://github.com/mxsm/rocketmq-rust/issues/16333)).

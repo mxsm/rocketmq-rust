@@ -135,7 +135,9 @@ mod cluster_session {
         inner: Arc<crate::factory::mq_client_instance::MQClientInstance>,
         pool: crate::implementation::mq_client_manager::ClientPool,
         token: Mutex<Option<crate::implementation::mq_client_manager::ClientPoolToken>>,
-        operation_gate: Arc<tokio::sync::Mutex<()>>,
+        /// Calls share the gate, so they run concurrently. Start and shutdown hold it alone, so
+        /// shutdown waits for the calls that are running.
+        operation_gate: tokio::sync::RwLock<()>,
     }
 
     /// Isolates a managed Client owner in its injected [`crate::ClientPool`] while
@@ -165,12 +167,12 @@ mod cluster_session {
                 inner,
                 pool,
                 token: Mutex::new(Some(token)),
-                operation_gate: Arc::new(tokio::sync::Mutex::new(())),
+                operation_gate: tokio::sync::RwLock::new(()),
             })
         }
 
         pub async fn start(&self) -> crate::ClientResult<()> {
-            let _operation = self.operation().await;
+            let _transition = self.operation_gate.write().await;
             self.inner.start().await
         }
 
@@ -556,12 +558,12 @@ mod cluster_session {
             let Some(token) = token else {
                 return;
             };
-            let _operation = self.operation().await;
+            let _transition = self.operation_gate.write().await;
             self.pool.release(token).await;
         }
 
-        async fn operation(&self) -> tokio::sync::OwnedMutexGuard<()> {
-            self.operation_gate.clone().lock_owned().await
+        async fn operation(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
+            self.operation_gate.read().await
         }
     }
 
@@ -730,6 +732,17 @@ mod cluster_session {
     #[cfg(test)]
     mod tests {
         use std::sync::Arc;
+        use std::time::Duration;
+
+        use bytes::BytesMut;
+        use cheetah_string::CheetahString;
+        use rocketmq_protocol::code::response_code::ResponseCode;
+        use rocketmq_protocol::protocol::encoded_frame::EncodedFrame;
+        use tokio::io::AsyncReadExt;
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+        use tokio::sync::Semaphore;
+        use tokio::task::JoinSet;
 
         use super::rpc_hook_from_outbound_signer;
         use super::ClientInstanceHandle;
@@ -882,6 +895,90 @@ mod cluster_session {
             let second = ClientInstanceHandle::get_or_create(&runtime, 71_008, config, None).unwrap();
             assert!(!Arc::ptr_eq(&first.inner, &second.inner));
             second.shutdown_owned().await;
+        }
+
+        /// Answers a request only after `release` has a permit for it, and counts it in `arrived`.
+        async fn run_gated_broker(listener: TcpListener, arrived: Arc<Semaphore>, release: Arc<Semaphore>) {
+            let mut connections = JoinSet::new();
+            loop {
+                let (socket, _) = listener.accept().await.expect("accept client connection");
+                let (arrived, release) = (arrived.clone(), release.clone());
+                connections.spawn(async move {
+                    let (mut reader, writer) = socket.into_split();
+                    let writer = Arc::new(tokio::sync::Mutex::new(writer));
+                    let mut responses = JoinSet::new();
+                    let mut length = [0_u8; 4];
+                    while reader.read_exact(&mut length).await.is_ok() {
+                        let mut frame = BytesMut::from(&length[..]);
+                        frame.resize(4 + u32::from_be_bytes(length) as usize, 0);
+                        reader.read_exact(&mut frame[4..]).await.expect("read frame");
+                        let request = RemotingCommand::decode_with_max_frame_bytes(&mut frame, 1 << 20)
+                            .expect("decode frame")
+                            .expect("complete frame");
+                        arrived.add_permits(1);
+                        let (writer, release) = (writer.clone(), release.clone());
+                        responses.spawn(async move {
+                            release.acquire().await.expect("open gate").forget();
+                            let response = RemotingCommand::create_response_command_with_code(ResponseCode::Success)
+                                .set_opaque(request.opaque());
+                            let response = EncodedFrame::from_command(response).expect("encode response");
+                            let mut writer = writer.lock().await;
+                            writer
+                                .write_all(response.into_bytes().as_ref())
+                                .await
+                                .expect("write response");
+                        });
+                    }
+                });
+            }
+        }
+
+        #[tokio::test]
+        async fn managed_client_calls_overlap_and_shutdown_waits_for_them() {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind broker");
+            let broker_addr = CheetahString::from_string(listener.local_addr().expect("broker address").to_string());
+            let (arrived, release) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
+            let broker = tokio::spawn(run_gated_broker(listener, arrived.clone(), release.clone()));
+
+            let runtime = crate::runtime::test_client_runtime("managed-client-overlap-test");
+            let mut config = crate::base::client_config::ClientConfig::default();
+            config.set_instance_name("managed-client-overlap".into());
+            let handle = ClientInstanceHandle::get_or_create(&runtime, 71_009, config, None).unwrap();
+            let call = || {
+                let request = RemotingCommand::create_request_command(
+                    RequestCode::GetRouteinfoByTopic,
+                    GetRouteInfoRequestHeader::new("TopicA", None),
+                );
+                handle.invoke_remoting(&broker_addr, request, 10_000)
+            };
+
+            let observe = async {
+                // The Broker holds every response, so the third request only arrives if no call
+                // waits for another.
+                tokio::time::timeout(Duration::from_secs(5), arrived.acquire_many(3))
+                    .await
+                    .expect("calls of one handle must overlap")
+                    .expect("open counter")
+                    .forget();
+                let shutdown = handle.shutdown_owned();
+                tokio::pin!(shutdown);
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(50), &mut shutdown)
+                        .await
+                        .is_err(),
+                    "shutdown must wait for the running calls"
+                );
+                assert_eq!(runtime.pool().instance_count(), 1);
+                release.add_permits(3);
+                shutdown.await;
+            };
+            let (first, second, third, ()) = tokio::join!(call(), call(), call(), observe);
+
+            for response in [first, second, third] {
+                assert_eq!(response.expect("response").code(), ResponseCode::Success.to_i32());
+            }
+            assert_eq!(runtime.pool().instance_count(), 0);
+            broker.abort();
         }
     }
 }
