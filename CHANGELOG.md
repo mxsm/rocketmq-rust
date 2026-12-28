@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **feat(proxy):** Start a new gRPC consumer group at the same position as the Java Proxy: at the last message of a queue whose first message is no longer in the Broker's memory, instead of always at the oldest message. Groups with stored progress are not affected ([#16372](https://github.com/mxsm/rocketmq-rust/issues/16372)).
 - **perf(proxy):** In cluster mode, run the receives, acknowledgements, invisible-duration changes and dead-letter forwards of a consumer group, and the Remoting requests forwarded to a Broker, concurrently instead of one per Broker round trip. The default of `cluster.longPollMaxInflight` rises from 256 to 1,024, because every idle consumer now holds a long poll at each Broker ([#16360](https://github.com/mxsm/rocketmq-rust/issues/16360)).
 - **docs(store):** Correct the `HAService::get_ha_client` Rustdoc: it returns `Some` with a shared reference to the HA client, or `None`, not a reference to an `Option` ([#16291](https://github.com/mxsm/rocketmq-rust/issues/16291)).
 - **docs(runtime):** Clarify that `rejected_count` in `QueueSnapshot` and `BudgetSnapshot` counts rejection events recorded by the budget, so a push that succeeds after coalescing can still add one for its rejected initial reservation ([#16292](https://github.com/mxsm/rocketmq-rust/issues/16292)).
@@ -219,6 +220,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **feat(protocol):** Decode a batch of CommitLog frames into `StoredMessage` with shared body and property bytes. `FrameView` exposes validated V1 and V2 fields and lets callers select CRC checks and decompression. CommitLog readers now reject out-of-range host ports that previously truncated to a different port ([#13464](https://github.com/mxsm/rocketmq-rust/issues/13464)).
 
 ### Fixed
+- **fix(broker):** Do not skip the first messages of an empty queue when several arrive while a POP consumer group determines its start position there ([#16372](https://github.com/mxsm/rocketmq-rust/issues/16372)).
 - **fix(proxy):** Answer a gRPC `QueryAssignment` from the topic route in cluster mode, like the Java Proxy, instead of returning no queues because the Broker does not know the Proxy's consumers ([#16359](https://github.com/mxsm/rocketmq-rust/issues/16359)).
 - **docs(namesrv):** Clarify the deadline and durability behavior of `KVConfigManager::delete_kv_config`, including missing keys and timeouts after submission ([#15993](https://github.com/mxsm/rocketmq-rust/issues/15993)).
 

@@ -149,6 +149,7 @@ struct ScriptedClientIo {
     send_back_targets: Mutex<Vec<SendBackTarget>>,
     pops: Mutex<VecDeque<Result<PopResult, CanonicalError>>>,
     acks: Mutex<VecDeque<Result<AckResult, CanonicalError>>>,
+    pop_requests: Mutex<Vec<PopMessageRequestHeader>>,
     ack_requests: Mutex<Vec<(CheetahString, AckMessageRequestHeader)>>,
     broker_lookup_misses: AtomicUsize,
     route_panics: AtomicUsize,
@@ -184,6 +185,7 @@ impl ScriptedClientIo {
             send_back_targets: Mutex::new(Vec::new()),
             pops: Mutex::new(VecDeque::new()),
             acks: Mutex::new(VecDeque::new()),
+            pop_requests: Mutex::new(Vec::new()),
             ack_requests: Mutex::new(Vec::new()),
             broker_lookup_misses: AtomicUsize::new(0),
             route_panics: AtomicUsize::new(0),
@@ -371,10 +373,11 @@ impl ClusterClientIo for ScriptedClientIo {
         &self,
         _broker_name: &CheetahString,
         _broker_addr: &CheetahString,
-        _request: PopMessageRequestHeader,
+        request: PopMessageRequestHeader,
         _timeout_millis: u64,
     ) -> Result<PopResult, CanonicalError> {
         self.record("client.pop");
+        self.pop_requests.lock().unwrap().push(request);
         self.pass_call_gate().await;
         Self::scripted(&self.pops, "pop_message")
     }
@@ -1621,6 +1624,9 @@ async fn worker_maps_route_pull_pop_and_ack_with_retry() {
     assert_eq!(client.route_calls.load(Ordering::Acquire), 1);
     assert_eq!(client.refresh_calls.load(Ordering::Acquire), 1);
     assert_eq!(client.ack_calls.load(Ordering::Acquire), 1);
+    let pop_requests = client.pop_requests.lock().unwrap();
+    assert_eq!(pop_requests.len(), 1);
+    assert_eq!(pop_requests[0].init_mode, ConsumeInitMode::MAX);
     assert_eq!(
         events.lock().expect("event log lock poisoned").last(),
         Some(&"client.shutdown")

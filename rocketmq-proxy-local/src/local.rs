@@ -26,6 +26,7 @@ use rocketmq_broker::proxy_facade::BrokerConfig;
 use rocketmq_broker::EmbeddedBroker;
 use rocketmq_model::common::attribute::topic_message_type::TopicMessageType;
 use rocketmq_model::common::boundary_type::BoundaryType;
+use rocketmq_model::common::constant::consume_init_mode::ConsumeInitMode;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
 use rocketmq_model::common::message::message_batch::MessageBatch;
 use rocketmq_model::common::message::message_queue::MessageQueue;
@@ -2430,7 +2431,9 @@ fn build_pop_request_header(broker_name: &str, request: &ReceiveMessageRequest) 
         invisible_time: request.invisible_duration.as_millis().clamp(1, u128::from(u64::MAX)) as u64,
         poll_time: request.long_polling_timeout.as_millis().clamp(0, u128::from(u64::MAX)) as u64,
         born_time: current_millis(),
-        init_mode: 0,
+        // As in the Java Proxy, a new group starts at the end of a queue whose first message is no
+        // longer in the Broker's memory.
+        init_mode: ConsumeInitMode::MAX,
         exp_type: Some(CheetahString::from(request.filter_expression.expression_type.as_str())),
         exp: Some(CheetahString::from(request.filter_expression.expression.as_str())),
         order: Some(request.target.fifo),
@@ -3203,6 +3206,7 @@ mod tests {
     use super::process_pull_response;
     use super::transaction_resolution_flag;
     use super::validate_local_queue_config;
+    use super::ConsumeInitMode;
     use super::LocalBrokerCommandGateway;
     use super::LocalBrokerRemotingAdapter;
     use crate::LocalConfig;
@@ -3814,6 +3818,7 @@ mod tests {
         assert_eq!(pop.queue_id, 3);
         assert_eq!(pop.max_msg_nums, 16);
         assert_eq!(pop.order, Some(true));
+        assert_eq!(pop.init_mode, ConsumeInitMode::MAX);
 
         let pull = PullMessageRequest {
             group: receive.group.clone(),

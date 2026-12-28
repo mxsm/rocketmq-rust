@@ -42,6 +42,7 @@ use rocketmq_client_rust::TelemetryHandle;
 use rocketmq_error::Error as CanonicalError;
 use rocketmq_model::common::attribute::topic_message_type::TopicMessageType;
 use rocketmq_model::common::boundary_type::BoundaryType;
+use rocketmq_model::common::constant::consume_init_mode::ConsumeInitMode;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
 use rocketmq_model::common::lite::LiteSubscriptionDTO;
 use rocketmq_model::common::message::message_id::MessageId;
@@ -2820,7 +2821,9 @@ fn build_pop_request_header(broker_name: &CheetahString, request: &ReceiveMessag
         invisible_time: request.invisible_duration.as_millis().clamp(1, u128::from(u64::MAX)) as u64,
         poll_time: request.long_polling_timeout.as_millis().clamp(0, u128::from(u64::MAX)) as u64,
         born_time: current_millis(),
-        init_mode: 0,
+        // As in the Java Proxy, a new group starts at the end of a queue whose first message is no
+        // longer in the Broker's memory.
+        init_mode: ConsumeInitMode::MAX,
         exp_type: Some(CheetahString::from(request.filter_expression.expression_type.as_str())),
         exp: Some(CheetahString::from(request.filter_expression.expression.as_str())),
         order: Some(request.target.fifo),
