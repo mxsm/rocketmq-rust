@@ -277,7 +277,8 @@ pub struct CriticalFailureSubscription {
 impl CriticalFailureSubscription {
     /// Waits for the next failure notification.
     ///
-    /// Returns `None` once the state is dropped.
+    /// Returns `None` after the last `CriticalFailureState` handle is dropped and
+    /// all buffered notifications have been received.
     pub async fn recv(&mut self) -> Option<CriticalFailure> {
         self.receiver.recv().await
     }

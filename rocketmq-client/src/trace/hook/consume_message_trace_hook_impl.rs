@@ -261,59 +261,13 @@ impl ConsumeMessageHook for ConsumeMessageTraceHookImpl {
 
 #[cfg(test)]
 mod tests {
-    use std::any::Any;
     use std::sync::Arc;
-    use std::sync::Mutex;
 
     use rocketmq_model::message::StoredMessage;
 
     use super::*;
     use crate::base::access_channel::AccessChannel;
-    use crate::trace::trace_dispatcher::TraceDispatcher;
-
-    struct CapturingTraceDispatcher {
-        contexts: Mutex<Vec<TraceContext>>,
-    }
-
-    impl CapturingTraceDispatcher {
-        fn new() -> Self {
-            Self {
-                contexts: Mutex::new(Vec::new()),
-            }
-        }
-
-        fn contexts(&self) -> Vec<TraceContext> {
-            self.contexts.lock().expect("capture lock").clone()
-        }
-    }
-
-    impl TraceDispatcher for CapturingTraceDispatcher {
-        fn start(&self, _name_srv_addr: &str, _access_channel: AccessChannel) -> crate::ClientResult<()> {
-            Ok(())
-        }
-
-        fn append(&self, ctx: &dyn Any) -> bool {
-            let Some(trace_context) = ctx.downcast_ref::<TraceContext>() else {
-                return false;
-            };
-            self.contexts.lock().expect("capture lock").push(trace_context.clone());
-            true
-        }
-
-        fn flush(&self) -> crate::ClientResult<()> {
-            Ok(())
-        }
-
-        fn shutdown(&self) {}
-
-        fn as_any(&self) -> &dyn Any {
-            self
-        }
-
-        fn as_mut_any(&mut self) -> &mut dyn Any {
-            self
-        }
-    }
+    use crate::trace::hook::test_support::CapturingTraceDispatcher;
 
     fn message(topic: &str, offset: i64, region: &str, trace_on: Option<&str>) -> Arc<StoredMessage> {
         let mut msg = StoredMessage {
@@ -333,7 +287,7 @@ mod tests {
 
     #[test]
     fn consume_trace_correlates_producer_unique_id_and_retains_physical_id() {
-        let hook = ConsumeMessageTraceHookImpl::new(Arc::new(CapturingTraceDispatcher::new()));
+        let hook = ConsumeMessageTraceHookImpl::new(Arc::new(CapturingTraceDispatcher::default()));
         let mut delivery = message("TopicA", 1, "RegionA", None);
         Arc::make_mut(&mut delivery)
             .properties
@@ -353,7 +307,7 @@ mod tests {
 
     #[test]
     fn consume_trace_uses_last_enabled_message_region_like_java() {
-        let dispatcher = Arc::new(CapturingTraceDispatcher::new());
+        let dispatcher = Arc::new(CapturingTraceDispatcher::default());
         let hook = ConsumeMessageTraceHookImpl::new(dispatcher.clone());
         let messages = vec![
             message("ns%TopicA", 1, "RegionA", None),
@@ -382,7 +336,7 @@ mod tests {
 
     #[test]
     fn consume_trace_preserves_resource_prefixes_and_embedded_percent_signs() {
-        let dispatcher = Arc::new(CapturingTraceDispatcher::new());
+        let dispatcher = Arc::new(CapturingTraceDispatcher::default());
         let hook = ConsumeMessageTraceHookImpl::new(dispatcher.clone());
         let messages = vec![
             message("%DLQ%tenant%orders", 1, "RegionA", None),
@@ -406,7 +360,7 @@ mod tests {
 
     #[test]
     fn consume_trace_after_handles_future_timestamp_without_underflow() {
-        let dispatcher = Arc::new(CapturingTraceDispatcher::new());
+        let dispatcher = Arc::new(CapturingTraceDispatcher::default());
         let hook = ConsumeMessageTraceHookImpl::new(dispatcher.clone());
         let messages = vec![message("TopicA", 1, "RegionA", None)];
         let future_before_context = TraceContext {

@@ -702,13 +702,23 @@ impl AclView {
                     .when(scrolled && rows > FREE_ROWS, |area| {
                         area.on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                     })
-                    .child(content),
+                    .relative()
+                    .child(content)
+                    .child(list_panel::fitting_table_rows(self.store.page_size(), {
+                        let owner = cx.weak_entity();
+                        move |rows, cx| {
+                            let _ = owner.update(cx, |view, cx| {
+                                view.store.set_page_size(rows);
+                                view.sync_table(cx);
+                            });
+                        }
+                    })),
             );
         let owner = cx.weak_entity();
         let pager = self.store.confirmed.is_some().then(|| {
             Paging::Counted {
                 page: self.store.page() + 1,
-                pages: self.store.filtered_count.div_ceil(ACL_PAGE_SIZE).max(1),
+                pages: self.store.filtered_count.div_ceil(self.store.page_size()).max(1),
                 matches: self.store.filtered_count,
             }
             .render(

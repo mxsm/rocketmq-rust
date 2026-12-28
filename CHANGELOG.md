@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **docs(store):** Correct the `HAService::get_ha_client` Rustdoc: it returns `Some` with a shared reference to the HA client, or `None`, not a reference to an `Option` ([#16291](https://github.com/mxsm/rocketmq-rust/issues/16291)).
+- **docs(runtime):** Clarify that `rejected_count` in `QueueSnapshot` and `BudgetSnapshot` counts rejection events recorded by the budget, so a push that succeeds after coalescing can still add one for its rejected initial reservation ([#16292](https://github.com/mxsm/rocketmq-rust/issues/16292)).
+- **docs(store):** Describe `MessageStoreEngine::finish_commit_log_dispatch` as a hook that does no work in the local file store or in the RocksDB store, which delegates to it, instead of a RocksDB-only callback at the end of each batch ([#16309](https://github.com/mxsm/rocketmq-rust/issues/16309)).
 - **docs(transport):** Clarify whose deadline applies in `TransportClient::shutdown_graceful`: the caller that starts the shutdown sets it, and a caller joining a shutdown in progress waits for the owner's report without its own deadline bounding that wait ([#16278](https://github.com/mxsm/rocketmq-rust/issues/16278)).
 - **docs(store):** Correct the `ConsumeQueue` entry layout in its Rustdoc: the 4-byte field is the full CommitLog record size, not the body size, and the 8-byte field holds the tags code or a consume queue extension address. Remove the unmatched closing `pre` tag ([#16255](https://github.com/mxsm/rocketmq-rust/issues/16255)).
 - **docs(client):** Clarify that `Rebalance::remove_unnecessary_message_queue` and `remove_unnecessary_pop_message_queue` report whether removal may proceed, not whether a queue was removed ([#16271](https://github.com/mxsm/rocketmq-rust/issues/16271)).
@@ -220,11 +222,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **fix(admin-cli):** Read a `consumeMessage` begin or end timestamp without milliseconds (`yyyy-MM-dd#HH:mm:ss`) in the local time zone, like the form with milliseconds, instead of UTC ([#16018](https://github.com/mxsm/rocketmq-rust/issues/16018)).
 - **fix(client):** Retry a failed LitePull offset lookup before choosing a starting position for a queue without a stored offset ([#16080](https://github.com/mxsm/rocketmq-rust/issues/16080)).
+- **fix(client):** Preserve literal topic names containing `%` when dispatching Classic Pull queue changes without a configured namespace ([#16310](https://github.com/mxsm/rocketmq-rust/issues/16310)).
 - **fix(client):** Read the LitePull `consume_timestamp` in the local time zone, like the push consumer, instead of UTC when computing the initial pull offset ([#15824](https://github.com/mxsm/rocketmq-rust/issues/15824)).
 - **fix(store):** Forward native timer recall registration and withdrawal, Extended Timeline recall, and the controller term of a role change from the RocksDB store to its local file store, instead of answering with the trait defaults ([#15785](https://github.com/mxsm/rocketmq-rust/issues/15785)).
 - **fix(broker):** Use the same POP Lite timestamp for ordered delivery and the response so a new receipt can extend visibility ([#15575](https://github.com/mxsm/rocketmq-rust/issues/15575)).
 - **fix(broker):** Keep distinct POP checkpoints separate during delivery and revive so an ACK for one queue or group cannot suppress another message's retry ([#16243](https://github.com/mxsm/rocketmq-rust/issues/16243)).
 - **fix(client):** Keep the original first POP timestamp when a message is delivered again with a new receipt ([#15510](https://github.com/mxsm/rocketmq-rust/issues/15510)).
+- **fix(broker):** Answer a `QueryConsumerOffset` request for an empty queue with offset 0, so a new group does not skip a message that is stored before it asks for the maximum offset ([#16329](https://github.com/mxsm/rocketmq-rust/issues/16329)).
 - **fix(client):** Preserve leading and embedded percent signs in consumer group names and retain retry and DLQ topic prefixes in consume traces ([#15454](https://github.com/mxsm/rocketmq-rust/issues/15454)).
 - **fix(client):** Use the client message ID when a consumer rebuilds a retry message with a missing or blank origin ID ([#15440](https://github.com/mxsm/rocketmq-rust/issues/15440)).
 - **test(sre):** Restore the PostgreSQL capacity freeze and investigation checks by modeling the Prometheus range that covers their evidence ([#16251](https://github.com/mxsm/rocketmq-rust/issues/16251)).
@@ -240,6 +244,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(client):** Remove pending producer requests when sending fails immediately so a rejected request cannot trigger a later timeout callback ([#16127](https://github.com/mxsm/rocketmq-rust/issues/16127)).
 - **fix(client):** Return a reply that arrives before the producer starts waiting for it instead of timing out ([#15915](https://github.com/mxsm/rocketmq-rust/issues/15915)).
 - **fix(client):** Prevent a late send acknowledgement from delivering the same producer reply twice ([#15957](https://github.com/mxsm/rocketmq-rust/issues/15957)).
+- **fix(client):** Apply optional producer batch limits to an already attached `ProduceAccumulator` when a value is supplied ([#16314](https://github.com/mxsm/rocketmq-rust/issues/16314)).
 - **fix(client):** Notify the producer callback only once when `send_with_callback` cannot start a send before startup or after shutdown ([#16244](https://github.com/mxsm/rocketmq-rust/issues/16244)).
 - **fix(client):** Flush buffered trace data before appending a record that would exceed the trace producer message size limit ([#16042](https://github.com/mxsm/rocketmq-rust/issues/16042)).
 - **fix(client):** Retry a failed LitePull request from the requested seek position until a pull result advances the offset ([#16076](https://github.com/mxsm/rocketmq-rust/issues/16076)).
@@ -270,6 +275,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(broker):** Allow the broker to write dead-letter messages when the group name makes the DLQ topic 128 to 255 bytes long ([#15341](https://github.com/mxsm/rocketmq-rust/issues/15341)).
 - **fix(broker):** Lock the same POP queue key as POP and orderly acks when an orderly consumer changes the invisible time, and release the lock on every return ([#15552](https://github.com/mxsm/rocketmq-rust/issues/15552)).
 - **fix(broker):** Keep existing topic attributes when an invalid attribute update fails validation ([#15212](https://github.com/mxsm/rocketmq-rust/issues/15212)).
+- **fix(broker):** Answer an `UpdateAndCreateTopicList` request without a valid body or topic name with `INVALID_PARAMETER` instead of panicking ([#16330](https://github.com/mxsm/rocketmq-rust/issues/16330)).
 - **fix(broker):** Write POP retry messages the way RocketMQ Java does when a checkpoint expires: `ORIGIN_GROUP` names the consumer group of the checkpoint, and a suspended checkpoint keeps the reconsume times. `ChangeInvisibleTime` now records `suspend` in the checkpoint as the `sp` field, which Java Brokers also write ([#14972](https://github.com/mxsm/rocketmq-rust/issues/14972)).
 - **fix(protocol):** Java admin clients now receive the producer client ID, remote address and last update time when listing producers on a Rust broker ([#15050](https://github.com/mxsm/rocketmq-rust/issues/15050)).
   - Upgrade all Rust readers to a version that includes [#14121](https://github.com/mxsm/rocketmq-rust/pull/14121) before upgrading brokers. Rust 1.1.0 cannot decode the new producer table. Updated readers accept both formats.
@@ -344,6 +350,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(protocol):** Consumers now see each unpacked inner message's own flag and consecutive queue offset. Decoding a compressed body clears the compressed bit and preserves the compression type ([#13457](https://github.com/mxsm/rocketmq-rust/issues/13457)).
 - **fix(protocol):** Reject physical message IDs whose encoded port is outside the socket port range ([#13319](https://github.com/mxsm/rocketmq-rust/issues/13319)).
 - **fix(client):** Reuse the IPv6 Broker connection when looking up messages by physical ID ([#13289](https://github.com/mxsm/rocketmq-rust/issues/13289)).
+- **fix(broker):** Stop an offset reset with an error when the offset for the requested time cannot be resolved, instead of sending the consumer group back to offset 0 ([#16333](https://github.com/mxsm/rocketmq-rust/issues/16333)).
 - **fix(client):** Send full Admin direct-consume requests to the Broker that served the message ID, even when the stored message advertises a different address ([#13277](https://github.com/mxsm/rocketmq-rust/issues/13277)).
 - **fix(client):** Stop resolving queues through retired static-topic mappings after a route refresh ([#13264](https://github.com/mxsm/rocketmq-rust/issues/13264)).
 - **fix(model):** Rust producers now write Java-compatible LZ4 message frames. Rust readers accept both these frames and legacy Rust size-prefixed blocks ([#13258](https://github.com/mxsm/rocketmq-rust/issues/13258)).

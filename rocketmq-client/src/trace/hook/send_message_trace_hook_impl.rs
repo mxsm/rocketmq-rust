@@ -125,65 +125,16 @@ fn is_trace_topic(trace_dispatcher: &ArcTraceDispatcher, topic: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::any::Any;
     use std::sync::Arc;
-    use std::sync::Mutex;
 
     use rocketmq_model::common::message::message_enum::MessageType;
     use rocketmq_runtime::common::time_utils::current_millis;
 
     use super::*;
-    use crate::base::access_channel::AccessChannel;
     use crate::hook::send_message_context::SendMessageTraceSnapshot;
     use crate::implementation::communication_mode::CommunicationMode;
     use crate::producer::send_result::SendResult;
-    use crate::trace::trace_dispatcher::TraceDispatcher;
-
-    struct CapturingTraceDispatcher {
-        trace_topic_name: &'static str,
-        contexts: Mutex<Vec<TraceContext>>,
-    }
-
-    impl CapturingTraceDispatcher {
-        fn new(trace_topic_name: &'static str) -> Self {
-            Self {
-                trace_topic_name,
-                contexts: Mutex::new(Vec::new()),
-            }
-        }
-    }
-
-    impl TraceDispatcher for CapturingTraceDispatcher {
-        fn start(&self, _name_srv_addr: &str, _access_channel: AccessChannel) -> crate::ClientResult<()> {
-            Ok(())
-        }
-
-        fn append(&self, ctx: &dyn Any) -> bool {
-            let Some(trace_context) = ctx.downcast_ref::<TraceContext>() else {
-                return false;
-            };
-            self.contexts.lock().expect("capture lock").push(trace_context.clone());
-            true
-        }
-
-        fn flush(&self) -> crate::ClientResult<()> {
-            Ok(())
-        }
-
-        fn shutdown(&self) {}
-
-        fn as_any(&self) -> &dyn Any {
-            self
-        }
-
-        fn as_mut_any(&mut self) -> &mut dyn Any {
-            self
-        }
-
-        fn trace_topic_name(&self) -> Option<&str> {
-            Some(self.trace_topic_name)
-        }
-    }
+    use crate::trace::hook::test_support::CapturingTraceDispatcher;
 
     fn send_result(trace_on: bool) -> SendResult {
         SendResult {
@@ -215,7 +166,7 @@ mod tests {
 
     #[test]
     fn send_trace_hook_appends_java_pub_context_from_borrowed_message_and_async_snapshot() {
-        let dispatcher = Arc::new(CapturingTraceDispatcher::new("TRACE_TOPIC"));
+        let dispatcher = Arc::new(CapturingTraceDispatcher::new("TRACE_TOPIC", None));
         let hook = SendMessageTraceHookImpl::new(dispatcher.clone());
         let result = send_result(true);
         let trace_start_time = current_millis();
@@ -231,7 +182,7 @@ mod tests {
         context.as_mut().unwrap().message = Some(&message);
         hook.send_message_after(&context);
 
-        let contexts = dispatcher.contexts.lock().expect("capture lock");
+        let contexts = dispatcher.contexts();
         assert_eq!(contexts.len(), 2);
         for trace_context in contexts.iter() {
             assert_eq!(trace_context.trace_type, Some(TraceType::Pub));
@@ -256,7 +207,7 @@ mod tests {
 
     #[test]
     fn send_trace_hook_skips_trace_topic_like_java() {
-        let dispatcher = Arc::new(CapturingTraceDispatcher::new("TRACE_TOPIC"));
+        let dispatcher = Arc::new(CapturingTraceDispatcher::new("TRACE_TOPIC", None));
         let hook = SendMessageTraceHookImpl::new(dispatcher.clone());
         let result = send_result(true);
         let snapshot = SendMessageTraceSnapshot {
@@ -268,6 +219,6 @@ mod tests {
 
         hook.send_message_after(&context(snapshot, &result, current_millis()));
 
-        assert!(dispatcher.contexts.lock().expect("capture lock").is_empty());
+        assert!(dispatcher.contexts().is_empty());
     }
 }

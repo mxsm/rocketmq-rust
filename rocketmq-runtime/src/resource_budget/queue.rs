@@ -135,7 +135,8 @@ pub struct QueueSnapshot {
     pub oldest_age: Option<Duration>,
     /// The number of throttled entries.
     pub throttled_count: u64,
-    /// The number of rejected entries.
+    /// Counts rejection events recorded by this budget. A push that succeeds
+    /// after coalescing can still record a rejected initial reservation.
     pub rejected_count: u64,
     /// The number of dropped entries.
     pub dropped_count: u64,
