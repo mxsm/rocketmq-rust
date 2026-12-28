@@ -872,18 +872,14 @@ impl CommitLog {
         )
     }
 
-    /// Optimized load implementation with parallel I/O and batching.
-    ///
-    /// # Performance Characteristics
-    /// - **Parallel metadata**: ~70% faster on 10+ files (SSD)
-    /// - **Reduced syscalls**: Batch validation reduces overhead
-    /// - **Memory efficient**: Pre-allocated vectors, minimal copies
+    /// Loads a multipath CommitLog sequentially and wraps the result in `Ok`.
+    /// A rejected multipath load returns `Ok(false)`. For a single path, this
+    /// uses `CommitLogLoader` with the configured parallelism and returns `Ok(true)`
+    /// on success.
     ///
     /// # Errors
-    /// Returns `Err` if:
-    /// - Directory access fails
-    /// - File size validation fails
-    /// - mmap creation fails
+    ///
+    /// Propagates I/O errors from the single-path loader.
     fn load_optimized(&mut self) -> Result<bool, std::io::Error> {
         if self.mapped_file_queue.is_multipath_commit_log() {
             return Ok(self.load_sequential());
