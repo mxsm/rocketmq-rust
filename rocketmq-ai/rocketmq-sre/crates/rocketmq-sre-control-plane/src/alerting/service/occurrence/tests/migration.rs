@@ -119,18 +119,8 @@ impl Fixture {
     }
 
     async fn close(self) {
-        // Each cascade locks the full migrated schema. Keep the tests concurrent
-        // without exhausting PostgreSQL's shared lock table during teardown.
-        static DROP_SCHEMA: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
         self.db.pool.close().await;
-        {
-            let _guard = DROP_SCHEMA.lock().await;
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {} CASCADE", self.schema)))
-                .execute(&self.admin)
-                .await
-                .unwrap();
-        }
+        crate::test_support::drop_schema(&self.admin, &self.schema).await;
         self.admin.close().await;
     }
 }

@@ -170,10 +170,7 @@ async fn postgres_managed_recovery_cancels_a_blocked_transaction_and_a_new_owner
     );
     pool.close().await;
     fixture_pool.close().await;
-    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
-        .execute(&admin.pool)
-        .await
-        .unwrap();
+    crate::test_support::drop_schema(&admin.pool, &schema).await;
 }
 
 async fn scoped_pool(url: &str, schema: &str, connections: u32) -> sqlx::PgPool {

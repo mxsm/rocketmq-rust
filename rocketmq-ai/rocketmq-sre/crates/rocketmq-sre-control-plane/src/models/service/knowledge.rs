@@ -213,10 +213,7 @@ mod tests {
             .await;
         gate.rollback().await.unwrap();
         pool.close().await;
-        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
-            .execute(&fixture.repository.pool)
-            .await
-            .unwrap();
+        crate::test_support::drop_schema(&fixture.repository.pool, &schema).await;
         assert!(items.is_empty());
         assert_eq!(class, DataClass::Public);
         let json = serde_json::to_value(metadata).unwrap();
