@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store):** Describe `MappedFileFailure::Violation` as any failed mapped-file contract check, including invalid write positions, commit lengths, leases and configuration, not only an out-of-bounds access ([#16377](https://github.com/mxsm/rocketmq-rust/issues/16377)).
 - **feat(proxy):** Start a new gRPC consumer group at the same position as the Java Proxy: at the last message of a queue whose first message is no longer in the Broker's memory, instead of always at the oldest message. Groups with stored progress are not affected ([#16372](https://github.com/mxsm/rocketmq-rust/issues/16372)).
 - **perf(proxy):** In cluster mode, run the receives, acknowledgements, invisible-duration changes and dead-letter forwards of a consumer group, and the Remoting requests forwarded to a Broker, concurrently instead of one per Broker round trip. The default of `cluster.longPollMaxInflight` rises from 256 to 1,024, because every idle consumer now holds a long poll at each Broker ([#16360](https://github.com/mxsm/rocketmq-rust/issues/16360)).
 - **docs(store):** Correct the `HAService::get_ha_client` Rustdoc: it returns `Some` with a shared reference to the HA client, or `None`, not a reference to an `Option` ([#16291](https://github.com/mxsm/rocketmq-rust/issues/16291)).
