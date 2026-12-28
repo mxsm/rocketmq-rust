@@ -244,11 +244,14 @@ async fn terminal_distinguishes_an_external_stop_claim_from_receiver_drop() {
     receiver.attach_control(control, false);
 
     fixture.task_group.cancel();
-    let outcome = receiver
+    let terminal_result_after_parent_cancel = receiver
         .receive()
         .await
         .expect("parent cancellation must claim the terminal");
-    assert!(matches!(outcome, EmbeddedDispatchResult::Cancelled));
+    assert!(matches!(
+        terminal_result_after_parent_cancel,
+        EmbeddedDispatchResult::Cancelled
+    ));
     assert_eq!(
         sender.complete(Ok(EmbeddedDispatchResult::CompletionClosed)),
         terminal::TerminalPublishStatus::AlreadyCompleted
