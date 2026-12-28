@@ -195,28 +195,34 @@ impl Broker2Client {
                 return response;
             }
 
-            let message_store = broker_inner.message_store();
-            let timestamp_offset = if timestamp == -1 {
-                // Get max offset
-                message_store
-                    .map(|store| store.get_max_offset_in_queue(topic, queue_id))
-                    .unwrap_or(0)
-            } else {
-                match message_store {
-                    Some(store) => match store
-                        .get_offset_in_queue_by_time_async(topic, queue_id, timestamp)
-                        .await
-                    {
-                        Ok(offset) => offset,
-                        Err(error) => {
-                            warn!(
-                                "reset offset by timestamp failed. topic={}, queueId={}, timestamp={}, error={}",
-                                topic, queue_id, timestamp, error
-                            );
-                            0
-                        }
-                    },
-                    None => 0,
+            // A failed lookup must stop the reset: falling back to 0 would send the whole group
+            // back to the start of the queue.
+            let timestamp_offset = match broker_inner.message_store() {
+                Some(store) if timestamp == -1 => store.get_max_offset_in_queue(topic, queue_id),
+                Some(store) => match store
+                    .get_offset_in_queue_by_time_async(topic, queue_id, timestamp)
+                    .await
+                {
+                    Ok(offset) => offset,
+                    Err(error) => {
+                        warn!(
+                            "[reset-offset] offset lookup by timestamp failed. topic={}, queueId={}, timestamp={}, \
+                             error={}",
+                            topic, queue_id, timestamp, error
+                        );
+                        response.set_code_ref(ResponseCode::SystemError);
+                        response.set_remark_mut(format!("Resolve offset by timestamp failed: {error}"));
+                        return response;
+                    }
+                },
+                None => {
+                    warn!(
+                        "[reset-offset] message store is unavailable. topic={}, group={}",
+                        topic, group
+                    );
+                    response.set_code_ref(ResponseCode::SystemError);
+                    response.set_remark_mut("Resolve offset failed: message store is unavailable");
+                    return response;
                 }
             };
 
@@ -437,5 +443,48 @@ impl Broker2Client {
         self.command_factory
             .create_success_response_command()
             .set_body(res_body.encode())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use rocketmq_model::common::config::TopicConfig;
+
+    use super::*;
+    use crate::broker_runtime::BrokerRuntime;
+    use crate::config::broker_config::BrokerConfig;
+    use rocketmq_store::MessageStoreConfig;
+
+    #[tokio::test]
+    async fn reset_offset_stops_when_the_target_offset_cannot_be_resolved() {
+        let topic = CheetahString::from_static_str("reset-topic");
+        let group = CheetahString::from_static_str("reset-group");
+        // Without `initialize` the runtime has no message store to resolve an offset with.
+        let runtime = BrokerRuntime::new(
+            Arc::new(BrokerConfig::default()),
+            Arc::new(MessageStoreConfig::default()),
+        );
+        let admin = runtime.admin_runtime_for_test();
+        admin
+            .topic_config_manager()
+            .put_topic_config(TopicConfig::with_queues(topic.clone(), 1, 1));
+        admin.consumer_offset_manager().commit_offset(
+            CheetahString::from_static_str("127.0.0.1"),
+            &group,
+            &topic,
+            0,
+            100,
+        );
+
+        for timestamp in [-1, 1_000] {
+            let response = Broker2Client::default()
+                .reset_offset(&admin, &topic, &group, timestamp, true)
+                .await;
+
+            assert_eq!(ResponseCode::from(response.code()), ResponseCode::SystemError);
+            assert!(response.body().is_none());
+        }
     }
 }
