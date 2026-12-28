@@ -132,7 +132,7 @@ async fn undelivered_boundary_responses_close_the_session_path_without_an_operat
     let command = request(false);
     let (session, _) = closed.request_session(&command);
     session.abort();
-    let outcome = dispatcher
+    let dispatch_result_after_session_abort = dispatcher
         .dispatch(
             &closed.authorized,
             session,
@@ -143,7 +143,10 @@ async fn undelivered_boundary_responses_close_the_session_path_without_an_operat
         )
         .await
         .expect("closed response ownership is a source-free boundary outcome");
-    assert_eq!(outcome, DispatchSubmissionResult::SessionClosed);
+    assert_eq!(
+        dispatch_result_after_session_abort,
+        DispatchSubmissionResult::SessionClosed
+    );
     assert_eq!(closed_metrics.snapshot(), (1, 1, 1, 1));
     closed.assert_no_response_frame().await;
     closed.shutdown().await;
