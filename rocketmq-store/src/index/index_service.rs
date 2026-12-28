@@ -526,8 +526,9 @@ impl IndexServiceAdapter {
     /// Indexes `dispatch_requests` in order, with the same result as one [`Self::build_index`] call
     /// for each of them.
     ///
-    /// The progress lock is held for the whole batch. Only startup, CommitLog BLANK handling and
-    /// other builds take it, so queries and flushes never wait for a batch.
+    /// The batch holds the progress lock while indexing its requests. Queries do
+    /// not take this lock. `flush_index_point` may wait for the batch to finish
+    /// before taking its snapshot, then releases the lock before flushing files.
     pub fn build_index_batch(&self, dispatch_requests: &[DispatchRequest]) {
         let _ = self.build_index_with(dispatch_requests, || {});
     }

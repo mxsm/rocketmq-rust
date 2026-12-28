@@ -245,7 +245,9 @@ impl AsyncTraceDispatcher {
     /// * `group` - Producer or consumer group name used for trace producer identification
     /// * `type_` - Trace type, either `Type::Produce` or `Type::Consume`
     /// * `batch_num` - Maximum number of contexts per batch (capped at 20)
-    /// * `trace_topic_name` - Destination topic for trace messages (uses system default if empty)
+    /// * `trace_topic_name` - Trace topic for local access. An empty name selects the system
+    ///   trace topic. Cloud access uses `TRACE_DATA_` followed by the region ID, even when
+    ///   a custom topic is configured.
     /// * `rpc_hook` - Optional RPC hook applied to the internal trace producer
     pub fn new(
         client_runtime: Arc<ClientRuntime>,

@@ -95,12 +95,18 @@ fn properties_decoder_rejects_a_length_extending_into_the_following_frame() {
 
 #[test]
 fn index_timestamp_reads_one_record_without_validating_property_text() {
-    use rocketmq_protocol::message::frame::frame_store_timestamp;
+    use rocketmq_protocol::message::frame::{frame_store_timestamp, parse_frame};
 
     let record = message_frame(MESSAGE_MAGIC_CODE, 0, 0, b"body", b"topic", b"key\x01\xff\x02");
     assert_eq!(frame_store_timestamp(&record).unwrap(), 19);
+    let valid = Bytes::from(frozen_message_frame().to_vec());
+    let view = FrameView::parse(&valid).unwrap();
+    assert_eq!(parse_frame(&valid).unwrap(), (view.layout().clone(), *view.meta()));
+    assert_eq!(parse_frame(&record).unwrap().1.store_timestamp, 19);
+    assert!(parse_frame(&record[..record.len() - 1]).is_err());
     assert!(frame_store_timestamp(&record[..record.len() - 1]).is_err());
     let joined = [record.as_ref(), record.as_ref()].concat();
+    assert!(parse_frame(&joined).is_err());
     assert!(frame_store_timestamp(&joined).is_err());
     let bad_topic = message_frame(MESSAGE_MAGIC_CODE_V2, 0, 0, b"", b"\xff", b"");
     assert!(matches!(

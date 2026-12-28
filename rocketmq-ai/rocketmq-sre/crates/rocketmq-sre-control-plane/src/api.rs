@@ -835,9 +835,26 @@ pub(crate) fn capability_verification_test_state(
     repository: PostgresRepository,
 ) -> Result<AppState, ControlPlaneRequestFailure> {
     let token: Arc<str> = Arc::from("capability-verification-test-signing-key-at-least-32-bytes");
+    Ok(test_routers(repository, token)?.state)
+}
+
+/// Exercise the public routes without requiring an external development blob store.
+#[cfg(test)]
+pub(crate) fn public_test_router(
+    repository: PostgresRepository,
+    token: Arc<str>,
+) -> Result<Router, ControlPlaneRequestFailure> {
+    Ok(test_routers(repository, token)?.public)
+}
+
+#[cfg(test)]
+fn test_routers(
+    repository: PostgresRepository,
+    token: Arc<str>,
+) -> Result<ControlPlaneRouters, ControlPlaneRequestFailure> {
     let workflow = WorkflowService::new(repository.clone(), WorkflowEventBus::new(1024));
     let model = ModelGatewayService::disabled(repository.clone());
-    Ok(build_routers_with_auth(
+    build_routers_with_auth(
         repository,
         CapabilityDocuments::embedded()?,
         token.clone(),
@@ -850,8 +867,7 @@ pub(crate) fn capability_verification_test_state(
         model,
         workflow,
         None,
-    )?
-    .state)
+    )
 }
 
 /// Connects the production repository, binds the HTTP endpoint, and drains on

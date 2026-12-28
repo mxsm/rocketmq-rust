@@ -554,11 +554,12 @@ fn duplicate_register_with_recovers_the_uninvoked_builder_and_exact_parts() {
         .expect("first request wins");
     let builder_called = Arc::new(AtomicBool::new(false));
     let observed = Arc::clone(&builder_called);
-    let outcome = registry.register_with(harness.parts::<u64>(original), move |_| {
+    let duplicate_registration_result = registry.register_with(harness.parts::<u64>(original), move |_| {
         observed.store(true, Ordering::SeqCst);
         Ok::<_, BuilderFailure>(2)
     });
-    let DeferredRegistrationResult::DuplicateRequest(DeferredRegistryRecovery::Builder { builder, parts }) = outcome
+    let DeferredRegistrationResult::DuplicateRequest(DeferredRegistryRecovery::Builder { builder, parts }) =
+        duplicate_registration_result
     else {
         panic!("duplicate builder registration must return the uninvoked builder and parts")
     };
@@ -581,11 +582,12 @@ fn identity_exhaustion_recovers_the_uninvoked_builder_and_exact_parts() {
     let registry = DeferredRegistry::<u64>::with_test_sequence(Arc::new(AtomicU64::new(u64::MAX)));
     let builder_called = Arc::new(AtomicBool::new(false));
     let observed = Arc::clone(&builder_called);
-    let outcome = registry.register_with(harness.parts::<u64>(original), move |_| {
+    let registration_result_with_exhausted_ids = registry.register_with(harness.parts::<u64>(original), move |_| {
         observed.store(true, Ordering::SeqCst);
         Ok::<_, BuilderFailure>(3)
     });
-    let DeferredRegistrationResult::IdentityExhausted(DeferredRegistryRecovery::Builder { builder, parts }) = outcome
+    let DeferredRegistrationResult::IdentityExhausted(DeferredRegistryRecovery::Builder { builder, parts }) =
+        registration_result_with_exhausted_ids
     else {
         panic!("identity exhaustion must return the uninvoked builder and parts")
     };
@@ -1083,11 +1085,11 @@ async fn duplicate_claim_drops_its_upgraded_marker_after_releasing_the_registry_
     upgraded.wait();
     drop(claimed);
     release.wait();
-    let outcome = result_rx
+    let duplicate_claim_result = result_rx
         .await
         .expect("duplicate task publishes its result")
         .expect("the upgraded marker returns a normal outcome");
-    assert!(matches!(outcome, DeferredClaimResult::AlreadyCompleted));
+    assert!(matches!(duplicate_claim_result, DeferredClaimResult::AlreadyCompleted));
     assert_eq!(registry.inner.claim_marker_count(), 0);
     assert_eq!(harness.admission.snapshot().waiting_count(), 0);
 }
@@ -1854,7 +1856,7 @@ async fn claimed_owner_cutoff_cancels_without_reentering_the_handler() {
     tokio::time::advance(Duration::from_secs(20)).await;
     let handler_calls = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&handler_calls);
-    let outcome = claim
+    let resume_result_at_owner_deadline = claim
         .resume(DeferredResumeRetainedSize::new(0), move |_, _| async move {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(
@@ -1864,7 +1866,7 @@ async fn claimed_owner_cutoff_cancels_without_reentering_the_handler() {
         })
         .await
         .expect("owner cutoff is a normal cancellation outcome");
-    assert_eq!(outcome, DeferredResumeResult::Cancelled);
+    assert_eq!(resume_result_at_owner_deadline, DeferredResumeResult::Cancelled);
     assert_eq!(
         state.terminal_reason(),
         Some(crate::dispatch::DeferredTerminalReason::OwnerDeadline)
