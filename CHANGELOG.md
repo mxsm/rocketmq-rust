@@ -232,6 +232,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(client):** Remove the producer namespace from the topic in synchronous and asynchronous send results, including when producers share a client ([#15704](https://github.com/mxsm/rocketmq-rust/issues/15704)).
 - **fix(client):** Remove endpoint-derived namespace prefixes from LitePull and Classic Pull result topics and report the resolved namespace to LitePull consume hooks ([#15748](https://github.com/mxsm/rocketmq-rust/issues/15748)).
 - **fix(client):** Keep the LitePull consume offset at the next undelivered message when the poll queue rejects a batch ([#15814](https://github.com/mxsm/rocketmq-rust/issues/15814)).
+- **fix(client):** Return the typed send error when an asynchronous producer request fails before or during the reply wait ([#16217](https://github.com/mxsm/rocketmq-rust/issues/16217)).
 - **fix(client):** Discard an in-flight LitePull batch if its queue was reassigned before the consume offset update, so a later commit cannot skip messages on the new assignment ([#16257](https://github.com/mxsm/rocketmq-rust/issues/16257)).
 - **fix(client):** Remove pending producer requests when sending fails immediately so a rejected request cannot trigger a later timeout callback ([#16127](https://github.com/mxsm/rocketmq-rust/issues/16127)).
 - **fix(client):** Return a reply that arrives before the producer starts waiting for it instead of timing out ([#15915](https://github.com/mxsm/rocketmq-rust/issues/15915)).

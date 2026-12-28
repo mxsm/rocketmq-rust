@@ -453,12 +453,6 @@ impl DefaultMQProducerImpl {
     }
 
     #[inline]
-    pub(super) fn remaining_request_timeout(timeout: u64, elapsed: u64) -> crate::ClientResult<u64> {
-        Self::remaining_async_timeout(timeout, elapsed)
-            .ok_or(crate::ClientError::timeout("send request message", timeout))
-    }
-
-    #[inline]
     pub(super) fn client_instance(&self) -> crate::ClientResult<Arc<MQClientInstance>> {
         self.client_instance
             .get()
