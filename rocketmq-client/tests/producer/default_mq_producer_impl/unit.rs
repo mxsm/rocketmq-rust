@@ -87,6 +87,13 @@ impl rocketmq_transport::test_support::SessionProcessor for ProducerRoutePrepara
                 self.end_transaction_topics.lock().unwrap().push(header.topic);
                 return Ok(RemotingCommand::create_success_response_command().set_opaque(request.opaque()));
             }
+            if matches!(
+                request.code(),
+                code if code == rocketmq_protocol::code::request_code::RequestCode::UnregisterClient.to_i32()
+                    || code == rocketmq_protocol::code::request_code::RequestCode::HeartBeat.to_i32()
+            ) {
+                return Ok(RemotingCommand::create_success_response_command().set_opaque(request.opaque()));
+            }
             if request.code() != rocketmq_protocol::code::request_code::RequestCode::GetRouteinfoByTopic.to_i32() {
                 self.primary_sends.fetch_add(1, Ordering::SeqCst);
                 let gate = self.batch_ack_gate.lock().unwrap().clone();
