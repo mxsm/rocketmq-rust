@@ -566,8 +566,12 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
         is_file_end: bool,
     ) -> Result<(), StoreError>;
 
-    /// Only used in rocksdb mode, because we build consumeQueue in batch
-    /// It will be triggered when batch dispatch is finished
+    /// Hook at the end of a CommitLog dispatch batch.
+    ///
+    /// The local file store dispatches the consume queue and index updates
+    /// immediately, while the batch is being dispatched, so its implementation
+    /// does no work. The RocksDB store delegates this call to the local file
+    /// store, which is the same hook.
     fn finish_commit_log_dispatch(&self);
 
     /// Get the message store config
