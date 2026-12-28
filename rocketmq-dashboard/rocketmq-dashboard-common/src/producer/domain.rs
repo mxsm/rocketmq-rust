@@ -21,6 +21,7 @@ use crate::{
     ConsumerObservationState, ConsumerTargetFailure,
 };
 
+/// Fewest rows of a page. A page may show more when there is room for them.
 pub const PRODUCER_PAGE_SIZE: usize = 10;
 
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -137,6 +138,7 @@ pub fn filter_page_producers(
     items: &[ProducerGroupObservation],
     filter: &ProducerFilterDraft,
     requested_page: usize,
+    page_size: usize,
 ) -> ProducerPage {
     let keyword = filter.keyword.trim().to_ascii_lowercase();
     let mut items = items
@@ -145,12 +147,13 @@ pub fn filter_page_producers(
         .cloned()
         .collect::<Vec<_>>();
     items.sort_by(|left, right| left.identity.cmp(&right.identity));
+    let page_size = page_size.max(1);
     let total = items.len();
-    let page_count = total.div_ceil(PRODUCER_PAGE_SIZE).max(1);
+    let page_count = total.div_ceil(page_size).max(1);
     let page = requested_page.clamp(1, page_count);
-    let start = (page - 1) * PRODUCER_PAGE_SIZE;
+    let start = (page - 1) * page_size;
     ProducerPage {
-        items: items.into_iter().skip(start).take(PRODUCER_PAGE_SIZE).collect(),
+        items: items.into_iter().skip(start).take(page_size).collect(),
         page,
         page_count,
         total,
@@ -278,6 +281,7 @@ mod tests {
                 keyword: "producer".into(),
             },
             99,
+            PRODUCER_PAGE_SIZE,
         );
         assert_eq!(page.page, 2);
         assert_eq!(page.page_count, 2);

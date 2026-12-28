@@ -572,7 +572,7 @@ fn acl_users_and_policies_search_pages_are_independent_and_partial_attempt_canno
     cx: &mut gpui::TestAppContext,
 ) {
     let fixture = Fixture::new();
-    for index in 0..12 {
+    for index in 0..30 {
         let mut user = user();
         user.username = format!("user-{index:02}");
         fixture.backend.users.lock().unwrap().push(user);
@@ -585,10 +585,13 @@ fn acl_users_and_policies_search_pages_are_independent_and_partial_attempt_canno
     draw(&root, cx);
     click(cx, "acl-confirm");
     completed(cx, &completion, "gpui-service-acl-users");
-    cx.read(|app| assert_eq!(view.read(app).store.visible.len(), 10));
     draw(&root, cx);
+    // As many rows as the window has room for.
+    let rows = cx.read(|app| view.read(app).store.page_size());
+    assert!((10..30).contains(&rows), "{rows}");
+    cx.read(|app| assert_eq!(view.read(app).store.visible.len(), rows));
     click(cx, "acl-next");
-    cx.read(|app| assert_eq!(view.read(app).store.visible.len(), 2));
+    cx.read(|app| assert_eq!(view.read(app).store.visible.len(), rows.min(30 - rows)));
     let input = cx.read(|app| view.read(app).users_search.clone());
     set(&input, "user-11", cx);
     cx.run_until_parked();

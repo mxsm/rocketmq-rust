@@ -15,12 +15,14 @@
 //! Pure Consumer catalog, route-driven detail, and bounded diagnostic state.
 
 use rocketmq_dashboard_common::{
-    ConsumerClients, ConsumerConfiguration, ConsumerDiagnosticKind, ConsumerDiagnosticPayload, ConsumerFilterDraft,
-    ConsumerGroupObservation, ConsumerIdentity, ConsumerInventory, ConsumerObservation, ConsumerObservationState,
-    ConsumerPage, ConsumerProgress, ConsumerSort, ConsumerSortDirection, ConsumerSortKey, filter_sort_page_consumers,
+    CONSUMER_PAGE_SIZE, ConsumerClients, ConsumerConfiguration, ConsumerDiagnosticKind, ConsumerDiagnosticPayload,
+    ConsumerFilterDraft, ConsumerGroupObservation, ConsumerIdentity, ConsumerInventory, ConsumerObservation,
+    ConsumerObservationState, ConsumerPage, ConsumerProgress, ConsumerSort, ConsumerSortDirection, ConsumerSortKey,
+    filter_sort_page_consumers,
 };
 
 use crate::{
+    components::list_panel::page_after_resize,
     features::dashboard_store::{ResourceRequest, ResourceSlot},
     route::ConsumerTab,
     services::consumers::ConsumerRequestScope,
@@ -206,6 +208,7 @@ pub struct ConsumersStore {
     pub filter: ConsumerFilterDraft,
     pub sort: ConsumerSort,
     pub page: usize,
+    pub page_size: usize,
     pub detail: Option<ConsumerDetailStore>,
     pending_route: Option<(ConsumerIdentity, ConsumerTab)>,
     focus_restore_pending: bool,
@@ -222,6 +225,7 @@ impl Default for ConsumersStore {
                 direction: ConsumerSortDirection::Descending,
             },
             page: 1,
+            page_size: CONSUMER_PAGE_SIZE,
             detail: None,
             pending_route: None,
             focus_restore_pending: false,
@@ -264,7 +268,14 @@ impl ConsumersStore {
             .state
             .value()
             .map_or(&[][..], |inventory| inventory.groups.as_slice());
-        filter_sort_page_consumers(items, &self.filter, self.sort, self.page)
+        filter_sort_page_consumers(items, &self.filter, self.sort, self.page, self.page_size)
+    }
+
+    /// Shows `rows` on a page and keeps the first row of the current page visible.
+    pub fn set_page_size(&mut self, rows: usize) {
+        let page = page_after_resize(self.page, self.page_size, rows);
+        self.page_size = rows;
+        self.set_page(page);
     }
 
     /// Changes the filter and returns to the first page.

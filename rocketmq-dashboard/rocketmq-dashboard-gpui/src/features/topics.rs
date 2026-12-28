@@ -757,6 +757,18 @@ impl Render for TopicsView {
                 }
             })
         };
+        // An open detail keeps the page, so that its row stays in the list.
+        let fitting = (!self.detail_host.is_inline()).then(|| {
+            let owner = cx.weak_entity();
+            list_panel::fitting_table_rows(self.store.page_size, move |rows, cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    view.store.set_page_size(rows);
+                    view.sync_table(cx);
+                    cx.notify();
+                });
+            })
+        });
+        let body = div().relative().size_full().child(body).children(fitting);
         let toolbar = list_panel::toolbar(
             div()
                 .child(list_panel::search_field(&self.keyword, cx))

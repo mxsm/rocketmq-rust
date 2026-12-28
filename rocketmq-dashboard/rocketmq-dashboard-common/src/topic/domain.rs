@@ -18,6 +18,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt;
 
+/// Fewest rows of a page. A page may show more when there is room for them.
 pub const TOPIC_PAGE_SIZE: usize = 10;
 
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -434,6 +435,7 @@ pub fn filter_sort_page_topics(
     filter: &TopicFilterDraft,
     sort: TopicSort,
     requested_page: usize,
+    page_size: usize,
 ) -> TopicPage {
     let filter = filter.clone().normalized();
     let mut items = items
@@ -460,11 +462,12 @@ pub fn filter_sort_page_topics(
         }
         .then_with(|| left.identity.as_str().cmp(right.identity.as_str()))
     });
+    let page_size = page_size.max(1);
     let total = items.len();
-    let page_count = total.div_ceil(TOPIC_PAGE_SIZE).max(1);
+    let page_count = total.div_ceil(page_size).max(1);
     let page = requested_page.clamp(1, page_count);
-    let start = (page - 1) * TOPIC_PAGE_SIZE;
-    let items = items.into_iter().skip(start).take(TOPIC_PAGE_SIZE).collect();
+    let start = (page - 1) * page_size;
+    let items = items.into_iter().skip(start).take(page_size).collect();
     TopicPage {
         items,
         page,
@@ -814,11 +817,14 @@ mod tests {
             category: Some(TopicCategory::Application),
             ..Default::default()
         };
-        let page = filter_sort_page_topics(&items, &filter, TopicSort::default(), 99);
+        let page = filter_sort_page_topics(&items, &filter, TopicSort::default(), 99, TOPIC_PAGE_SIZE);
         assert_eq!(page.page, 2);
         assert_eq!(page.page_count, 2);
         assert_eq!(page.items.len(), 2);
         assert_eq!(page.items[0].identity.as_str(), "orders-10");
+
+        let page = filter_sort_page_topics(&items, &filter, TopicSort::default(), 1, 12);
+        assert_eq!((page.page_count, page.items.len()), (1, 12));
     }
 
     #[test]
@@ -840,6 +846,7 @@ mod tests {
                     direction,
                 },
                 1,
+                TOPIC_PAGE_SIZE,
             );
             let names = page.items.iter().map(|item| item.identity.as_str()).collect::<Vec<_>>();
             assert_eq!(names, expected);
