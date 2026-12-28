@@ -62,6 +62,7 @@ struct ProducerRoutePreparationProcessor {
     topics: std::sync::Mutex<Vec<CheetahString>>,
     primary_sends: AtomicUsize,
     send_requests: std::sync::Mutex<Vec<RemotingCommand>>,
+    end_transaction_topics: std::sync::Mutex<Vec<CheetahString>>,
     batch_ack_gate: std::sync::Mutex<Option<Arc<BatchAckGate>>>,
 }
 
@@ -79,6 +80,20 @@ impl rocketmq_transport::test_support::SessionProcessor for ProducerRoutePrepara
         Box<dyn std::future::Future<Output = Result<RemotingCommand, rocketmq_error::SharedError>> + Send + '_>,
     > {
         Box::pin(async move {
+            if request.code() == rocketmq_protocol::code::request_code::RequestCode::EndTransaction.to_i32() {
+                let header = request.decode_command_custom_header::<
+                    rocketmq_protocol::protocol::header::end_transaction_request_header::EndTransactionRequestHeader,
+                >()?;
+                self.end_transaction_topics.lock().unwrap().push(header.topic);
+                return Ok(RemotingCommand::create_success_response_command().set_opaque(request.opaque()));
+            }
+            if matches!(
+                request.code(),
+                code if code == rocketmq_protocol::code::request_code::RequestCode::UnregisterClient.to_i32()
+                    || code == rocketmq_protocol::code::request_code::RequestCode::HeartBeat.to_i32()
+            ) {
+                return Ok(RemotingCommand::create_success_response_command().set_opaque(request.opaque()));
+            }
             if request.code() != rocketmq_protocol::code::request_code::RequestCode::GetRouteinfoByTopic.to_i32() {
                 self.primary_sends.fetch_add(1, Ordering::SeqCst);
                 let gate = self.batch_ack_gate.lock().unwrap().clone();

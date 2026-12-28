@@ -61,6 +61,11 @@ impl MQProducerInnerImpl {
         self.producer().is_some()
     }
 
+    pub(crate) fn resolved_namespace(&self) -> Option<CheetahString> {
+        self.producer()
+            .and_then(|producer| producer.client_config_snapshot().resolved_namespace())
+    }
+
     pub(crate) fn points_to_same_producer(&self, other: &Self) -> bool {
         Weak::ptr_eq(&self.producer, &other.producer)
     }
