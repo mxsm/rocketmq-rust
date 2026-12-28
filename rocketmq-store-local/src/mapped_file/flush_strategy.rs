@@ -24,7 +24,7 @@ use std::time::Duration;
 /// # Examples
 ///
 /// ```rust,ignore
-/// // Flush every 4 pages (default, good balance)
+/// // Request a four-page threshold (the default strategy value).
 /// let strategy = FlushStrategy::EveryNPages(4);
 ///
 /// // Requested 100ms time-based interval (stored as configuration; see `Periodic`)
@@ -35,16 +35,10 @@ use std::time::Duration;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlushStrategy {
-    /// Flush every N dirty pages.
+    /// Describes a requested threshold in dirty pages.
     ///
-    /// **Use when**: You want to balance durability and performance based on
-    /// the amount of uncommitted data.
-    ///
-    /// **Trade-offs**:
-    /// - Lower N = better durability, lower throughput
-    /// - Higher N = worse durability, higher throughput
-    ///
-    /// **Typical values**: 4-32 pages (16KB - 128KB at 4KB page size)
+    /// `DefaultMappedFile` stores this setting. Explicit flushes use the caller's
+    /// `flush_least_pages` value to check the page threshold.
     EveryNPages(usize),
 
     /// Describes a requested time-based flush interval.
@@ -102,11 +96,8 @@ pub enum FlushStrategy {
 }
 
 impl Default for FlushStrategy {
-    /// Default strategy: flush every 4 pages.
-    ///
-    /// This provides a good balance between:
-    /// - Durability: At most 4 pages (16KB) of data loss
-    /// - Performance: Amortizes flush overhead over multiple writes
+    /// Returns `FlushStrategy::EveryNPages(4)`. This value does not schedule
+    /// automatic flushes or guarantee a four-page limit on data loss.
     #[inline]
     fn default() -> Self {
         Self::EveryNPages(4)
@@ -114,11 +105,11 @@ impl Default for FlushStrategy {
 }
 
 impl FlushStrategy {
-    /// Creates a strategy that flushes every N dirty pages.
+    /// Creates an `EveryNPages` strategy with the requested page threshold.
     ///
     /// # Arguments
     ///
-    /// * `pages` - Number of dirty pages to accumulate before flushing
+    /// * `pages` - Requested number of dirty pages.
     ///
     /// # Panics
     ///
