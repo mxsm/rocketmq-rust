@@ -79,8 +79,5 @@ async fn migration_from_0059_preserves_saved_parent_and_old_workflow_state() {
     assert_eq!(Some(applied), current.iter().map(|migration| migration.version).max());
     pool.close().await;
     // Only this test's UUID-named schema is removed.
-    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
-        .execute(&admin.pool)
-        .await
-        .unwrap();
+    crate::test_support::drop_schema(&admin.pool, &schema).await;
 }
