@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(runtime):** Clarify that `rejected_count` in `QueueSnapshot` and `BudgetSnapshot` counts rejection events recorded by the budget, so a push that succeeds after coalescing can still add one for its rejected initial reservation ([#16292](https://github.com/mxsm/rocketmq-rust/issues/16292)).
 - **docs(store):** Describe `MessageStoreEngine::finish_commit_log_dispatch` as a hook that does no work in the local file store or in the RocksDB store, which delegates to it, instead of a RocksDB-only callback at the end of each batch ([#16309](https://github.com/mxsm/rocketmq-rust/issues/16309)).
 - **docs(transport):** Clarify whose deadline applies in `TransportClient::shutdown_graceful`: the caller that starts the shutdown sets it, and a caller joining a shutdown in progress waits for the owner's report without its own deadline bounding that wait ([#16278](https://github.com/mxsm/rocketmq-rust/issues/16278)).
 - **docs(store):** Correct the `ConsumeQueue` entry layout in its Rustdoc: the 4-byte field is the full CommitLog record size, not the body size, and the 8-byte field holds the tags code or a consume queue extension address. Remove the unmatched closing `pre` tag ([#16255](https://github.com/mxsm/rocketmq-rust/issues/16255)).

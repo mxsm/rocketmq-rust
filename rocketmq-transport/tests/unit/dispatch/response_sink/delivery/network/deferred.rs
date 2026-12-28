@@ -63,7 +63,7 @@ async fn production_seed_shares_the_canonical_slot_and_rejects_another_session_o
     let original = OriginalRequestIdentity::capture(session_id.owner_id(), &AtomicU64::new(1), &command)
         .expect("request identity");
 
-    let outcome = seed
+    let deferred_response_result = seed
         .into_responder(original)
         .respond(
             RemotingResponse::bytes(response_head(129, 7), Bytes::from_static(b"canonical-deferred"))
@@ -71,8 +71,8 @@ async fn production_seed_shares_the_canonical_slot_and_rejects_another_session_o
         )
         .await
         .expect("deferred response uses the canonical writer");
-    let DeferredResponseResult::Completed(receipt) = outcome else {
-        panic!("canonical deferred response must complete, got {outcome:?}");
+    let DeferredResponseResult::Completed(receipt) = deferred_response_result else {
+        panic!("canonical deferred response must complete, got {deferred_response_result:?}");
     };
     assert_eq!(receipt.request_id(), original.request_id());
     assert_eq!(

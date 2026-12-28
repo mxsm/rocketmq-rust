@@ -92,68 +92,13 @@ impl EndTransactionHook for EndTransactionTraceHookImpl {
 
 #[cfg(test)]
 mod tests {
-    use std::any::Any;
     use std::sync::Arc;
-    use std::sync::Mutex;
 
     use rocketmq_model::message::Message;
 
     use super::*;
-    use crate::base::access_channel::AccessChannel;
     use crate::producer::local_transaction_state::LocalTransactionState;
-    use crate::trace::trace_dispatcher::TraceDispatcher;
-
-    struct CapturingTraceDispatcher {
-        trace_topic_name: &'static str,
-        client_host: Option<CheetahString>,
-        contexts: Mutex<Vec<TraceContext>>,
-    }
-
-    impl CapturingTraceDispatcher {
-        fn new(trace_topic_name: &'static str, client_host: Option<CheetahString>) -> Self {
-            Self {
-                trace_topic_name,
-                client_host,
-                contexts: Mutex::new(Vec::new()),
-            }
-        }
-    }
-
-    impl TraceDispatcher for CapturingTraceDispatcher {
-        fn start(&self, _name_srv_addr: &str, _access_channel: AccessChannel) -> crate::ClientResult<()> {
-            Ok(())
-        }
-
-        fn append(&self, ctx: &dyn Any) -> bool {
-            let Some(trace_context) = ctx.downcast_ref::<TraceContext>() else {
-                return false;
-            };
-            self.contexts.lock().expect("capture lock").push(trace_context.clone());
-            true
-        }
-
-        fn flush(&self) -> crate::ClientResult<()> {
-            Ok(())
-        }
-
-        fn shutdown(&self) {}
-
-        fn as_any(&self) -> &dyn Any {
-            self
-        }
-
-        fn as_mut_any(&mut self) -> &mut dyn Any {
-            self
-        }
-
-        fn trace_topic_name(&self) -> Option<&str> {
-            Some(self.trace_topic_name)
-        }
-
-        fn trace_client_host(&self) -> Option<CheetahString> {
-            self.client_host.clone()
-        }
-    }
+    use crate::trace::hook::test_support::CapturingTraceDispatcher;
 
     fn transaction_message(topic: &str) -> Message {
         let mut message = Message::builder()
@@ -192,7 +137,7 @@ mod tests {
 
         hook.end_transaction(&context(&message));
 
-        let contexts = dispatcher.contexts.lock().expect("capture lock");
+        let contexts = dispatcher.contexts();
         assert_eq!(contexts.len(), 1);
         let trace_context = &contexts[0];
         assert_eq!(trace_context.trace_type, Some(TraceType::EndTransaction));
@@ -224,6 +169,6 @@ mod tests {
 
         hook.end_transaction(&context(&message));
 
-        assert!(dispatcher.contexts.lock().expect("capture lock").is_empty());
+        assert!(dispatcher.contexts().is_empty());
     }
 }
