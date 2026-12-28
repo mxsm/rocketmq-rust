@@ -318,19 +318,24 @@ where
         self.manager.query_then_erase_reset_offset(group, topic, queue_id)
     }
 
-    pub(crate) fn min_offset_in_queue(&self, topic: &CheetahString, queue_id: i32) -> i64 {
+    /// Returns whether a group without a stored offset starts this queue at offset zero.
+    ///
+    /// That holds for an empty queue and while the first message is still in memory. A client that
+    /// is told "not found" for an empty queue asks for the maximum offset next, and would skip a
+    /// message stored between the two requests.
+    pub(crate) fn starts_at_zero(&self, topic: &CheetahString, queue_id: i32) -> bool {
         self.manager
             .message_store
             .provider()
-            .and_then(|store| store.get_min_offset_from_local_store(topic, queue_id).ok())
-            .unwrap_or(0)
-    }
-
-    pub(crate) fn check_in_mem_by_consume_offset(&self, topic: &CheetahString, queue_id: i32) -> bool {
-        self.manager
-            .message_store
-            .provider()
-            .and_then(|store| store.check_in_mem_by_consume_offset(topic, queue_id).ok())
+            .and_then(|store| {
+                if store.get_min_offset_from_local_store(topic, queue_id).ok()? > 0 {
+                    return Some(false);
+                }
+                if store.get_max_offset_from_local_store(topic, queue_id).ok()? <= 0 {
+                    return Some(true);
+                }
+                store.check_in_mem_by_consume_offset(topic, queue_id).ok()
+            })
             .unwrap_or(false)
     }
 }
@@ -1477,8 +1482,7 @@ mod tests {
 
         manager.assign_reset_offset(&topic, &group, 0, 7);
         assert!(capability.has_offset_reset(group.as_str(), topic.as_str(), 0));
-        assert_eq!(capability.min_offset_in_queue(&topic, 0), 0);
-        assert!(!capability.check_in_mem_by_consume_offset(&topic, 0));
+        assert!(!capability.starts_at_zero(&topic, 0));
     }
 
     #[test]
