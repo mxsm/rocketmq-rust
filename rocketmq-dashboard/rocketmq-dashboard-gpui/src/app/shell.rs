@@ -643,16 +643,13 @@ impl RocketmqDashboard {
                 .update(cx, |view, cx| view.render_header_actions(cx))
         });
 
-        // A flex item knows its limited width while its children are laid out. A percentage width
-        // with a maximum would lay them out against the full window.
-        div().flex_1().min_h_0().w_full().flex().justify_center().child(
+        div().flex_1().min_h_0().w_full().flex().child(
             div()
                 .debug_selector(|| "page-content".to_owned())
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .overflow_hidden()
-                .max_w(layout.max_page())
                 .flex()
                 .flex_col()
                 .child(

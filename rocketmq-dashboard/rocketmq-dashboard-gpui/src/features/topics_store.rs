@@ -17,12 +17,13 @@
 use std::collections::BTreeMap;
 
 use rocketmq_dashboard_common::{
-    SortDirection, TopicCategory, TopicCompleteness, TopicConfigView, TopicConsumersView, TopicFilterDraft,
-    TopicIdentity, TopicInventory, TopicInventoryItem, TopicPage, TopicRouteView, TopicSort, TopicSortKey,
-    TopicStatsView, TopicTargetFailure, filter_sort_page_topics,
+    SortDirection, TOPIC_PAGE_SIZE, TopicCategory, TopicCompleteness, TopicConfigView, TopicConsumersView,
+    TopicFilterDraft, TopicIdentity, TopicInventory, TopicInventoryItem, TopicPage, TopicRouteView, TopicSort,
+    TopicSortKey, TopicStatsView, TopicTargetFailure, filter_sort_page_topics,
 };
 
 use crate::{
+    components::list_panel::page_after_resize,
     features::dashboard_store::{ResourceRequest, ResourceSlot},
     route::{AppRoute, RouteKey, TopicTab},
     services::topics::TopicRequestScope,
@@ -261,6 +262,7 @@ pub struct TopicsStore {
     pub applied_filter: TopicFilterDraft,
     pub sort: TopicSort,
     pub page: usize,
+    pub page_size: usize,
     pub inventory_generation: u64,
     pub detail: Option<TopicDetailStore>,
     pending_route: Option<(TopicIdentity, TopicTab)>,
@@ -275,6 +277,7 @@ impl Default for TopicsStore {
             applied_filter: TopicFilterDraft::default(),
             sort: TopicSort::default(),
             page: 1,
+            page_size: TOPIC_PAGE_SIZE,
             inventory_generation: 0,
             detail: None,
             pending_route: None,
@@ -350,8 +353,22 @@ impl TopicsStore {
                 page_count: 1,
                 total: 0,
             },
-            |inventory| filter_sort_page_topics(&inventory.items, &self.applied_filter, self.sort, self.page),
+            |inventory| {
+                filter_sort_page_topics(
+                    &inventory.items,
+                    &self.applied_filter,
+                    self.sort,
+                    self.page,
+                    self.page_size,
+                )
+            },
         )
+    }
+
+    /// Shows `rows` on a page and keeps the first row of the current page visible.
+    pub fn set_page_size(&mut self, rows: usize) {
+        self.page = page_after_resize(self.visible_page().page, self.page_size, rows);
+        self.page_size = rows;
     }
 
     pub fn category_counts(&self) -> BTreeMap<TopicCategory, TopicCountEvidence> {
@@ -603,6 +620,13 @@ mod tests {
         assert_eq!(page.page_count, 3);
         assert_eq!(page.page, 3);
         assert_eq!(page.items.len(), 1);
+
+        store.set_page_size(15);
+        let page = store.visible_page();
+        assert_eq!((page.page, page.page_count, page.items.len()), (2, 2, 6));
+        store.set_page_size(24);
+        let page = store.visible_page();
+        assert_eq!((page.page, page.page_count, page.items.len()), (1, 1, 21));
     }
 
     #[test]

@@ -20,6 +20,7 @@ use std::fmt;
 use super::{ConsumerConfigEntries, ConsumerConfigPatch};
 use crate::ConnectionScope;
 
+/// Fewest rows of a page. A page may show more when there is room for them.
 pub const CONSUMER_PAGE_SIZE: usize = 10;
 pub const CONSUMER_DIAGNOSTIC_MAX_BYTES: usize = 256 * 1024;
 
@@ -497,6 +498,7 @@ pub fn filter_sort_page_consumers(
     filter: &ConsumerFilterDraft,
     sort: ConsumerSort,
     requested_page: usize,
+    page_size: usize,
 ) -> ConsumerPage {
     let filter = filter.clone().normalized();
     let mut items = items
@@ -513,12 +515,13 @@ pub fn filter_sort_page_consumers(
         }
         .then_with(|| left.identity.cmp(&right.identity))
     });
+    let page_size = page_size.max(1);
     let total = items.len();
-    let page_count = total.div_ceil(CONSUMER_PAGE_SIZE).max(1);
+    let page_count = total.div_ceil(page_size).max(1);
     let page = requested_page.clamp(1, page_count);
-    let start = (page - 1) * CONSUMER_PAGE_SIZE;
+    let start = (page - 1) * page_size;
     ConsumerPage {
-        items: items.into_iter().skip(start).take(CONSUMER_PAGE_SIZE).collect(),
+        items: items.into_iter().skip(start).take(page_size).collect(),
         page,
         page_count,
         total,
@@ -1235,6 +1238,7 @@ mod tests {
                 direction: ConsumerSortDirection::Ascending,
             },
             99,
+            CONSUMER_PAGE_SIZE,
         );
         assert_eq!(page.page, 2);
         assert_eq!(page.page_count, 2);
@@ -1247,6 +1251,7 @@ mod tests {
                 direction: ConsumerSortDirection::Ascending,
             },
             1,
+            CONSUMER_PAGE_SIZE,
         );
         assert_eq!(all.items[0].lag.value(), Some(&-7));
     }
@@ -1274,7 +1279,7 @@ mod tests {
             direction,
         };
         let names = |filter: &ConsumerFilterDraft, direction| {
-            filter_sort_page_consumers(&items, filter, sort(direction), 1)
+            filter_sort_page_consumers(&items, filter, sort(direction), 1, CONSUMER_PAGE_SIZE)
                 .items
                 .iter()
                 .map(|item| item.identity.as_str()["orders-".len()..].to_owned())

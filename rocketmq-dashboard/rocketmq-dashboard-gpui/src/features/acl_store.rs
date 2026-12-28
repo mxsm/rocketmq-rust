@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::dashboard_store::ResourceSlot;
+use crate::components::list_panel::page_after_resize;
 use rocketmq_dashboard_common::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,6 +60,8 @@ pub struct AclStore {
     pub policies_page: usize,
     pub visible: Vec<AclRow>,
     pub filtered_count: usize,
+    /// Rows of a page, when more than the fewest fit.
+    fitting: usize,
     /// Whether returned passwords were removed after the last read.
     pub secrets_cleared: bool,
 }
@@ -130,7 +133,20 @@ impl AclStore {
         self.tab = tab;
         self.rebuild();
     }
+    pub fn page_size(&self) -> usize {
+        self.fitting.max(ACL_PAGE_SIZE)
+    }
+    /// Shows `rows` on a page and keeps the first row of the current page visible.
+    pub fn set_page_size(&mut self, rows: usize) {
+        let before = self.page_size();
+        for page in [&mut self.users_page, &mut self.policies_page] {
+            *page = page_after_resize(*page + 1, before, rows) - 1;
+        }
+        self.fitting = rows;
+        self.rebuild();
+    }
     pub fn rebuild(&mut self) {
+        let size = self.page_size();
         let (count, page, visible) = match self.tab {
             AclTab::Users => {
                 let users = self.users.state.value().map_or(&[][..], |result| &result.items);
@@ -149,8 +165,10 @@ impl AclStore {
                     })
                     .collect::<Vec<_>>();
                 rows.sort_by_key(|user| (&user.username, &user.target));
-                let page = last_page(self.users_page, rows.len());
-                let visible = shown(&rows, page).map(|user| AclRow::User((*user).clone())).collect();
+                let page = last_page(self.users_page, rows.len(), size);
+                let visible = shown(&rows, page, size)
+                    .map(|user| AclRow::User((*user).clone()))
+                    .collect();
                 (rows.len(), page, visible)
             }
             AclTab::Policies => {
@@ -178,8 +196,8 @@ impl AclStore {
                     })
                     .collect::<Vec<_>>();
                 rows.sort_by_key(|(policy, index)| (&policy.subject, &policy.policy_type, &policy.target, *index));
-                let page = last_page(self.policies_page, rows.len());
-                let visible = shown(&rows, page)
+                let page = last_page(self.policies_page, rows.len(), size);
+                let visible = shown(&rows, page, size)
                     .map(|(policy, index)| {
                         AclRow::Policy(AclEntryRow {
                             target: policy.target.clone(),
@@ -242,11 +260,11 @@ fn matches<'a>(search: &str, values: impl IntoIterator<Item = &'a str>) -> bool 
     search.is_empty() || values.into_iter().any(|value| value.to_lowercase().contains(search))
 }
 /// The page, or the last one when fewer rows are left.
-fn last_page(page: usize, rows: usize) -> usize {
-    page.min(rows.saturating_sub(1) / ACL_PAGE_SIZE)
+fn last_page(page: usize, rows: usize, size: usize) -> usize {
+    page.min(rows.saturating_sub(1) / size)
 }
-fn shown<T>(rows: &[T], page: usize) -> impl Iterator<Item = &T> {
-    rows.iter().skip(page * ACL_PAGE_SIZE).take(ACL_PAGE_SIZE)
+fn shown<T>(rows: &[T], page: usize, size: usize) -> impl Iterator<Item = &T> {
+    rows.iter().skip(page * size).take(size)
 }
 
 #[cfg(test)]
