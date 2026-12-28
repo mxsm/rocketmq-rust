@@ -98,6 +98,19 @@ impl TargetedRouteFixture {
         }
     }
 
+    fn namespaced_producer(&self, group: &str) -> DefaultMQProducer {
+        let mut config = self.producer.client_config_snapshot();
+        config.set_namespace("tenant".into());
+        let producer = DefaultMQProducer::builder(self.runtime.clone())
+            .client_config(config)
+            .producer_group(group)
+            .build();
+        let inner = producer.default_mq_producer_impl().unwrap();
+        inner.store_state(ProducerState::Running, Ordering::SeqCst);
+        inner.bind_client_instance(&self.instance).unwrap();
+        producer
+    }
+
     fn accept_send(&self, queue_id: i32) {
         let mut response = RemotingCommand::create_success_response_command_with_header(
             SendMessageResponseHeader::new("targeted-message-id".into(), queue_id, 1, None, None, None),
@@ -190,20 +203,41 @@ async fn send_results_use_the_producer_namespace_even_on_a_shared_client() {
 }
 
 #[tokio::test]
+async fn view_message_uses_the_producer_namespace_for_both_lookup_paths() {
+    use rocketmq_model::utils::message_utils::build_message_id_cheetah;
+    use rocketmq_protocol::code::request_code::RequestCode;
+
+    let fixture = TargetedRouteFixture::start().await;
+    let mut producer = fixture.namespaced_producer("view-group");
+    let processor = fixture.processor.clone();
+    processor.primary_responses.lock().unwrap().extend([
+        RemotingCommand::create_response_command_with_code(ResponseCode::NoMessage),
+        RemotingCommand::create_response_command_with_code(ResponseCode::QueryNotFound),
+    ]);
+    let id = build_message_id_cheetah(fixture.server.local_addr(), 7);
+    let result = producer.view_message("Orders", id.as_str()).await;
+    fixture.shutdown().await;
+
+    assert!(result.is_err());
+    assert_eq!(
+        processor.topics.lock().unwrap().as_slice(),
+        [CheetahString::from("tenant%Orders")]
+    );
+    let requests = processor.send_requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].code(), RequestCode::ViewMessageById.to_i32());
+    assert_eq!(requests[0].ext_field("topic"), Some("tenant%Orders"));
+    assert_eq!(requests[1].code(), RequestCode::QueryMessage.to_i32());
+    assert_eq!(requests[1].ext_field("topic"), Some("tenant%Orders"));
+}
+
+#[tokio::test]
 async fn recall_uses_the_producer_namespace_for_routing_and_the_broker_request() {
     use rocketmq_model::common::producer::recall_message_handle::HandleV1;
     use rocketmq_protocol::protocol::header::recall_message_response_header::RecallMessageResponseHeader;
 
     let fixture = TargetedRouteFixture::start().await;
-    let mut config = fixture.producer.client_config_snapshot();
-    config.set_namespace("tenant".into());
-    let producer = DefaultMQProducer::builder(fixture.runtime.clone())
-        .client_config(config)
-        .producer_group("recall-group")
-        .build();
-    let inner = producer.default_mq_producer_impl().unwrap();
-    inner.store_state(ProducerState::Running, Ordering::SeqCst);
-    inner.bind_client_instance(&fixture.instance).unwrap();
+    let producer = fixture.namespaced_producer("recall-group");
     let processor = fixture.processor.clone();
     // The unregistered producer also queries the default route on a cache miss.
     processor
