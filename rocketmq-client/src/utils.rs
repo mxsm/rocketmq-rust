@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use tokio::sync::Semaphore;
+
 use crate::ClientError;
 
 pub mod message_util;
@@ -31,4 +33,18 @@ pub(crate) fn java_long_to_u64_field(
             "{operation} {field} is negative and cannot be represented as Rust u64"
         ))
     })
+}
+
+pub(crate) fn resize_available_permits(semaphore: &Semaphore, old_total: usize, new_total: usize) {
+    let available = semaphore.available_permits();
+    let in_flight = old_total.saturating_sub(available);
+    let target_available = new_total.saturating_sub(in_flight);
+
+    match target_available.cmp(&available) {
+        std::cmp::Ordering::Greater => semaphore.add_permits(target_available - available),
+        std::cmp::Ordering::Less => {
+            let _ = semaphore.forget_permits(available - target_available);
+        }
+        std::cmp::Ordering::Equal => {}
+    }
 }

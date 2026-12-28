@@ -56,6 +56,7 @@ use crate::hook::consume_message_context::ConsumeMessageContext;
 use crate::runtime::spawn_client_tracked_task_with_context;
 use crate::runtime::spawn_consume_listener_with_context;
 use crate::runtime::ClientTrackedTaskHandle;
+use crate::utils::resize_available_permits;
 use rocketmq_runtime::ChildServiceContext;
 
 pub struct ConsumeMessageConcurrentlyService {
@@ -174,20 +175,6 @@ impl ConsumeMessageConcurrentlyService {
             .as_ref()
             .map(ConcurrentTaskHandle::task_count)
             .unwrap_or_default()
-    }
-
-    fn resize_available_permits(semaphore: &Semaphore, old_total: usize, new_total: usize) {
-        let available = semaphore.available_permits();
-        let in_flight = old_total.saturating_sub(available);
-        let target_available = new_total.saturating_sub(in_flight);
-
-        match target_available.cmp(&available) {
-            std::cmp::Ordering::Greater => semaphore.add_permits(target_available - available),
-            std::cmp::Ordering::Less => {
-                let _ = semaphore.forget_permits(available - target_available);
-            }
-            std::cmp::Ordering::Equal => {}
-        }
     }
 }
 
@@ -450,7 +437,7 @@ impl ConsumeMessageServiceTrait for ConsumeMessageConcurrentlyService {
             && core_pool_size < self.consumer_config.consume_thread_max as usize
         {
             let old_size = self.max_concurrency.swap(core_pool_size, Ordering::AcqRel);
-            Self::resize_available_permits(&self.consume_semaphore, old_size, core_pool_size);
+            resize_available_permits(&self.consume_semaphore, old_size, core_pool_size);
         }
     }
 
