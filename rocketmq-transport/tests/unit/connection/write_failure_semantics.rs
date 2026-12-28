@@ -596,7 +596,7 @@ async fn actual_dropped_active_completion_maps_to_typed_possibly_partial() {
     ));
     let send = tokio::spawn(async move {
         let mut connection = connection;
-        let outcome = connection
+        let send_result_after_writer_abort = connection
             .send_payload_inner(
                 OutboundPayload::Contiguous(Bytes::from_static(b"dropped-active")),
                 AdmissionClass::Data,
@@ -608,14 +608,14 @@ async fn actual_dropped_active_completion_maps_to_typed_possibly_partial() {
                 "dropped-active-target".into(),
             )
             .await;
-        (connection, outcome)
+        (connection, send_result_after_writer_abort)
     });
 
     entered.notified().await;
     writer.abort();
     assert!(writer.await.expect_err("aborted writer task").is_cancelled());
-    let (connection, outcome) = send.await.expect("queued send task");
-    let response = outcome
+    let (connection, send_result_after_writer_abort) = send.await.expect("queued send task");
+    let response = send_result_after_writer_abort
         .expect_err("dropped active completion must fail the waiting caller")
         .into_response();
     assert_operational_failure(response, WriteProgress::PossiblyPartial, "transport");
