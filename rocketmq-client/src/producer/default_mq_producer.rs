@@ -1831,23 +1831,14 @@ impl MessageProducer for DefaultMQProducer {
     }
 
     async fn view_message(&mut self, topic: &str, msg_id: &str) -> crate::ClientResult<StoredMessage> {
-        let view_result = {
-            let producer_impl = self
-                .default_mqproducer_impl
-                .as_ref()
-                .ok_or(ClientError::not_initialized("DefaultMQProducerImpl not initialized"))?;
-            producer_impl.view_message(topic, msg_id).await
-        };
-        match view_result {
+        let producer_impl = self
+            .default_mqproducer_impl
+            .as_ref()
+            .ok_or(ClientError::not_initialized("DefaultMQProducerImpl not initialized"))?;
+        let topic = self.with_namespace(topic);
+        match producer_impl.view_message(topic.as_str(), msg_id).await {
             Ok(message) => Ok(message),
-            Err(_) => {
-                let topic = self.with_namespace(topic);
-                self.default_mqproducer_impl
-                    .as_ref()
-                    .ok_or(ClientError::not_initialized("DefaultMQProducerImpl not initialized"))?
-                    .query_message_by_uniq_key(topic.as_str(), msg_id)
-                    .await
-            }
+            Err(_) => producer_impl.query_message_by_uniq_key(topic.as_str(), msg_id).await,
         }
     }
 
