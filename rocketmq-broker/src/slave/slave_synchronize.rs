@@ -21,7 +21,6 @@ use crate::broker_error::BrokerResult as Result;
 use crate::config::config_manager::ConfigManager;
 use arc_swap::ArcSwapOption;
 use cheetah_string::CheetahString;
-use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
 use rocketmq_runtime::common::file_utils;
 use rocketmq_runtime::BlockingExecutor;
 use rocketmq_runtime::MetadataDeadline;
@@ -489,7 +488,7 @@ where
                 match self.context.broker_outer_api.get_delay_offset(&master_addr).await {
                     Ok(offset) => {
                         if let Some(offset) = offset {
-                            let snapshot = match SerdeJsonUtils::from_json_str::<DelayOffsetSerializeWrapper>(&offset) {
+                            let snapshot = match DelayOffsetSerializeWrapper::decode_table(&offset) {
                                 Ok(snapshot) => snapshot,
                                 Err(error) => {
                                     error!("Decode delay offset failed, {}: {:?}", master_addr, error);
