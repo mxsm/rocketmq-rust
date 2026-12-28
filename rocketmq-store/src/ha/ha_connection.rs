@@ -73,10 +73,10 @@ pub trait HAConnection: Sync {
     /// Number of bytes transferred per second
     fn get_transferred_byte_in_second(&self) -> i64;
 
-    /// Get the current transfer offset to the slave
-    ///
-    /// # Returns
-    /// Current offset being transferred
+    /// Returns the CommitLog offset for planning the next transfer to the replica,
+    /// or `-1` before initialization. The cursor advances to the end of a planned
+    /// data batch before the socket write completes. See [`Self::get_slave_ack_offset`]
+    /// for the replica's acknowledged offset.
     fn get_transfer_from_where(&self) -> i64;
 
     /// Get the latest offset acknowledged by the slave
