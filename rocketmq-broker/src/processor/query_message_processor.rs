@@ -456,15 +456,36 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::processor::dispatcher::BrokerRequestProcessor;
     use bytes::Bytes;
+    use rocketmq_auth::Acl;
+    use rocketmq_auth::AuthConfig;
+    use rocketmq_auth::AuthRuntime;
+    use rocketmq_auth::AuthRuntimeBuilder;
+    use rocketmq_auth::Policy;
+    use rocketmq_auth::PolicyDecision;
+    use rocketmq_auth::PolicyResource;
+    use rocketmq_auth::SubjectType;
+    use rocketmq_auth::User;
+    use rocketmq_auth::UserStatus;
+    use rocketmq_auth::UserType;
     use rocketmq_runtime::RuntimeConfig;
+    use rocketmq_runtime::RuntimeContext;
     use rocketmq_runtime::RuntimeOwner;
+    use rocketmq_security_api::Action;
+    use rocketmq_security_api::Principal;
     use rocketmq_store::MessageStore;
     use rocketmq_store::QueryMessageResult;
+    use rocketmq_transport::api::AdmissionController;
+    use rocketmq_transport::api::AdmissionLimits;
+    use rocketmq_transport::api::AuthorizedCommandDispatcher;
+    use rocketmq_transport::api::EmbeddedDispatchResult;
     use rocketmq_transport::api::ResponseBodyKind;
     use rocketmq_transport::api::ServerConfig;
+    use rocketmq_transport::api::TransportSecurity;
     use rocketmq_transport::api::TransportServer;
     use rocketmq_transport::test_support::Connection;
+    use rocketmq_transport::test_support::EmbeddedRequestHarness;
     use tokio::net::TcpStream;
     use tokio::sync::oneshot;
 
@@ -861,6 +882,149 @@ mod tests {
         assert_eq!(view_code(half, &[], half).await, NO_PERMISSION);
         assert_eq!(view_code("TopicA", &lmq, "%LMQ%b").await, SUCCESS);
         assert_eq!(view_code("TopicA", &lmq, "%LMQ%c").await, NO_PERMISSION);
+    }
+
+    struct AllowEmbeddedPolicy;
+
+    impl rocketmq_security_api::RequestPolicy for AllowEmbeddedPolicy {
+        fn evaluate_authenticated(
+            &self,
+            _context: rocketmq_security_api::AuthenticatedRequestContext<'_>,
+        ) -> rocketmq_security_api::AuthorizationDecision {
+            rocketmq_security_api::AuthorizationDecision::Allow
+        }
+    }
+
+    /// Sends `ViewMessageById` through the broker router and returns the response code and body
+    /// length.
+    async fn view_through_router(
+        auth_runtime: Option<&Arc<AuthRuntime>>,
+        user: &'static str,
+        topic: Option<&'static str>,
+    ) -> (i32, usize) {
+        let message = crate::test_support::stored_message(
+            CheetahString::from_static_str("TopicA"),
+            Bytes::from_static(b"view-body"),
+        );
+        let mut frame = bytes::BytesMut::new();
+        rocketmq_protocol::message::frame::encode_frame(&message, &mut frame).expect("stored frame");
+        let mut router = BrokerRequestProcessor::new();
+        match auth_runtime {
+            Some(auth_runtime) => router.set_auth_runtime(Arc::clone(auth_runtime)),
+            None => router.set_auth_disabled_by_validated_config(),
+        }
+        router.register_processor(
+            RequestCode::ViewMessageById.to_i32(),
+            QueryMessageProcessor::new(
+                64,
+                TestQueryStore {
+                    query_body: None,
+                    view_body: Some(frame.freeze()),
+                },
+            ),
+        );
+
+        let owner = RuntimeOwner::plan(RuntimeConfig::server_default("broker-view-message-test"))
+            .expect("test runtime configuration")
+            .build()
+            .expect("test runtime");
+        let request_context = owner.root_context().component("broker-view-message-request");
+        let dispatcher = Arc::new(AuthorizedCommandDispatcher::new(
+            router,
+            Vec::new(),
+            Arc::new(TransportSecurity::secure_enforced(
+                Some(Arc::new(AllowEmbeddedPolicy)),
+                None,
+            )),
+            Arc::new(AdmissionController::new(AdmissionLimits::default())),
+        ));
+        let harness = EmbeddedRequestHarness::new(
+            dispatcher,
+            request_context.task_group().clone(),
+            Principal::new("broker-view-message-test"),
+        );
+        let mut request = RemotingCommand::create_request_command(
+            RequestCode::ViewMessageById,
+            ViewMessageRequestHeader {
+                topic: topic.map(CheetahString::from_static_str),
+                offset: 7,
+            },
+        );
+        request.make_custom_header_to_net();
+        request.add_ext_field("AccessKey", user);
+        let outcome = harness.dispatch(None, request).await.expect("view dispatch");
+        let EmbeddedDispatchResult::Reply(response) = outcome else {
+            panic!("view request must reply");
+        };
+        let result = (response.response_code(), response.body_len());
+        drop(harness);
+        assert!(owner.shutdown_tasks().await.is_healthy());
+        assert!(owner.shutdown_background().is_healthy());
+        result
+    }
+
+    #[tokio::test]
+    async fn view_without_a_topic_needs_cluster_permission_when_authorization_is_enabled() {
+        let runtime_context = RuntimeContext::from_current("broker-view-message-auth-test");
+        let auth_runtime = Arc::new(
+            AuthRuntimeBuilder::new(
+                AuthConfig {
+                    cluster_name: CheetahString::from_static_str("DefaultCluster"),
+                    authorization_enabled: true,
+                    ..AuthConfig::default()
+                },
+                runtime_context.service_context("broker.view-message-auth"),
+            )
+            .build()
+            .await
+            .expect("test auth runtime"),
+        );
+        for (name, resource) in [
+            ("topic-reader", PolicyResource::of_topic("TopicA")),
+            ("cluster-reader", PolicyResource::of_cluster("DefaultCluster")),
+        ] {
+            let mut user = User::of_with_type(name, "secret", UserType::Normal);
+            user.set_user_status(UserStatus::Enable);
+            auth_runtime
+                .provider_registry()
+                .authentication_metadata_provider()
+                .create_user(user)
+                .await
+                .expect("test user");
+            auth_runtime
+                .provider_registry()
+                .authorization_metadata_provider()
+                .create_acl(Acl::of(
+                    name,
+                    SubjectType::User,
+                    Policy::of(vec![resource], vec![Action::Get], None, PolicyDecision::Allow),
+                ))
+                .await
+                .expect("test acl");
+        }
+        let success = ResponseCode::Success as i32;
+        let denied = ResponseCode::NoPermission as i32;
+        let auth = Some(&auth_runtime);
+
+        let (code, body_len) = view_through_router(auth, "topic-reader", Some("TopicA")).await;
+        assert_eq!(code, success);
+        assert!(body_len > 0);
+        for topic in [None, Some(""), Some("  "), Some("TopicB")] {
+            assert_eq!(view_through_router(auth, "topic-reader", topic).await, (denied, 0));
+        }
+        let (code, body_len) = view_through_router(auth, "cluster-reader", None).await;
+        assert_eq!(code, success);
+        assert!(body_len > 0);
+        let (code, body_len) = view_through_router(None, "topic-reader", None).await;
+        assert_eq!(code, success);
+        assert!(body_len > 0);
+
+        auth_runtime.shutdown().await.expect("auth runtime shutdown");
+        runtime_context
+            .shutdown_tasks(std::time::Duration::from_secs(5))
+            .await
+            .assert_no_task_leak()
+            .expect("auth runtime context drains");
     }
 
     #[tokio::test]

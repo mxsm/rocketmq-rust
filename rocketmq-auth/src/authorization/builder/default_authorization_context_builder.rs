@@ -291,7 +291,6 @@ impl DefaultAuthorizationContextBuilder {
             | RequestCode::GetMaxOffset
             | RequestCode::GetMinOffset
             | RequestCode::GetEarliestMsgStoreTime
-            | RequestCode::ViewMessageById
             | RequestCode::SearchOffsetByTimestamp
             | RequestCode::QueryTopicConsumeByWho
             | RequestCode::CheckRocksdbCqWriteProgress => self.push_java_annotation_field(
@@ -305,6 +304,34 @@ impl DefaultAuthorizationContextBuilder {
                 source_ip,
                 rpc_code,
             ),
+            // A request that names no topic can read a message of any topic, so it needs cluster
+            // permission instead. A blank topic counts as none, as it does in the broker.
+            RequestCode::ViewMessageById => {
+                if self
+                    .raw_field_value(fields, TOPIC)
+                    .is_some_and(|topic| !topic.trim().is_empty())
+                {
+                    self.push_java_annotation_field(
+                        contexts,
+                        subject_key,
+                        fields,
+                        TOPIC,
+                        None,
+                        ResourceType::Topic,
+                        vec![Action::Get],
+                        source_ip,
+                        rpc_code,
+                    );
+                } else {
+                    self.push_java_annotation_cluster_default(
+                        contexts,
+                        subject_key,
+                        vec![Action::Get],
+                        source_ip,
+                        rpc_code,
+                    );
+                }
+            }
             RequestCode::CheckTransactionState => self.push_java_annotation_field(
                 contexts,
                 subject_key,
