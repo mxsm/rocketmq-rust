@@ -444,5 +444,96 @@ async fn async_retry_switches_the_serialized_route_before_delivering_to_the_seco
     fixture.shutdown().await;
 }
 
+#[tokio::test]
+async fn transaction_listener_sees_the_application_topic_with_a_namespace() {
+    struct RecordingTransactionListener {
+        topics: Arc<std::sync::Mutex<Vec<CheetahString>>>,
+    }
+
+    impl TransactionListener for RecordingTransactionListener {
+        fn execute_local_transaction(
+            &self,
+            msg: &Message,
+            _arg: Option<&(dyn Any + Send + Sync)>,
+        ) -> LocalTransactionState {
+            self.topics.lock().unwrap().push(msg.topic().clone());
+            LocalTransactionState::CommitMessage
+        }
+
+        fn check_local_transaction(&self, _msg: &StoredMessage) -> LocalTransactionState {
+            LocalTransactionState::CommitMessage
+        }
+    }
+
+    let fixture = TargetedRouteFixture::start().await;
+    let mut runtime = fixture.producer.runtime_snapshot().as_ref().clone();
+    runtime.client_config.set_namespace("tenant".into());
+    fixture
+        .producer
+        .store_runtime_config(runtime.client_config.clone(), runtime.producer_config.as_ref().clone());
+    fixture.producer.init_transaction_env(1, 1, 1).unwrap();
+    let topics = Arc::new(std::sync::Mutex::new(Vec::new()));
+    fixture
+        .producer
+        .set_transaction_listener(Arc::new(RecordingTransactionListener {
+            topics: Arc::clone(&topics),
+        }));
+
+    let mut response = RemotingCommand::create_success_response_command_with_header(SendMessageResponseHeader::new(
+        "0A00000100002A9F0000000000000001".into(),
+        2,
+        1,
+        Some("tx-id".into()),
+        None,
+        None,
+    ));
+    response.try_make_custom_header_to_net().unwrap();
+    fixture.processor.primary_responses.lock().unwrap().push_back(response);
+
+    let result = fixture
+        .producer
+        .send_message_in_transaction(
+            Message::builder()
+                .topic("tenant%Orders")
+                .body_slice(b"order")
+                .build_unchecked(),
+            None,
+        )
+        .await
+        .expect("transaction send should succeed");
+
+    assert_eq!(*topics.lock().unwrap(), vec![CheetahString::from("Orders")]);
+    assert_eq!(
+        result
+            .send_result
+            .as_ref()
+            .unwrap()
+            .message_queue
+            .as_ref()
+            .unwrap()
+            .topic_str(),
+        "Orders"
+    );
+    let send_request = fixture.processor.send_requests.lock().unwrap().pop().unwrap();
+    let send_header = rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::parse_request_header(
+        &send_request,
+        rocketmq_protocol::code::request_code::RequestCode::from(send_request.code()),
+    )
+    .unwrap();
+    assert_eq!(send_header.topic, "tenant%Orders");
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while fixture.processor.end_transaction_topics.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("end transaction request should reach the broker");
+    assert_eq!(
+        *fixture.processor.end_transaction_topics.lock().unwrap(),
+        vec![CheetahString::from("tenant%Orders")]
+    );
+    fixture.shutdown().await;
+}
+
 #[path = "accumulator_cancellation.rs"]
 mod accumulator_cancellation;

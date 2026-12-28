@@ -57,9 +57,26 @@ impl DefaultMQProducerImpl {
         }
 
         let msg = Arc::new(msg);
+        let listener_msg = match runtime
+            .client_config
+            .resolved_namespace()
+            .filter(|namespace| !namespace.is_empty())
+        {
+            Some(namespace) => {
+                let topic = NamespaceUtil::without_namespace_with_namespace(msg.topic(), namespace.as_str());
+                if topic == msg.topic().as_str() {
+                    Arc::clone(&msg)
+                } else {
+                    let mut listener_msg = msg.as_ref().clone();
+                    listener_msg.set_topic(CheetahString::from_string(topic));
+                    Arc::new(listener_msg)
+                }
+            }
+            None => Arc::clone(&msg),
+        };
         let (local_transaction_state, local_exception) = match send_result.send_status {
             SendStatus::SendOk => {
-                self.execute_local_transaction_listener(transaction_listener, Arc::clone(&msg), arg)
+                self.execute_local_transaction_listener(transaction_listener, listener_msg, arg)
                     .await
             }
             SendStatus::FlushDiskTimeout | SendStatus::FlushSlaveTimeout | SendStatus::SlaveNotAvailable => {
