@@ -271,6 +271,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(broker):** Count single and batch acknowledgements in `BROKER_ACK_NUMS` and `GROUP_ACK_NUMS`, which always stayed at 0 ([#15569](https://github.com/mxsm/rocketmq-rust/issues/15569)).
 - **fix(model):** Keep escaped `=` and `:` in property keys so distinct configuration entries no longer overwrite each other ([#15171](https://github.com/mxsm/rocketmq-rust/issues/15171)).
 - **fix(client, broker):** Recognize mixed-case `true` values in `TRAN_MSG` so prepared messages skip automatic batching, carry the transaction flag and reach the half topic ([#15423](https://github.com/mxsm/rocketmq-rust/issues/15423)).
+- **fix(client):** Include time spent waiting for queue space in the asynchronous trace flush timeout ([#16387](https://github.com/mxsm/rocketmq-rust/issues/16387)).
 - **fix(client):** Use the default trace region when a send response contains an empty region so the dispatcher keeps the publish trace ([#15514](https://github.com/mxsm/rocketmq-rust/issues/15514)).
 - **fix(client):** The admin client now reads the broker member group returned after a successful Controller election ([#15079](https://github.com/mxsm/rocketmq-rust/issues/15079)).
 - **fix(broker):** Pass the topic and group in the right order when an orderly ack updates the order info. An ack no longer moves the consumer offset past messages that are still waiting for one, and the queue opens again after the last ack ([#15546](https://github.com/mxsm/rocketmq-rust/issues/15546)).
