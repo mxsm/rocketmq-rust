@@ -371,9 +371,8 @@ impl LazyExtensions {
 
     /// Inserts an extension, replacing and returning a value of the same type.
     ///
-    /// Rejected types return their original value and leave the map absent,
-    /// preserving the allocation-free request path when no eligible extension
-    /// has been inserted.
+    /// A reserved type returns `Err(value)` without changing the map. An absent
+    /// map stays unallocated, and any existing entries are preserved.
     pub(crate) fn try_insert<T>(&mut self, value: T) -> Result<Option<T>, T>
     where
         T: Send + Sync + 'static,
