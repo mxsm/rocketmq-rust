@@ -12,14 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Object Pool for MessageExtEncoder
-//!
-//! Reduces heap allocations by ~50% by reusing encoder instances across messages.
-//!
-//! Benefits:
-//! - Eliminates encoder allocation overhead (1-2μs per message)
-//! - Reduces GC pressure in high-throughput scenarios
-//! - Better CPU cache locality from object reuse
+//! Caches one message encoder per thread. The pool creates an encoder on first
+//! use and replaces it when the message size limit, property CRC setting or
+//! automatic message version setting changes.
 //!
 //! Design:
 //! - Thread-local storage for zero contention
@@ -42,10 +37,7 @@ use crate::config::message_store_config::MessageStoreConfig;
 use crate::log_file::commit_log::CRC32_RESERVED_LEN;
 use crate::message_encoder::message_ext_encoder::MessageExtEncoder;
 
-/// Thread-local pool for MessageExtEncoder instances
-///
-/// This eliminates the overhead of creating new encoders for every message,
-/// reducing heap allocations by approximately 50%.
+/// Reuses the current thread's encoder while its encoding settings match.
 pub struct MessageEncoderPool {
     encoder: RefCell<Option<MessageExtEncoder>>,
     key_buffer: RefCell<String>,
