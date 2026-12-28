@@ -598,9 +598,10 @@ pub trait ConsumerOffsetControl: Send + Sync {
 
     /// Enables or disables automatic offset commit.
     ///
-    /// When auto-commit is enabled, offsets are committed periodically without explicit calls
-    /// to [`commit`] or [`commit_sync`]. When disabled, the caller is responsible for committing
-    /// offsets.
+    /// With auto-commit enabled, the default LitePull consumer checks the deadline
+    /// at the start of each poll and attempts to commit offsets when due. The interval
+    /// alone does not trigger a commit while polling is idle. With auto-commit
+    /// disabled, call [`commit`] or [`commit_sync`] explicitly.
     ///
     /// This function does not block the calling thread.
     ///
