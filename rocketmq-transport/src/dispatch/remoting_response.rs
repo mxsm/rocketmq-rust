@@ -245,7 +245,7 @@ impl RemotingResponse {
     ///
     /// Returns [`TransportContractViolation`] if the head is invalid, the cached
     /// body length exceeds the protocol limit, or the length does not fit in `usize`.
-    /// Aggregate file-region length is validated when the [`FileRegionSequence`] is constructed.
+    /// [`FileRegionSequence::try_new`] checks for overflow when summing region lengths.
     pub fn file_regions(
         head: RemotingCommand,
         regions: FileRegionSequence,
