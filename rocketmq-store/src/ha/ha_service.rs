@@ -182,7 +182,8 @@ pub trait HAService: Sync {
     /// which represents the client used for high availability operations.
     ///
     /// # Returns
-    /// A reference to an `Option<GeneralHAClient>` instance.
+    /// Returns `Some(client)` with a shared reference to the HA client, or `None`
+    /// if the service has no client.
     fn get_ha_client(&self) -> Option<&GeneralHAClient>;
 
     /// Returns a snapshot of the highest offset acknowledged by a slave so far.
