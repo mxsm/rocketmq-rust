@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **refactor(transport):** Name the deferred response result in `production_seed_shares_the_canonical_slot_and_rejects_another_session_owner`, so the later send and the panic message reuse the same name ([#16273](https://github.com/mxsm/rocketmq-rust/issues/16273)).
 - **docs(transport):** Clarify whose deadline applies in `TransportClient::shutdown_graceful`: the caller that starts the shutdown sets it, and a caller joining a shutdown in progress waits for the owner's report without its own deadline bounding that wait ([#16278](https://github.com/mxsm/rocketmq-rust/issues/16278)).
 - **docs(store):** Correct the `ConsumeQueue` entry layout in its Rustdoc: the 4-byte field is the full CommitLog record size, not the body size, and the 8-byte field holds the tags code or a consume queue extension address. Remove the unmatched closing `pre` tag ([#16255](https://github.com/mxsm/rocketmq-rust/issues/16255)).
 - **docs(client):** Clarify that `Rebalance::remove_unnecessary_message_queue` and `remove_unnecessary_pop_message_queue` report whether removal may proceed, not whether a queue was removed ([#16271](https://github.com/mxsm/rocketmq-rust/issues/16271)).
