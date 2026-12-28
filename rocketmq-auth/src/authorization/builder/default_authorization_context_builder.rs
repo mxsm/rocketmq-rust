@@ -304,34 +304,27 @@ impl DefaultAuthorizationContextBuilder {
                 source_ip,
                 rpc_code,
             ),
-            // A request that names no topic can read a message of any topic, so it needs cluster
-            // permission instead. A blank topic counts as none, as it does in the broker.
-            RequestCode::ViewMessageById => {
+            // A request that names no topic gives no resource to check here. The broker authorizes it
+            // against the topic of the stored message before it returns the body. A blank topic
+            // counts as none, as it does in the broker.
+            RequestCode::ViewMessageById
                 if self
                     .raw_field_value(fields, TOPIC)
-                    .is_some_and(|topic| !topic.trim().is_empty())
-                {
-                    self.push_java_annotation_field(
-                        contexts,
-                        subject_key,
-                        fields,
-                        TOPIC,
-                        None,
-                        ResourceType::Topic,
-                        vec![Action::Get],
-                        source_ip,
-                        rpc_code,
-                    );
-                } else {
-                    self.push_java_annotation_cluster_default(
-                        contexts,
-                        subject_key,
-                        vec![Action::Get],
-                        source_ip,
-                        rpc_code,
-                    );
-                }
+                    .is_some_and(|topic| !topic.trim().is_empty()) =>
+            {
+                self.push_java_annotation_field(
+                    contexts,
+                    subject_key,
+                    fields,
+                    TOPIC,
+                    None,
+                    ResourceType::Topic,
+                    vec![Action::Get],
+                    source_ip,
+                    rpc_code,
+                )
             }
+            RequestCode::ViewMessageById => {}
             RequestCode::CheckTransactionState => self.push_java_annotation_field(
                 contexts,
                 subject_key,

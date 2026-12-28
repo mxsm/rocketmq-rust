@@ -16,6 +16,8 @@ use std::sync::Arc;
 use std::sync::Weak;
 
 use cheetah_string::CheetahString;
+use rocketmq_auth::AuthRuntime;
+use rocketmq_auth::RemotingAuthContext;
 use rocketmq_error::PublicErrorView;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::mix_all;
@@ -106,6 +108,7 @@ pub struct QueryMessageProcessor<S: QueryMessageStore> {
     command_factory: RemotingCommandFactory,
     default_query_max_num: i32,
     query_store: S,
+    auth_runtime: Option<Arc<AuthRuntime>>,
 }
 
 fn query_index_type(request_header: &QueryMessageRequestHeader, is_unique_key: bool) -> Option<&str> {
@@ -140,14 +143,27 @@ const REAL_TOPIC_STORAGE_TOPICS: [&str; 5] = [
     TopicValidator::RMQ_SYS_TRANS_CHECK_MAX_TIME_TOPIC,
 ];
 
-/// Returns whether a stored message belongs to the topic a client asked for.
-fn matches_request_topic(request_topic: &str, message: &StoredMessage) -> bool {
-    let logical_topic = if REAL_TOPIC_STORAGE_TOPICS.contains(&message.topic().as_str()) {
+/// Decodes a stored frame without its body.
+fn decode_without_body(frame: &bytes::Bytes) -> Option<StoredMessage> {
+    let policy = ReadPolicy {
+        read_body: false,
+        ..ReadPolicy::default()
+    };
+    FrameView::parse(frame).and_then(|frame| frame.materialize(policy)).ok()
+}
+
+/// Returns the topic a stored message was sent to, if it can be established.
+fn logical_topic(message: &StoredMessage) -> Option<&str> {
+    if REAL_TOPIC_STORAGE_TOPICS.contains(&message.topic().as_str()) {
         message.properties.get(MessageConst::PROPERTY_REAL_TOPIC)
     } else {
         Some(message.topic().as_str())
-    };
-    let Some(logical_topic) = logical_topic else {
+    }
+}
+
+/// Returns whether a stored message belongs to the topic a client asked for.
+fn matches_request_topic(request_topic: &str, message: &StoredMessage) -> bool {
+    let Some(logical_topic) = logical_topic(message) else {
         return false;
     };
     if logical_topic == request_topic {
@@ -218,9 +234,15 @@ where
         request: &mut RemotingRequest,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let original = request.original_identity();
+        // Only a runtime that authorizes needs the context; without one the view is denied below.
+        let auth_context = match self.authorizing_runtime() {
+            Some(_) => RemotingAuthContext::from_request(request).ok(),
+            None => None,
+        };
         match self
             .process_command(
                 request.command_mut(),
+                auth_context.as_ref(),
                 original.original_code(),
                 original.original_opaque(),
             )
@@ -246,6 +268,59 @@ where
 }
 
 impl<S: QueryMessageStore> QueryMessageProcessor<S> {
+    /// Sets the runtime that authorizes a `ViewMessageById` request which names no topic.
+    pub(crate) fn with_auth_runtime(mut self, auth_runtime: Option<Arc<AuthRuntime>>) -> Self {
+        self.auth_runtime = auth_runtime;
+        self
+    }
+
+    fn authorizing_runtime(&self) -> Option<&AuthRuntime> {
+        self.auth_runtime
+            .as_deref()
+            .filter(|auth_runtime| auth_runtime.config().authorization_enabled)
+    }
+
+    /// Returns whether the client may read a message when its request named no topic, so the
+    /// router had nothing to authorize. The request is authorized again as if it named the topic
+    /// of the stored message. The router has already authenticated it.
+    async fn may_view_unnamed_topic(
+        &self,
+        request: &RemotingCommand,
+        auth_context: Option<&RemotingAuthContext>,
+        frame: &bytes::Bytes,
+    ) -> bool {
+        let Some(auth_runtime) = self.authorizing_runtime() else {
+            return true;
+        };
+        let Some(auth_context) = auth_context else {
+            return false;
+        };
+        let access_key = request
+            .ext_fields()
+            .and_then(|fields| fields.get("AccessKey"))
+            .map(|value| value.as_str().trim())
+            .filter(|value| !value.is_empty());
+        match auth_runtime.is_acl_white_remote_address(access_key, auth_context.source_ip()) {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(_) => return false,
+        }
+        let Some(message) = decode_without_body(frame) else {
+            return false;
+        };
+        let Some(topic) = logical_topic(&message).filter(|topic| !topic.trim().is_empty()) else {
+            return false;
+        };
+        let mut view = request.clone();
+        view.set_code_mut(RequestCode::ViewMessageById.to_i32());
+        view.add_ext_field("topic", topic.to_owned());
+        auth_runtime
+            .authorization_service()
+            .authorize_remoting(auth_context, &view)
+            .await
+            .is_ok()
+    }
+
     pub fn new(default_query_max_num: usize, query_store: S) -> Self {
         Self::new_with_factory(
             default_query_max_num,
@@ -263,6 +338,7 @@ impl<S: QueryMessageStore> QueryMessageProcessor<S> {
             command_factory,
             default_query_max_num: default_query_max_num as i32,
             query_store,
+            auth_runtime: None,
         }
     }
 }
@@ -273,6 +349,7 @@ impl<S: QueryMessageStore + Clone> Clone for QueryMessageProcessor<S> {
             command_factory: self.command_factory,
             default_query_max_num: self.default_query_max_num,
             query_store: self.query_store.clone(),
+            auth_runtime: self.auth_runtime.clone(),
         }
     }
 }
@@ -284,6 +361,7 @@ where
     async fn process_command(
         &self,
         request: &mut RemotingCommand,
+        auth_context: Option<&RemotingAuthContext>,
         original_code: i32,
         original_opaque: i32,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
@@ -291,7 +369,7 @@ where
         debug!("QueryMessageProcessor received request code: {:?}", request_code);
         let parts = match request_code {
             RequestCode::QueryMessage => self.query_message_parts(request).await?,
-            RequestCode::ViewMessageById => self.view_message_by_id_parts(request).await?,
+            RequestCode::ViewMessageById => self.view_message_by_id_parts(request, auth_context).await?,
             _ => {
                 warn!(
                     "QueryMessageProcessor received unknown request code: {:?}",
@@ -404,6 +482,7 @@ where
     async fn view_message_by_id_parts(
         &self,
         request: &mut RemotingCommand,
+        auth_context: Option<&RemotingAuthContext>,
     ) -> crate::broker_error::BrokerResult<QueryResponseParts> {
         let response = self.command_factory.create_success_response_command();
         let request_header = request.decode_command_custom_header::<ViewMessageRequestHeader>()?;
@@ -421,11 +500,7 @@ where
         if let Some(result) = select_mapped_buffer_result {
             let body = result.into_owner_bytes();
             if let Some(request_topic) = request_header.topic.as_deref().filter(|topic| !topic.trim().is_empty()) {
-                let policy = ReadPolicy {
-                    read_body: false,
-                    ..ReadPolicy::default()
-                };
-                let Ok(message) = FrameView::parse(&body).and_then(|frame| frame.materialize(policy)) else {
+                let Some(message) = decode_without_body(&body) else {
                     return Ok(QueryResponseParts::command(
                         response
                             .set_code(ResponseCode::SystemError)
@@ -439,6 +514,12 @@ where
                             .set_remark("The topic does not match the message"),
                     ));
                 }
+            } else if !self.may_view_unnamed_topic(request, auth_context, &body).await {
+                return Ok(QueryResponseParts::command(
+                    response
+                        .set_code(ResponseCode::NoPermission)
+                        .set_remark("No permission to view the message"),
+                ));
             }
             return Ok(QueryResponseParts::bytes(response, body));
         }
@@ -715,7 +796,7 @@ mod tests {
         request.make_custom_header_to_net();
 
         let outcome = processor
-            .process_command(&mut request, RequestCode::QueryMessage as i32, 0)
+            .process_command(&mut request, None, RequestCode::QueryMessage as i32, 0)
             .await
             .expect("query remoting response");
         let ResponseAction::Reply(response) = outcome else {
@@ -821,7 +902,7 @@ mod tests {
         request.make_custom_header_to_net();
 
         let outcome = processor
-            .process_command(&mut request, RequestCode::ViewMessageById as i32, 0)
+            .process_command(&mut request, None, RequestCode::ViewMessageById as i32, 0)
             .await
             .expect("view remoting response");
         let ResponseAction::Reply(response) = outcome else {
@@ -859,7 +940,7 @@ mod tests {
         );
         request.make_custom_header_to_net();
         let parts = processor
-            .view_message_by_id_parts(&mut request)
+            .view_message_by_id_parts(&mut request, None)
             .await
             .expect("view response");
         assert_eq!(parts.body.is_some(), parts.head.code() == ResponseCode::Success as i32);
@@ -901,11 +982,16 @@ mod tests {
         auth_runtime: Option<&Arc<AuthRuntime>>,
         user: &'static str,
         topic: Option<&'static str>,
+        stored_topic: &'static str,
+        properties: &[(&'static str, &'static str)],
     ) -> (i32, usize) {
-        let message = crate::test_support::stored_message(
-            CheetahString::from_static_str("TopicA"),
+        let mut message = crate::test_support::stored_message(
+            CheetahString::from_static_str(stored_topic),
             Bytes::from_static(b"view-body"),
         );
+        for (key, value) in properties {
+            message.properties.set(key, value).expect("message property");
+        }
         let mut frame = bytes::BytesMut::new();
         rocketmq_protocol::message::frame::encode_frame(&message, &mut frame).expect("stored frame");
         let mut router = BrokerRequestProcessor::new();
@@ -921,7 +1007,8 @@ mod tests {
                     query_body: None,
                     view_body: Some(frame.freeze()),
                 },
-            ),
+            )
+            .with_auth_runtime(auth_runtime.cloned()),
         );
 
         let owner = RuntimeOwner::plan(RuntimeConfig::server_default("broker-view-message-test"))
@@ -964,7 +1051,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn view_without_a_topic_needs_cluster_permission_when_authorization_is_enabled() {
+    async fn view_without_a_topic_needs_permission_for_the_topic_of_the_message() {
         let runtime_context = RuntimeContext::from_current("broker-view-message-auth-test");
         let auth_runtime = Arc::new(
             AuthRuntimeBuilder::new(
@@ -1005,19 +1092,40 @@ mod tests {
         let success = ResponseCode::Success as i32;
         let denied = ResponseCode::NoPermission as i32;
         let auth = Some(&auth_runtime);
+        let half = TopicValidator::RMQ_SYS_TRANS_HALF_TOPIC;
+        let real_topic_a = [(MessageConst::PROPERTY_REAL_TOPIC, "TopicA")];
+        let real_topic_b = [(MessageConst::PROPERTY_REAL_TOPIC, "TopicB")];
 
-        let (code, body_len) = view_through_router(auth, "topic-reader", Some("TopicA")).await;
+        let (code, body_len) = view_through_router(auth, "topic-reader", Some("TopicA"), "TopicA", &[]).await;
         assert_eq!(code, success);
         assert!(body_len > 0);
-        for topic in [None, Some(""), Some("  "), Some("TopicB")] {
-            assert_eq!(view_through_router(auth, "topic-reader", topic).await, (denied, 0));
+        assert_eq!(
+            view_through_router(auth, "topic-reader", Some("TopicB"), "TopicA", &[]).await,
+            (denied, 0)
+        );
+        for topic in [None, Some(""), Some("  ")] {
+            for (stored_topic, properties) in [("TopicA", &[][..]), (half, &real_topic_a[..])] {
+                let (code, body_len) = view_through_router(auth, "topic-reader", topic, stored_topic, properties).await;
+                assert_eq!(code, success);
+                assert!(body_len > 0);
+                assert_eq!(
+                    view_through_router(auth, "cluster-reader", topic, stored_topic, properties).await,
+                    (denied, 0)
+                );
+            }
+            // Another topic, and a stored message whose topic cannot be established.
+            for (stored_topic, properties) in [("TopicB", &[][..]), (half, &real_topic_b[..]), (half, &[][..])] {
+                assert_eq!(
+                    view_through_router(auth, "topic-reader", topic, stored_topic, properties).await,
+                    (denied, 0)
+                );
+            }
         }
-        let (code, body_len) = view_through_router(auth, "cluster-reader", None).await;
-        assert_eq!(code, success);
-        assert!(body_len > 0);
-        let (code, body_len) = view_through_router(None, "topic-reader", None).await;
-        assert_eq!(code, success);
-        assert!(body_len > 0);
+        for stored_topic in ["TopicA", "TopicB"] {
+            let (code, body_len) = view_through_router(None, "cluster-reader", None, stored_topic, &[]).await;
+            assert_eq!(code, success);
+            assert!(body_len > 0);
+        }
 
         auth_runtime.shutdown().await.expect("auth runtime shutdown");
         runtime_context
@@ -1034,7 +1142,7 @@ mod tests {
         request.make_custom_header_to_net();
 
         let outcome = processor
-            .process_command(&mut request, RequestCode::QueryMessage as i32, 0)
+            .process_command(&mut request, None, RequestCode::QueryMessage as i32, 0)
             .await
             .expect("not-found remoting response");
         let ResponseAction::Reply(response) = outcome else {
