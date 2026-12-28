@@ -269,7 +269,8 @@ impl Channel {
     ///
     /// # Errors
     ///
-    /// Returns a deadline, frame-encoding, unsupported embedded-channel, or socket-write error.
+    /// Returns an error if the deadline expires, frame encoding or writer admission
+    /// fails, or a file read or socket write fails.
     pub async fn send_file_region_command(
         &self,
         command_without_body: RemotingCommand,
