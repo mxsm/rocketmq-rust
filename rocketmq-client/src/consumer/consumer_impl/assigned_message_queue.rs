@@ -76,13 +76,15 @@ impl AssignedMessageQueue {
     }
 
     /// Updates all assigned message queues, dropping queues that are no longer assigned.
-    pub async fn update_assigned_message_queue<I>(&self, assigned: I)
+    /// Returns whether any existing queue was dropped.
+    pub async fn update_assigned_message_queue<I>(&self, assigned: I) -> bool
     where
         I: IntoIterator<Item = MessageQueue>,
     {
         let assigned: HashSet<MessageQueue> = assigned.into_iter().collect();
         let mut map = self.queue_map.write().await;
 
+        let previous_len = map.len();
         map.retain(|mq, aq| {
             if assigned.contains(mq) {
                 true
@@ -92,9 +94,12 @@ impl AssignedMessageQueue {
             }
         });
 
+        let dropped = map.len() < previous_len;
+
         for mq in assigned {
             map.entry(mq.clone()).or_insert_with(|| AssignedQueue::new(mq));
         }
+        dropped
     }
 
     /// Drops queues for `topic` that are missing from `assigned` and keeps

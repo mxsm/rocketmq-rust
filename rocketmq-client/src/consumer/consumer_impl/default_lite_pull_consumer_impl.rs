@@ -1102,7 +1102,9 @@ impl DefaultLitePullConsumerImpl {
     }
 
     async fn update_pull_task_for_topic(&self, topic: &str, assigned: &HashSet<MessageQueue>) -> ClientResult<()> {
-        self.assignment_registry.reconcile_topic(topic, assigned).await;
+        if self.assignment_registry.reconcile_topic(topic, assigned).await {
+            self.discard_dropped_batches();
+        }
         for mq in assigned {
             let Some(entry) = self.assignment_registry.ensure(mq.clone()).await else {
                 return Err(crate::mq_client_err!("LitePull assignment registry is closed"));
@@ -1138,9 +1140,19 @@ impl DefaultLitePullConsumerImpl {
             }
         }
 
-        self.assigned_message_queue
+        // A cancelled assign may already have retired the pull task before updating the queue map.
+        if self
+            .assigned_message_queue
             .update_assigned_message_queue(assigned_set)
-            .await;
+            .await
+        {
+            self.discard_dropped_batches();
+        }
+    }
+
+    fn discard_dropped_batches(&self) {
+        self.consume_requests
+            .retain(|request| !request.process_queue.is_dropped());
     }
 
     /// Starts pull tasks for assigned queues in ASSIGN mode.
@@ -2688,8 +2700,7 @@ impl DefaultLitePullConsumerImpl {
         self.assigned_message_queue
             .remove_assigned_message_queue(topic.as_str())
             .await;
-        self.consume_requests
-            .retain(|request| !request.process_queue.is_dropped());
+        self.discard_dropped_batches();
 
         Ok(())
     }
@@ -4313,6 +4324,15 @@ mod tests {
         impl_.assignment_registry.remove_and_wait(&mq).await;
     }
 
+    async fn cache_assigned_batch(consumer: &DefaultLitePullConsumerImpl, mq: &MessageQueue) {
+        let queue = consumer.assigned_message_queue.get_process_queue(mq).await.unwrap();
+        let message = Arc::new(crate::consumer::consumer_impl::process_queue::fixture_message(0));
+        consumer
+            .cache_lite_pull_batch(vec![message], mq, &queue, 0)
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn assign_update_aborts_removed_pull_tasks_like_java() {
         struct DropFlag(Arc<AtomicBool>);
@@ -4326,6 +4346,12 @@ mod tests {
         let impl_ = test_consumer("lite_pull_assign_abort_group");
         let removed_mq = MessageQueue::from_parts("topic-assign-abort", "broker-a", 0);
         let retained_mq = MessageQueue::from_parts("topic-assign-abort", "broker-a", 1);
+        impl_
+            .assign(vec![removed_mq.clone(), retained_mq.clone()])
+            .await
+            .unwrap();
+        cache_assigned_batch(&impl_, &removed_mq).await;
+        cache_assigned_batch(&impl_, &retained_mq).await;
         let task_aborted = Arc::new(AtomicBool::new(false));
         let task_aborted_inner = Arc::clone(&task_aborted);
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
@@ -4360,9 +4386,11 @@ mod tests {
             .expect("lite pull assign abort test task should start")
             .expect("lite pull assign abort test task should report startup");
 
-        impl_
-            .update_assigned_message_queue_for_assign(std::slice::from_ref(&retained_mq))
-            .await;
+        impl_.assign(vec![retained_mq.clone()]).await.unwrap();
+
+        assert_eq!(impl_.consume_request_queue_snapshot().reserved_count, 1);
+        let (remaining, _, _) = impl_.consume_requests.try_pop_budgeted().unwrap().into_parts();
+        assert_eq!(remaining.message_queue, retained_mq);
 
         assert!(impl_.assignment_registry.get(&removed_mq).await.is_none());
         for _ in 0..20 {
@@ -5350,10 +5378,12 @@ mod tests {
             .update_assign_queue_and_start_pull_task("topic-a", &all, &HashSet::from([mq0.clone()]))
             .await
             .expect("first rebalance update should start mq0");
+        cache_assigned_batch(&impl_, &mq0).await;
         impl_
             .update_assign_queue_and_start_pull_task("topic-a", &all, &HashSet::from([mq1.clone()]))
             .await
             .expect("second rebalance update should switch to mq1");
+        assert_eq!(impl_.consume_request_queue_snapshot().reserved_count, 0);
 
         let assigned = impl_.assignment().await;
         assert!(!assigned.contains(&mq0));
