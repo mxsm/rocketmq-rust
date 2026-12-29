@@ -51,6 +51,12 @@ async fn orderly_ack_uses_the_order_info_recorded_by_the_pop() {
         &mut String::new(),
     );
 
+    let pop_processor = Arc::clone(&fixture.processor);
+    let arrivals = pop_processor.embedded_arrivals.get_or_init(Default::default);
+    let listener = arrivals.listen(&topic, &group, 0, Vec::new());
+    let mut waiting = Box::pin(listener.notified());
+    assert!(futures::poll!(&mut waiting).is_pending());
+
     let mut progress = Vec::new();
     for ack_offset in [12, 10, 11] {
         let mut response = application_remoting_command_factory().create_success_response_command();
@@ -70,11 +76,19 @@ async fn orderly_ack_uses_the_order_info_recorded_by_the_pop() {
             ack_offset,
             offsets.query_offset(&group, &topic, 0),
             order_info.check_block(&"attempt-2".into(), &topic, &group, 0, invisible_time),
+            futures::poll!(&mut waiting).is_ready(),
         ));
     }
+    drop(waiting);
+    drop(listener);
+    drop(pop_processor);
     drop(processor);
     fixture.close().await;
 
-    // The offset stays at the first message without an ack, and the queue opens after the last ack.
-    assert_eq!(progress, vec![(12, 10, true), (10, 11, true), (11, 13, false)]);
+    // The offset stays at the first message without an ack. The last ack opens the queue and wakes the
+    // POP that waits for it.
+    assert_eq!(
+        progress,
+        vec![(12, 10, true, false), (10, 11, true, false), (11, 13, false, true)]
+    );
 }

@@ -15,6 +15,7 @@
 use std::cmp::Ordering;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::Weak;
 
 use crate::broker_error::BrokerResult as Result;
@@ -58,6 +59,7 @@ use tracing::warn;
 
 use crate::failover::escape_bridge::EscapeBridge;
 use crate::failover::escape_bridge::MessageStoreUnavailable;
+use crate::long_polling::embedded_pop::EmbeddedPopArrivals;
 use crate::long_polling::pop_deferred::index::PopFanoutCursor;
 use crate::long_polling::pop_deferred::service::PopArrivalLatchStatus;
 use crate::long_polling::pop_deferred::service::PopDeferredService;
@@ -207,6 +209,7 @@ impl<MS: BrokerReadWriteStore> AckMessageOffsetCapability<MS> {
 pub(crate) struct AckMessagePopCapability<MS: BrokerReadWriteStore> {
     merge_service: Weak<PopBufferMergeService<MS>>,
     notification_service: Weak<PopDeferredService>,
+    embedded_arrivals: Arc<OnceLock<EmbeddedPopArrivals>>,
     queue_lock_manager: QueueLockManager,
 }
 
@@ -215,6 +218,7 @@ impl<MS: BrokerReadWriteStore> AckMessagePopCapability<MS> {
         Self {
             merge_service: Arc::downgrade(processor.pop_buffer_merge_service()),
             notification_service: processor.pop_deferred_service().map(Arc::downgrade).unwrap_or_default(),
+            embedded_arrivals: Arc::clone(&processor.embedded_arrivals),
             queue_lock_manager: processor.queue_lock_manager().clone(),
         }
     }
@@ -224,10 +228,12 @@ impl<MS: BrokerReadWriteStore> AckMessagePopCapability<MS> {
     }
 
     fn notify_message_arriving(&self, topic: &CheetahString, queue_id: i32, consumer_group: &CheetahString) -> bool {
+        if let Some(arrivals) = self.embedded_arrivals.get() {
+            arrivals.backlog(topic, Some(queue_id), consumer_group);
+        }
         let Some(service) = self.notification_service.upgrade() else {
             return false;
         };
-        let _ = consumer_group;
         matches!(
             service.latch_arrival(
                 topic,
@@ -792,6 +798,7 @@ where
             self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
             return false;
         };
+        let mut queue_opened = false;
         let accepted = match next_offset.cmp(&-1) {
             Ordering::Less => false,
             Ordering::Equal => {
@@ -837,10 +844,7 @@ where
                     q_id,
                     invisible_time as u64,
                 ) {
-                    Some(false) => {
-                        self.context.pop.notify_message_arriving(&topic, q_id, &consume_group);
-                    }
-                    Some(true) => {}
+                    Some(blocked) => queue_opened = !blocked,
                     None => {
                         response.set_code_ref(ResponseCode::ServiceNotAvailable);
                         response.set_remark_mut("consumer order manager is not available");
@@ -852,6 +856,10 @@ where
             }
         };
         self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
+        if queue_opened {
+            // After the unlock: a POP woken earlier would find the queue in use and wait again.
+            self.context.pop.notify_message_arriving(&topic, q_id, &consume_group);
+        }
         self.context
             .inflight_counter
             .decrement_in_flight_message_num(&topic, &consume_group, pop_time, q_id, 1);
@@ -1000,6 +1008,7 @@ mod tests {
             AckMessagePopCapability {
                 merge_service: Weak::new(),
                 notification_service: Weak::new(),
+                embedded_arrivals: Arc::default(),
                 queue_lock_manager: QueueLockManager::new(),
             },
             Vec::new(),
@@ -1032,6 +1041,7 @@ mod tests {
         let pop = AckMessagePopCapability::<MessageStore> {
             merge_service: Weak::new(),
             notification_service: Weak::new(),
+            embedded_arrivals: Arc::default(),
             queue_lock_manager: QueueLockManager::new(),
         };
         let topic = CheetahString::from_static_str("topic-a");

@@ -222,6 +222,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **feat(protocol):** Decode a batch of CommitLog frames into `StoredMessage` with shared body and property bytes. `FrameView` exposes validated V1 and V2 fields and lets callers select CRC checks and decompression. CommitLog readers now reject out-of-range host ports that previously truncated to a different port ([#13464](https://github.com/mxsm/rocketmq-rust/issues/13464)).
 
 ### Fixed
+- **fix(broker):** Wake a waiting in-process POP when another POP of its group leaves messages in the queues, and when an acknowledgement opens an ordered queue. In local mode, a Proxy with more consumers than queues served only some of them: the others waited until their long poll ended, although messages were stored ([#16422](https://github.com/mxsm/rocketmq-rust/issues/16422)).
 - **fix(broker):** Do not skip the first messages of an empty queue when several arrive while a POP consumer group determines its start position there ([#16372](https://github.com/mxsm/rocketmq-rust/issues/16372)).
 - **fix(proxy):** Answer a gRPC `QueryAssignment` from the topic route in cluster mode, like the Java Proxy, instead of returning no queues because the Broker does not know the Proxy's consumers ([#16359](https://github.com/mxsm/rocketmq-rust/issues/16359)).
 - **docs(namesrv):** Clarify the deadline and durability behavior of `KVConfigManager::delete_kv_config`, including missing keys and timeouts after submission ([#15993](https://github.com/mxsm/rocketmq-rust/issues/15993)).

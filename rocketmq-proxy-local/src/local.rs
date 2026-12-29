@@ -4451,6 +4451,70 @@ mod tests {
         broker.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn an_ordered_receive_gets_the_next_message_when_the_previous_one_is_acknowledged() {
+        const TOPIC: &str = "EmbeddedOrderedTopic";
+        const GROUP: &str = "EmbeddedOrderedGroup";
+        let broker = EmbeddedLocalBroker::start("proxy-local-embedded-ordered").await;
+        let messages = super::LocalMessageService::new(broker.client.clone());
+        let consumer = super::LocalConsumerService::new(broker.client.clone());
+        let context = client_context("ReceiveMessage", Some("198.51.100.42:51003".parse().unwrap()));
+        for body in [b"first", b"other"] {
+            let message = ProxyMessage::new(TOPIC, body.to_vec());
+            sent(
+                &messages
+                    .send_message(&context, &send_request(TOPIC, vec![message]))
+                    .await
+                    .unwrap()[0],
+            );
+        }
+        let mut request = embedded_pop_request(TOPIC, GROUP, broker.client.broker_name());
+        request.target.fifo = true;
+        request.long_polling_timeout = Duration::from_secs(8);
+        let first = consumer.receive_message(&context, &request).await.unwrap();
+        let [first] = first.messages.as_slice() else {
+            panic!("the first ordered receive returns one message")
+        };
+
+        let mut next = consumer.receive_message(&context, &request);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut next)
+                .await
+                .is_err(),
+            "the queue stays closed until the acknowledgment"
+        );
+        let acknowledged = Instant::now();
+        let acknowledgments = consumer
+            .ack_message(
+                &context,
+                &super::AckMessageRequest {
+                    topic: request.target.topic.clone(),
+                    group: request.group.clone(),
+                    entries: vec![rocketmq_proxy_core::AckMessageEntry {
+                        message_id: first.message.msg_id().to_owned(),
+                        receipt_handle: first
+                            .message
+                            .property(MessageConst::PROPERTY_POP_CK)
+                            .unwrap()
+                            .to_owned(),
+                        lite_topic: None,
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+        assert!(acknowledgments[0].status.is_ok(), "{:?}", acknowledgments[0].status);
+        let next = next.await.unwrap();
+        assert_eq!(next.messages.len(), 1, "{:?}", next.status);
+        assert_eq!(next.messages[0].message.body(), Some(&b"other"[..]));
+        assert!(
+            acknowledged.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            acknowledged.elapsed()
+        );
+        broker.shutdown().await;
+    }
+
     #[test]
     fn waiting_receives_leave_the_command_queue_to_other_commands() {
         let config = LocalConfig {

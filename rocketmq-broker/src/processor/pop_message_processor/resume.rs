@@ -336,6 +336,11 @@ where
 
         get_message_result.set_status(Some(GetMessageStatus::Found));
         if rest_num > 0 {
+            self.wake_embedded_pop(
+                &request_header.topic,
+                request_header.queue_id,
+                &request_header.consumer_group,
+            );
             if let Some(service) = self.pop_deferred_service() {
                 let _ = service.latch_arrival(
                     &request_header.topic,

@@ -240,6 +240,13 @@ impl<MS: BrokerReadWriteStore> PopMessageProcessor<MS> {
         self.pop_deferred_service.get()
     }
 
+    /// Wakes one in-process POP of the group for messages that are already stored.
+    pub(crate) fn wake_embedded_pop(&self, topic: &CheetahString, queue_id: i32, group: &CheetahString) {
+        if let Some(arrivals) = self.embedded_arrivals.get() {
+            arrivals.backlog(topic, (queue_id >= 0).then_some(queue_id), group);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn pop_deferred_service_is_installed_for_test(&self) -> bool {
         self.pop_deferred_service.get().is_some()
