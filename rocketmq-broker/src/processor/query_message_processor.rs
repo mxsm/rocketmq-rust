@@ -292,6 +292,14 @@ impl<S: QueryMessageStore> QueryMessageProcessor<S> {
         let Some(auth_runtime) = self.authorizing_runtime() else {
             return true;
         };
+        // A message whose topic cannot be established is denied to every caller, also one whose
+        // address is allow-listed.
+        let Some(message) = decode_without_body(frame) else {
+            return false;
+        };
+        let Some(topic) = logical_topic(&message).filter(|topic| !topic.trim().is_empty()) else {
+            return false;
+        };
         let Some(auth_context) = auth_context else {
             return false;
         };
@@ -305,12 +313,6 @@ impl<S: QueryMessageStore> QueryMessageProcessor<S> {
             Ok(false) => {}
             Err(_) => return false,
         }
-        let Some(message) = decode_without_body(frame) else {
-            return false;
-        };
-        let Some(topic) = logical_topic(&message).filter(|topic| !topic.trim().is_empty()) else {
-            return false;
-        };
         let mut view = request.clone();
         view.set_code_mut(RequestCode::ViewMessageById.to_i32());
         view.add_ext_field("topic", topic.to_owned());
@@ -976,15 +978,12 @@ mod tests {
         }
     }
 
-    /// Sends `ViewMessageById` through the broker router and returns the response code and body
-    /// length.
-    async fn view_through_router(
+    /// Builds a broker router that serves one stored message by offset.
+    fn view_router(
         auth_runtime: Option<&Arc<AuthRuntime>>,
-        user: &'static str,
-        topic: Option<&'static str>,
         stored_topic: &'static str,
         properties: &[(&'static str, &'static str)],
-    ) -> (i32, usize) {
+    ) -> BrokerRequestProcessor<QueryMessageProcessor<TestQueryStore>> {
         let mut message = crate::test_support::stored_message(
             CheetahString::from_static_str(stored_topic),
             Bytes::from_static(b"view-body"),
@@ -1010,6 +1009,19 @@ mod tests {
             )
             .with_auth_runtime(auth_runtime.cloned()),
         );
+        router
+    }
+
+    /// Sends `ViewMessageById` through the broker router and returns the response code and body
+    /// length.
+    async fn view_through_router(
+        auth_runtime: Option<&Arc<AuthRuntime>>,
+        user: &'static str,
+        topic: Option<&'static str>,
+        stored_topic: &'static str,
+        properties: &[(&'static str, &'static str)],
+    ) -> (i32, usize) {
+        let router = view_router(auth_runtime, stored_topic, properties);
 
         let owner = RuntimeOwner::plan(RuntimeConfig::server_default("broker-view-message-test"))
             .expect("test runtime configuration")
@@ -1126,6 +1138,115 @@ mod tests {
             assert_eq!(code, success);
             assert!(body_len > 0);
         }
+
+        auth_runtime.shutdown().await.expect("auth runtime shutdown");
+        runtime_context
+            .shutdown_tasks(std::time::Duration::from_secs(5))
+            .await
+            .assert_no_task_leak()
+            .expect("auth runtime context drains");
+    }
+
+    /// Sends `ViewMessageById` without a topic over a loopback connection, so that the router sees
+    /// a client address, and returns the response code and body length.
+    async fn view_over_network(
+        auth_runtime: &Arc<AuthRuntime>,
+        stored_topic: &'static str,
+        properties: &[(&'static str, &'static str)],
+    ) -> (i32, usize) {
+        let owner = RuntimeOwner::plan(RuntimeConfig::server_default("broker-view-network-test"))
+            .expect("test runtime configuration")
+            .build()
+            .expect("test runtime");
+        let server = TransportServer::new(
+            Arc::new(ServerConfig {
+                bind_address: "127.0.0.1".to_owned(),
+                listen_port: 0,
+                ..ServerConfig::default()
+            }),
+            owner.root_context().component("view-server"),
+            view_router(Some(auth_runtime), stored_topic, properties),
+        );
+        let (shutdown_sender, shutdown_receiver) = oneshot::channel();
+        let (startup_sender, startup_receiver) = oneshot::channel();
+        let (result_sender, result_receiver) = oneshot::channel();
+        owner
+            .root_context()
+            .component("view-runner")
+            .spawn_service("view-server", async move {
+                let result = server
+                    .try_run_with_shutdown_report_and_startup(
+                        async move {
+                            let _ = shutdown_receiver.await;
+                        },
+                        startup_sender,
+                    )
+                    .await;
+                let _ = result_sender.send(result);
+            })
+            .expect("spawn view server");
+
+        let address = startup_receiver
+            .await
+            .expect("view startup channel")
+            .expect("view server startup");
+        let mut client = Connection::new(TcpStream::connect(address).await.expect("connect view client"));
+        let mut request = RemotingCommand::create_request_command(
+            RequestCode::ViewMessageById,
+            ViewMessageRequestHeader { topic: None, offset: 7 },
+        );
+        request.make_custom_header_to_net();
+        client.send_command(request).await.expect("send view request");
+        let response = tokio::time::timeout(Duration::from_secs(5), client.receive_command())
+            .await
+            .expect("view response deadline")
+            .expect("view connection remains open")
+            .expect("view response frame");
+        let result = (response.code(), response.body().map_or(0, Bytes::len));
+
+        client.shutdown().await.expect("shutdown view client");
+        let _ = shutdown_sender.send(());
+        let report = tokio::time::timeout(Duration::from_secs(5), result_receiver)
+            .await
+            .expect("view shutdown deadline")
+            .expect("view shutdown result channel")
+            .expect("view shutdown report");
+        assert!(report.is_healthy(), "{}", report.to_json());
+        assert!(owner.shutdown_tasks().await.is_healthy());
+        assert!(owner.shutdown_background().is_healthy());
+        result
+    }
+
+    #[tokio::test]
+    async fn view_without_a_topic_denies_an_allow_listed_address_when_the_topic_is_unknown() {
+        let runtime_context = RuntimeContext::from_current("broker-view-message-allow-list-test");
+        let auth_runtime = Arc::new(
+            AuthRuntimeBuilder::new(
+                AuthConfig {
+                    authorization_enabled: true,
+                    ..AuthConfig::default()
+                },
+                runtime_context.service_context("broker.view-message-allow-list"),
+            )
+            .build()
+            .await
+            .expect("test auth runtime"),
+        );
+        auth_runtime
+            .update_global_white_remote_addresses(["127.0.0.1"])
+            .expect("allow-list the loopback address");
+        let schedule = TopicValidator::RMQ_SYS_SCHEDULE_TOPIC;
+        let real_topic = [(MessageConst::PROPERTY_REAL_TOPIC, "TopicA")];
+
+        for (stored_topic, properties) in [("TopicA", &[][..]), (schedule, &real_topic[..])] {
+            let (code, body_len) = view_over_network(&auth_runtime, stored_topic, properties).await;
+            assert_eq!(code, ResponseCode::Success as i32);
+            assert!(body_len > 0);
+        }
+        assert_eq!(
+            view_over_network(&auth_runtime, schedule, &[]).await,
+            (ResponseCode::NoPermission as i32, 0)
+        );
 
         auth_runtime.shutdown().await.expect("auth runtime shutdown");
         runtime_context
