@@ -244,30 +244,9 @@ impl MQClientAPIImpl {
             rpc: None,
         };
         let request = self.create_request_command(RequestCode::GetConsumerListByGroup, request_header);
-        let outcome = self
-            .remoting_client
-            .invoke_request(
-                Some(mix_all::broker_vip_channel(self.client_config.vip_channel_enabled, addr).as_ref()),
-                request,
-                timeout_millis,
-            )
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(consumer_request_error(
-                    "get_consumer_id_list_by_group",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(consumer_request_error(
-                    "get_consumer_id_list_by_group",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_consumer_vip_request("get_consumer_id_list_by_group", addr, request, timeout_millis)
+            .await?;
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => {
                 let _body = response.body();
@@ -306,30 +285,9 @@ impl MQClientAPIImpl {
             rpc_request_header: None,
         };
         let request = self.create_request_command(RequestCode::GetConsumerConnectionList, request_header);
-        let outcome = self
-            .remoting_client
-            .invoke_request(
-                Some(mix_all::broker_vip_channel(self.client_config.vip_channel_enabled, addr).as_ref()),
-                request,
-                timeout_millis,
-            )
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(consumer_request_error(
-                    "get_consumer_connection_list",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(consumer_request_error(
-                    "get_consumer_connection_list",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_consumer_vip_request("get_consumer_connection_list", addr, request, timeout_millis)
+            .await?;
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => {
                 if let Some(body) = response.body() {
@@ -362,30 +320,9 @@ impl MQClientAPIImpl {
             rpc_request_header: None,
         };
         let request = self.create_request_command(RequestCode::GetProducerConnectionList, request_header);
-        let outcome = self
-            .remoting_client
-            .invoke_request(
-                Some(mix_all::broker_vip_channel(self.client_config.vip_channel_enabled, addr).as_ref()),
-                request,
-                timeout_millis,
-            )
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(consumer_request_error(
-                    "get_producer_connection_list",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(consumer_request_error(
-                    "get_producer_connection_list",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_consumer_vip_request("get_producer_connection_list", addr, request, timeout_millis)
+            .await?;
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => {
                 if let Some(body) = response.body() {
@@ -426,30 +363,9 @@ impl MQClientAPIImpl {
             topic_request_header: None,
         };
         let request = self.create_request_command(RequestCode::InvokeBrokerToGetConsumerStatus, request_header);
-        let outcome = self
-            .remoting_client
-            .invoke_request(
-                Some(mix_all::broker_vip_channel(self.client_config.vip_channel_enabled, addr).as_ref()),
-                request,
-                timeout_millis,
-            )
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(consumer_request_error(
-                    "invoke_broker_to_get_consumer_status",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(consumer_request_error(
-                    "invoke_broker_to_get_consumer_status",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_consumer_vip_request("invoke_broker_to_get_consumer_status", addr, request, timeout_millis)
+            .await?;
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => {
                 if let Some(body) = response.body() {
@@ -475,30 +391,9 @@ impl MQClientAPIImpl {
         timeout_millis: u64,
     ) -> crate::ClientResult<ProducerTableInfo> {
         let request = self.create_request_command(RequestCode::GetAllProducerInfo, EmptyHeader {});
-        let outcome = self
-            .remoting_client
-            .invoke_request(
-                Some(mix_all::broker_vip_channel(self.client_config.vip_channel_enabled, addr).as_ref()),
-                request,
-                timeout_millis,
-            )
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(consumer_request_error(
-                    "get_all_producer_info",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(consumer_request_error(
-                    "get_all_producer_info",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_consumer_vip_request("get_all_producer_info", addr, request, timeout_millis)
+            .await?;
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => {
                 if let Some(body) = response.body() {
@@ -601,7 +496,9 @@ impl MQClientAPIImpl {
         timeout_millis: u64,
     ) -> crate::ClientResult<i64> {
         let request = self.create_request_command(RequestCode::QueryConsumerOffset, request_header);
-        let response = self.consumer_offset_reply(addr, request, timeout_millis).await?;
+        let response = self
+            .invoke_consumer_vip_request("query_consumer_offset", addr, request, timeout_millis)
+            .await?;
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => {
                 let response_header = response.decode_command_custom_header::<QueryConsumerOffsetResponseHeader>()?;
@@ -639,11 +536,13 @@ impl MQClientAPIImpl {
         use rocketmq_protocol::protocol::header::query_consumer_offset_response_header::OFFSET_PLAN_PROBE;
         let mut request = self.create_request_command(RequestCode::QueryConsumerOffset, header);
         request.add_ext_field(OFFSET_PLAN_PROBE, "v1");
-        self.consumer_offset_reply(addr, request, timeout_millis).await
+        self.invoke_consumer_vip_request("query_consumer_offset", addr, request, timeout_millis)
+            .await
     }
 
-    async fn consumer_offset_reply(
+    async fn invoke_consumer_vip_request(
         &self,
+        operation: &'static str,
         addr: &str,
         request: RemotingCommand,
         timeout_millis: u64,
@@ -659,16 +558,10 @@ impl MQClientAPIImpl {
         let response = match outcome {
             Ok(OutboundRequestResult::Response(response)) => response,
             Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(consumer_request_error(
-                    "query_consumer_offset",
-                    RetryInput::Rejected(rejection),
-                ));
+                return Err(consumer_request_error(operation, RetryInput::Rejected(rejection)));
             }
             Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(consumer_request_error(
-                    "query_consumer_offset",
-                    RetryInput::Contract(contract),
-                ));
+                return Err(consumer_request_error(operation, RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
         };
