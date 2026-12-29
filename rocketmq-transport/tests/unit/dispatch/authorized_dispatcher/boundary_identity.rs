@@ -105,7 +105,7 @@ async fn undelivered_boundary_responses_close_the_session_path_without_an_operat
     ));
     let command = request(false);
     let (session, _) = saturated.request_session(&command);
-    let outcome = dispatcher
+    let dispatch_result_on_queue_saturation = dispatcher
         .dispatch(
             &saturated.authorized,
             session,
@@ -116,7 +116,10 @@ async fn undelivered_boundary_responses_close_the_session_path_without_an_operat
         )
         .await
         .expect("queue saturation is a source-free boundary-response outcome");
-    assert_eq!(outcome, DispatchSubmissionResult::CloseSession);
+    assert_eq!(
+        dispatch_result_on_queue_saturation,
+        DispatchSubmissionResult::CloseSession
+    );
     assert_eq!(saturated_metrics.snapshot(), (1, 1, 1, 1));
     assert_eq!(saturated.admission_controller.snapshot().queued.rejected_count, 1);
     saturated.assert_no_response_frame().await;
