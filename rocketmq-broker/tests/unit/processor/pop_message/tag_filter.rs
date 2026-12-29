@@ -44,18 +44,18 @@ use super::tests::ArcHeldPopProcessor;
 use crate::processor::processor_service::pop_buffer_merge_service::retirement_tests::Fixture;
 use crate::processor::processor_test_support::start_processor_server;
 
-const GROUP: CheetahString = CheetahString::from_static_str("retirement-group");
+pub(super) const GROUP: CheetahString = CheetahString::from_static_str("retirement-group");
 /// More messages than one filtered read of a queue looks at.
 const PAST_ONE_READ: usize = 1_700;
 
-struct Broker {
-    fixture: Fixture,
+pub(super) struct Broker {
+    pub(super) fixture: Fixture,
     dispatcher: AuthorizedCommandDispatcher<ArcHeldPopProcessor>,
     service: ChildServiceContext,
 }
 
 impl Broker {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let fixture = Fixture::new().await;
         let dispatcher = AuthorizedCommandDispatcher::new(
             ArcHeldPopProcessor {
@@ -75,7 +75,11 @@ impl Broker {
         }
     }
 
-    async fn store<'a>(&mut self, topic: &str, tags: impl IntoIterator<Item = Option<&'a str>>) -> CheetahString {
+    pub(super) async fn store<'a>(
+        &mut self,
+        topic: &str,
+        tags: impl IntoIterator<Item = Option<&'a str>>,
+    ) -> CheetahString {
         let topic = CheetahString::from_slice(topic);
         let config = TopicConfig::with_perm(topic.clone(), 1, 1, PermName::PERM_READ | PermName::PERM_WRITE);
         let topics = self.fixture.broker.runtime_state_mut().topic_config_manager_handle();
@@ -95,7 +99,7 @@ impl Broker {
         topic
     }
 
-    fn header(&self, topic: &CheetahString, expression: &str) -> PopMessageRequestHeader {
+    pub(super) fn header(&self, topic: &CheetahString, expression: &str) -> PopMessageRequestHeader {
         PopMessageRequestHeader {
             consumer_group: GROUP,
             topic: topic.clone(),
@@ -120,7 +124,7 @@ impl Broker {
     }
 
     /// Returns the queue offsets of the popped messages, or `None` when the POP found nothing.
-    async fn pop(&self, header: PopMessageRequestHeader) -> Option<String> {
+    pub(super) async fn pop(&self, header: PopMessageRequestHeader) -> Option<String> {
         let mut command = RemotingCommand::create_request_command(RequestCode::PopMessage, header);
         command.make_custom_header_to_net();
         let result = self
@@ -140,7 +144,7 @@ impl Broker {
         popped_offsets(response.into_embedded_response().into_parts().0)
     }
 
-    async fn close(self) {
+    pub(super) async fn close(self) {
         drop(self.dispatcher);
         let report = self.service.task_group().shutdown(Duration::from_secs(5)).await;
         assert!(report.is_healthy());
@@ -148,7 +152,7 @@ impl Broker {
     }
 }
 
-fn popped_offsets(mut head: RemotingCommand) -> Option<String> {
+pub(super) fn popped_offsets(mut head: RemotingCommand) -> Option<String> {
     if head.code() == ResponseCode::PollingTimeout as i32 {
         return None;
     }
@@ -241,41 +245,4 @@ async fn a_waiting_pop_reads_on_past_a_long_run_of_other_messages() {
         response.expect("the stored message ends the wait"),
         Some(format!("0 0 {PAST_ONE_READ}"))
     );
-}
-
-#[tokio::test]
-async fn a_filtered_pop_that_waits_with_messages_left_is_woken_for_them() {
-    let mut broker = Broker::new().await;
-    let topic = broker.store("tag-locked", [Some("B"), Some("A")]).await;
-    let controller = Arc::new(AdmissionController::new(AdmissionLimits::default()));
-    let deferred = deferred_service(controller.as_ref());
-    let processor = Arc::clone(&broker.fixture.processor);
-    assert!(processor.install_pop_deferred_service(Arc::clone(&deferred)).is_ok());
-
-    // Another POP of the group skips messages of this queue, so it wakes nobody when it is done.
-    let locks = processor.queue_lock_manager().clone();
-    assert!(locks.try_lock(&topic, &GROUP, 0).await);
-    let (mut client, server) =
-        start_processor_server("pop-tag-locked", ArcHeldPopProcessor { inner: processor }, controller).await;
-    let mut header = broker.header(&topic, "A");
-    header.poll_time = 60_000;
-    let mut command = RemotingCommand::create_request_command(RequestCode::PopMessage, header);
-    command.make_custom_header_to_net();
-    client.send_command(command).await.expect("send POP request");
-    let announced = tokio::time::timeout(Duration::from_secs(5), async {
-        while deferred.pending_arrival_reservations().is_empty() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    let waiting = deferred.index_snapshot().live();
-    locks.unlock(&topic, &GROUP, 0).await;
-
-    let _ = deferred.shutdown();
-    drop(client);
-    server.finish().await;
-    drop(deferred);
-    broker.close().await;
-    assert!(announced.is_ok(), "the messages left are announced to the waiting POP");
-    assert_eq!(waiting, 1);
 }

@@ -38,7 +38,6 @@ use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_protocol::protocol::RemotingDeserializable;
 use rocketmq_protocol::protocol::RemotingSerializable;
-use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_store::append::AppendMessage;
 use rocketmq_store::AckMessage;
 use rocketmq_store::AckMsg;
@@ -60,8 +59,6 @@ use tracing::warn;
 use crate::failover::escape_bridge::EscapeBridge;
 use crate::failover::escape_bridge::MessageStoreUnavailable;
 use crate::long_polling::embedded_pop::EmbeddedPopArrivals;
-use crate::long_polling::pop_deferred::index::PopFanoutCursor;
-use crate::long_polling::pop_deferred::service::PopArrivalLatchStatus;
 use crate::long_polling::pop_deferred::service::PopDeferredService;
 use crate::offset::manager::consumer_offset_manager::ConsumerOffsetManager;
 use crate::offset::manager::consumer_order_info_manager::ConsumerOrderInfoManager;
@@ -227,25 +224,13 @@ impl<MS: BrokerReadWriteStore> AckMessagePopCapability<MS> {
         self.merge_service.upgrade()?.accept_ack(revive_queue_id, ack)
     }
 
-    fn notify_message_arriving(&self, topic: &CheetahString, queue_id: i32, consumer_group: &CheetahString) -> bool {
+    fn wake_waiting_pop(&self, topic: &CheetahString, queue_id: i32, consumer_group: &CheetahString) {
         if let Some(arrivals) = self.embedded_arrivals.get() {
             arrivals.backlog(topic, Some(queue_id), consumer_group);
         }
-        let Some(service) = self.notification_service.upgrade() else {
-            return false;
-        };
-        matches!(
-            service.latch_arrival(
-                topic,
-                queue_id,
-                None,
-                current_millis() as i64,
-                None,
-                None,
-                PopFanoutCursor::new(),
-            ),
-            Ok(PopArrivalLatchStatus::Latched)
-        )
+        if let Some(service) = self.notification_service.upgrade() {
+            service.wake_for_backlog(topic, queue_id, consumer_group);
+        }
     }
 }
 
@@ -767,23 +752,24 @@ where
         if old_offset > ack_offset {
             return false;
         }
-        while !self
-            .context
-            .pop
-            .queue_lock_manager
-            .try_lock_with_key(lock_key.clone())
-            .await
-        {
-            //nothing to do
-        }
+        // The lease releases the queue on every return, and when the request is dropped.
+        let queue_lock = loop {
+            if let Some(lease) = self
+                .context
+                .pop
+                .queue_lock_manager
+                .try_acquire_with_key(lock_key.clone())
+                .await
+            {
+                break lease;
+            }
+        };
         let Some(old_offset) = self.context.consumer_offset.query_offset(&consume_group, &topic, q_id) else {
             response.set_code_ref(ResponseCode::ServiceNotAvailable);
             response.set_remark_mut("consumer offset manager is not available");
-            self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
             return false;
         };
         if old_offset > ack_offset {
-            self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
             return false;
         }
         let Some(next_offset) = self.context.consumer_order.commit_and_next(
@@ -795,7 +781,6 @@ where
         ) else {
             response.set_code_ref(ResponseCode::ServiceNotAvailable);
             response.set_remark_mut("consumer order manager is not available");
-            self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
             return false;
         };
         let mut queue_opened = false;
@@ -808,7 +793,6 @@ where
                 );
                 response.set_code_ref(ResponseCode::MessageIllegal);
                 response.set_remark_mut(error_info);
-                self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
                 return false;
             }
             Ordering::Greater => {
@@ -819,7 +803,6 @@ where
                 else {
                     response.set_code_ref(ResponseCode::ServiceNotAvailable);
                     response.set_remark_mut("consumer offset manager is not available");
-                    self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
                     return false;
                 };
                 if !has_offset_reset
@@ -833,7 +816,6 @@ where
                 {
                     response.set_code_ref(ResponseCode::ServiceNotAvailable);
                     response.set_remark_mut("consumer offset manager is not available");
-                    self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
                     return false;
                 }
 
@@ -848,17 +830,16 @@ where
                     None => {
                         response.set_code_ref(ResponseCode::ServiceNotAvailable);
                         response.set_remark_mut("consumer order manager is not available");
-                        self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
                         return false;
                     }
                 }
                 true
             }
         };
-        self.context.pop.queue_lock_manager.unlock_with_key(lock_key).await;
+        drop(queue_lock);
         if queue_opened {
             // After the unlock: a POP woken earlier would find the queue in use and wait again.
-            self.context.pop.notify_message_arriving(&topic, q_id, &consume_group);
+            self.context.pop.wake_waiting_pop(&topic, q_id, &consume_group);
         }
         self.context
             .inflight_counter
@@ -1059,7 +1040,7 @@ mod tests {
         assert_eq!(offset.has_offset_reset(group.as_str(), topic.as_str(), 0), None);
         assert!(!offset.commit_offset(CheetahString::empty(), &group, &topic, 0, 1));
         assert_eq!(pop.accept_ack(0, &AckMsg::default()), None);
-        assert!(!pop.notify_message_arriving(&topic, 0, &group));
+        pop.wake_waiting_pop(&topic, 0, &group);
         assert_eq!(order.commit_and_next(&group, &topic, 0, 0, 0), None);
         assert_eq!(order.check_block(&CheetahString::empty(), &group, &topic, 0, 1), None);
     }

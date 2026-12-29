@@ -160,13 +160,16 @@ async fn actual_store_reread_builds_empty_then_message_found_plans() {
     assert_eq!(put.put_message_status(), PutMessageStatus::PutOk);
     runtime.reput_message_store_once_for_test().await;
 
-    let found = processor
-        .resume_pop_request(
-            PopResumeRequest::for_test(request(), CheetahString::from_static_str("127.0.0.1:19001"), None),
-            DeferredWakeReason::MessageArrived,
-        )
-        .await
-        .expect("real POP resume reread");
+    // Another POP of the group uses the queue when this one is woken.
+    let (topic, group) = ("topic-a".into(), "group-a".into());
+    let locks = processor.queue_lock_manager();
+    assert!(locks.try_lock(&topic, &group, 0).await);
+    let resumed = processor.resume_pop_request(
+        PopResumeRequest::for_test(request(), CheetahString::from_static_str("127.0.0.1:19001"), None),
+        DeferredWakeReason::MessageArrived,
+    );
+    let (found, ()) = tokio::join!(biased; resumed, locks.unlock(&topic, &group, 0));
+    let found = found.expect("real POP resume reread");
 
     assert_eq!(found.response_code(), ResponseCode::Success as i32);
     assert_ne!(found.body_kind(), ResponseBodyKind::Empty);

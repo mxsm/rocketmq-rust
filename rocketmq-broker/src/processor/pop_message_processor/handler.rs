@@ -131,9 +131,9 @@ where
                         "the deferred POP service is not installed",
                     );
                 };
-                let backlog = (suspension.message_filter.is_some() && suspension.rest_num > 0).then(|| {
+                let backlog = (suspension.rest_num > 0).then(|| {
                     let header = &suspension.request_header;
-                    (header.topic.clone(), header.queue_id)
+                    (header.topic.clone(), header.queue_id, header.consumer_group.clone())
                 });
                 let prepared = match service.prepare(
                     request,
@@ -149,10 +149,11 @@ where
                 };
                 match service.register(*prepared, request) {
                     Ok(PopDeferredRegistrationStatus::Registered(registration)) => {
-                        // Another POP held a queue lock. It wakes nobody when its filter skips the rest
-                        // of the queue, so this POP has to come back for these messages, as in Java.
-                        if let Some((topic, queue_id)) = backlog {
-                            self.wake_deferred_pop(&topic, queue_id);
+                        // Another POP held a queue lock. It wakes nobody when it is done before this one
+                        // waits or when its filter skips the rest of the queue, so this POP has to come
+                        // back for these messages, as in Java.
+                        if let Some((topic, queue_id, group)) = backlog {
+                            service.latch_backlog(&topic, queue_id, &group);
                         }
                         Ok(ResponseAction::Deferred(*registration))
                     }
@@ -675,6 +676,9 @@ where
 #[cfg(test)]
 #[path = "../../../tests/unit/processor/pop_message/tag_filter.rs"]
 mod tag_filter_tests;
+#[cfg(test)]
+#[path = "../../../tests/unit/processor/pop_message/wakeups.rs"]
+mod wakeup_tests;
 
 #[cfg(test)]
 mod tests {

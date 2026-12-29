@@ -390,6 +390,13 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
         .await
     }
 
+    /// Keeps a POP of one consumer queue from reading the start offset until the guard is dropped.
+    #[cfg(test)]
+    pub(crate) async fn hold_offsets(&self, lock_key: &CheetahString) -> impl Sized {
+        let queue = Arc::clone(self.commit_offsets.get(lock_key).unwrap().get());
+        queue.lock_owned().await
+    }
+
     /// The checkpoints queued for one consumer queue, oldest first.
     #[cfg(test)]
     pub(crate) async fn queued_checkpoints(&self, lock_key: &CheetahString) -> Vec<Arc<PopCheckPoint>> {

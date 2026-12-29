@@ -45,6 +45,15 @@ use crate::processor::response_assembly::pop::pop_segmented_response_parts;
 use crate::processor::response_assembly::pop::take_pop_body_segments;
 use crate::processor::response_assembly::BrokerResponseParts;
 
+/// The waits of a woken POP for a queue in use. A POP uses a queue for much less than a millisecond.
+const IN_USE_DELAYS_MILLIS: [u64; 4] = [1, 2, 4, 8];
+
+/// Whether the poll time of the request is not over.
+fn is_polling(header: &PopMessageRequestHeader) -> bool {
+    let deadline = LongPollingDeadline::checked(header.born_time, header.poll_time, current_millis(), Instant::now());
+    matches!(deadline, Ok(PopWaitDecision::Pending(_)))
+}
+
 /// Allocation-free caller identity until a store offset commit needs ownership.
 #[derive(Clone, Copy)]
 pub(super) enum PopCallerHost<'a> {
@@ -179,27 +188,33 @@ where
         };
         let policy = self.context.policy.snapshot();
         let retry_policy = self.retry_policy_for_group(&request.header.consumer_group);
-        match self
-            .read_pop_store_past_filtered(
-                PopStoreReadRequest::new(
-                    &request.header,
-                    &topic_config,
-                    &policy,
-                    &retry_policy,
-                    group_config.priority_factor(),
-                    request.filter,
-                    PopCallerHost::Retained(&request.caller_host),
-                    0,
-                ),
-                None,
-            )
-            .await?
-        {
-            PopStoreReadResult::Found(parts) => parts.into_remoting_response(),
-            PopStoreReadResult::Empty { mut head, .. } => {
-                head.set_code_ref(ResponseCode::PollingTimeout);
-                BrokerResponseParts::command(head)?.into_remoting_response()
+        let header = &request.header;
+        let read = PopStoreReadRequest::new(
+            header,
+            &topic_config,
+            &policy,
+            &retry_policy,
+            group_config.priority_factor(),
+            request.filter,
+            PopCallerHost::Retained(&request.caller_host),
+            0,
+        );
+        let mut retries = IN_USE_DELAYS_MILLIS.into_iter();
+        loop {
+            let (mut head, rest_num) = match self.read_pop_store_past_filtered(read.clone(), None).await? {
+                PopStoreReadResult::Found(parts) => return parts.into_remoting_response(),
+                PopStoreReadResult::Empty { head, rest_num, .. } => (head, rest_num),
+            };
+            // Another POP uses the queue at this moment. This one cannot wait for a wake-up again, so an
+            // empty response would make the client ask for the messages that are left.
+            if rest_num > 0 && is_polling(header) {
+                if let Some(delay) = retries.next() {
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    continue;
+                }
             }
+            head.set_code_ref(ResponseCode::PollingTimeout);
+            return BrokerResponseParts::command(head)?.into_remoting_response();
         }
     }
 
@@ -227,11 +242,7 @@ where
                 } if *rest_num > 0 => *rest_num,
                 _ => return Ok(result),
             };
-            let deadline =
-                LongPollingDeadline::checked(header.born_time, header.poll_time, current_millis(), Instant::now());
-            if !matches!(deadline, Ok(PopWaitDecision::Pending(_)))
-                || control.is_some_and(RequestControlView::is_cancelled)
-            {
+            if !is_polling(header) || control.is_some_and(RequestControlView::is_cancelled) {
                 return Ok(result);
             }
             if rest < last_rest {
@@ -400,7 +411,11 @@ where
                 request_header.queue_id,
                 &request_header.consumer_group,
             );
-            self.wake_deferred_pop(&request_header.topic, request_header.queue_id);
+            self.wake_deferred_pop(
+                &request_header.topic,
+                request_header.queue_id,
+                &request_header.consumer_group,
+            );
         }
         let response_header = PopMessageResponseHeader {
             pop_time,

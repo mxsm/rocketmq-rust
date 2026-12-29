@@ -231,7 +231,7 @@ where
     }
 
     pub(crate) fn start(self: &Arc<Self>) -> RuntimeResult<Vec<TaskId>> {
-        let mut tasks = Vec::with_capacity(2);
+        let mut tasks = Vec::with_capacity(3);
         let producer = Arc::clone(self);
         let cancellation = self.task_group.cancellation_token();
         tasks.push(
@@ -248,6 +248,20 @@ where
                         producer.produce_expired();
                         producer.produce_pending_dispatcher_events();
                         producer.produce_pending_pop_lite_events();
+                    }
+                })?,
+        );
+
+        let producer = Arc::clone(self);
+        let cancellation = self.task_group.cancellation_token();
+        tasks.push(
+            self.task_group
+                .spawn_service("broker.deferred.pop-backlog", async move {
+                    loop {
+                        tokio::select! {
+                            _ = cancellation.cancelled() => break,
+                            _ = producer.pop.backlog_latched() => producer.produce_pending_pop_arrivals(),
+                        }
                     }
                 })?,
         );
