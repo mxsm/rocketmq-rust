@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(transport):** Explain that hooks registered with `RpcClientImpl::register_client_hook` run before the broker address lookup, receive the request header and no response, and can end the request early ([#16518](https://github.com/mxsm/rocketmq-rust/issues/16518)).
 - **build(docker):** Build the release images with two builds at a time, and train the Proxy in front of the instrumented Broker. The complete build with the profile-guided optimization takes 62 minutes instead of 125 on a machine with 16 logical CPUs, with the same compiler flags. The training of the Broker no longer fails when the wall clock steps back while the client measures latencies ([#16516](https://github.com/mxsm/rocketmq-rust/issues/16516)).
 - **docs(runtime):** Clarify that `ABORT_CONFIRMATION_TIMEOUT` is a one-second allowance after expired waits, and that an interrupted service uses the larger of it and the remaining shutdown time ([#16489](https://github.com/mxsm/rocketmq-rust/issues/16489)).
 - **docs(store):** Explain that `MappedFileQueue::retry_delete_first_file` retries only an unavailable first file in a legacy queue, and that managed queues return `false` and leave retries to the durable reaper ([#16467](https://github.com/mxsm/rocketmq-rust/issues/16467)).
