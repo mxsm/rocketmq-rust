@@ -16,12 +16,14 @@
 
 # Trains the profile-guided optimization (PGO) and BOLT profiles of the Broker for release images.
 #
-# Runs an instrumented Broker with a local NameServer on loopback and drives the send and pull
-# workloads that dominate production with the client benchmark: synchronous and asynchronous
-# sends, LitePull consumption and several concurrent sessions. The Broker writes its raw profile
-# when it exits after SIGTERM: merge PGO files in <profile-dir> with llvm-profdata, BOLT files
-# with merge-fdata. ROCKETMQ_TRAINING_PROFILE_GLOB names the files the run must leave in
-# <profile-dir> (default `*.profraw`; a BOLT-instrumented Broker writes `*.fdata`).
+# Runs an instrumented Broker with a local NameServer on loopback and drives the workloads that
+# dominate production with the client benchmark: synchronous and asynchronous sends, LitePull
+# consumption, several concurrent sessions, and POP consumption with acknowledgements, from a
+# backlog and while messages arrive. The Proxy consumes with the same requests, so its consumers
+# need no training of their own. The Broker writes its raw profile when it exits after SIGTERM:
+# merge PGO files in <profile-dir> with llvm-profdata, BOLT files with merge-fdata.
+# ROCKETMQ_TRAINING_PROFILE_GLOB names the files the run must leave in <profile-dir> (default
+# `*.profraw`; a BOLT-instrumented Broker writes `*.fdata`).
 #
 # Usage: pgo-train-broker.sh <instrumented-broker> <namesrv> <client-benchmark> <work-dir> <profile-dir>
 # docker/Dockerfile.base runs it; it needs bash, coreutils and free loopback ports 9876, 10911,
@@ -59,7 +61,8 @@ enableControllerInNamesrv = false
 EOF
 
 # Smaller CommitLog files than the 1 GiB default keep the training store small and still
-# exercise file rolls.
+# exercise file rolls. The POP mode applies only to consumers that ask the Broker for their queues,
+# which is the pop-c1 scenario of the client.
 cat > "${HOME_DIR}/broker.toml" <<EOF
 [broker]
 listenPort = 10911
@@ -69,6 +72,7 @@ storePathRootDir = "${HOME_DIR}/store"
 namesrvAddr = "127.0.0.1:9876"
 autoCreateTopicEnable = true
 enableControllerMode = false
+defaultMessageRequestMode = "POP"
 
 [broker.brokerIdentity]
 brokerName = "pgo-broker"
@@ -150,12 +154,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# client <topic> <scenario> <count> <inflight> [option]...
 client() {
   local topic="$1" scenario="$2" count="$3" inflight="$4"
   local log="${HOME_DIR}/client-${topic}-${scenario}-${inflight}-${BASHPID}.log"
   if ! RUST_LOG=error "${CLIENT_BIN}" --namesrv 127.0.0.1:9876 --topic "${topic}" --scenario "${scenario}" \
     --message-count "${count}" --message-size 1024 --batch-size 32 --inflight "${inflight}" \
-    --timeout-ms 10000 > "${log}" 2>&1; then
+    --timeout-ms 10000 "${@:5}" > "${log}" 2>&1; then
     echo "training client ${scenario} on ${topic} failed; log:" >&2
     tail -n 50 "${log}" >&2 || true
     return 1
@@ -173,7 +178,7 @@ BROKER_PID=$!
 wait_ready broker 18001 "${BROKER_PID}"
 
 started=${SECONDS}
-for topic in PgoSync PgoAsync PgoLite PgoMulti; do
+for topic in PgoSync PgoAsync PgoLite PgoMulti PgoPop PgoPopFollow; do
   client "${topic}" sync 1 1
 done
 sleep 3
@@ -190,6 +195,8 @@ done
 for pid in "${session_pids[@]}"; do
   wait "${pid}"
 done
+client PgoPop pop-c1 100000 64
+client PgoPopFollow pop-c1 40000 64 --consume-mode follow --follow-rate 5000
 echo "trained the Broker in $((SECONDS - started)) s"
 
 stop_process "${BROKER_PID}"
