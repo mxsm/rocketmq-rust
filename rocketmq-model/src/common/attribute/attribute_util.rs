@@ -38,6 +38,13 @@ impl AttributeUtil {
     ///   adds a missing attribute or updates an existing one. Use `-name` to delete
     ///   an existing attribute; deletion is not supported during creation.
     ///
+    /// # Errors
+    ///
+    /// Returns [`ModelContractViolation`] when an operation key is malformed or duplicated,
+    /// creation contains a delete operation, a delete targets a missing key, an operation
+    /// targets an unsupported attribute, an update or delete targets an immutable attribute,
+    /// or an added/updated value does not satisfy the attribute's validation rules.
+    ///
     /// # Returns
     ///
     /// A Result containing the final attribute map or an error
