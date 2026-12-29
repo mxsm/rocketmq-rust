@@ -81,7 +81,13 @@ pub trait MQConsumerInner: Sync + 'static {
     /// Returns whether the consumer is in unit mode.
     fn is_unit_mode(&self) -> bool;
 
-    /// Replaces the in-memory offsets for queues belonging to the given topic.
+    /// Resets the supplied offsets for this topic. Both consumers skip the reset
+    /// if the offset store is unavailable.
+    ///
+    /// LitePull updates and freezes each matching offset. Push processes only
+    /// matching queues in its process queue table. It clears and removes those
+    /// queues and requests persistence of the updated offsets during cleanup.
+    /// Cleanup can remove the in-memory offset.
     async fn reset_offsets(&self, topic: &CheetahString, offsets: HashMap<MessageQueue, i64>);
 
     /// Returns a snapshot of the consumer offsets for the given topic.

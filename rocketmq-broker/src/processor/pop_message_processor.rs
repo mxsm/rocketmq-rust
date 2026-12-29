@@ -247,6 +247,21 @@ impl<MS: BrokerReadWriteStore> PopMessageProcessor<MS> {
         }
     }
 
+    /// Announces messages that are already stored to the POPs that wait on the network path.
+    fn wake_deferred_pop(&self, topic: &CheetahString, queue_id: i32) {
+        if let Some(service) = self.pop_deferred_service() {
+            let _ = service.latch_arrival(
+                topic,
+                queue_id,
+                None,
+                current_millis() as i64,
+                None,
+                None,
+                service.fanout_cursor(),
+            );
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn pop_deferred_service_is_installed_for_test(&self) -> bool {
         self.pop_deferred_service.get().is_some()
@@ -731,6 +746,10 @@ where
                         );
                     }
                 } else if let Some(status) = result_inner.status() {
+                    if status == GetMessageStatus::NoMatchedMessage && result_inner.next_begin_offset() > final_offset {
+                        // Tells the caller that the filter skipped messages of this queue.
+                        get_message_result.set_status(Some(status));
+                    }
                     if matches!(
                         status,
                         GetMessageStatus::NoMatchedMessage

@@ -28,7 +28,9 @@ impl TaskGroup {
         self.bounded_task_details(scan_budget, output_budget).into()
     }
 
-    /// Aggregates every task of this group and its descendants.
+    /// Aggregates individually registered tasks in this group and its descendants.
+    /// Tasks spawned through a `CountedTaskSet` are tracked for shutdown but have
+    /// no individual entries in the task registry.
     ///
     /// The work is proportional to the active tasks and groups of the subtree.
     /// An explicit stack keeps a deep component tree off the call stack.
