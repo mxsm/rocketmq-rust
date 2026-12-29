@@ -246,34 +246,7 @@ impl ConsumerAdmin for AdminSession {
             } else {
                 HashMap::new()
             };
-
-            let mut queues = stats.get_offset_table().keys().cloned().collect::<Vec<_>>();
-            queues.sort();
-            let mut result = consumer::QueryConsumerLagResult {
-                consume_tps: stats.get_consume_tps(),
-                ..consumer::QueryConsumerLagResult::default()
-            };
-            for queue in queues {
-                let Some(offset) = stats.get_offset_table().get(&queue) else {
-                    continue;
-                };
-                let lag = offset.get_broker_offset() - offset.get_consumer_offset();
-                let inflight = offset.get_pull_offset() - offset.get_consumer_offset();
-                result.total_lag += lag;
-                result.inflight_total += inflight;
-                result.rows.push(consumer::ConsumerLagRow {
-                    topic: queue.topic().to_string(),
-                    broker_name: queue.broker_name().to_string(),
-                    queue_id: queue.queue_id(),
-                    broker_offset: offset.get_broker_offset(),
-                    consumer_offset: offset.get_consumer_offset(),
-                    lag,
-                    inflight,
-                    last_timestamp: offset.get_last_timestamp(),
-                    client_ip: allocation.get(&queue).cloned(),
-                });
-            }
-            Ok(result)
+            Ok(map_lag_result(stats, &allocation))
         })
     }
 
