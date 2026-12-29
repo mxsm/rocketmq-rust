@@ -621,7 +621,7 @@ async fn retired_executor_returns_original_cell_and_resume_finishes_cancelled() 
 }
 
 #[tokio::test]
-async fn preclosed_resume_executor_returns_the_exact_cell_and_source_free_cancelled_outcome() {
+async fn drained_executor_returns_original_cell_and_resume_finishes_cancelled() {
     let (_runtime, controller, executor) =
         executor_with_limits("deferred-resume-preclosed", AdmissionLimits::default());
     let report = executor
