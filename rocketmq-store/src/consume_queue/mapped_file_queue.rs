@@ -1844,16 +1844,14 @@ impl MappedFileQueue {
         self.storage.mapped_file_size()
     }
 
-    /// Retry deleting the first file
-    ///
-    /// Attempts to delete the first file if it's not available.
-    /// This is used for cleanup when a file is destroyed but still in the list.
+    /// Retries deletion of an unavailable first file in a legacy queue.
+    /// Managed queues leave retries to the durable reaper and return `false`.
     ///
     /// # Arguments
-    /// * `interval_forcibly` - Force deletion timeout (milliseconds)
+    /// * `interval_forcibly` - Force interval in milliseconds. A negative value skips the retry.
     ///
     /// # Returns
-    /// true if deletion succeeded, false otherwise
+    /// `true` only when the legacy retry reports removal from the file namespace.
     pub fn retry_delete_first_file(&self, interval_forcibly: i64) -> bool {
         self.cleanup_handle().retry_delete_first_file(interval_forcibly)
     }

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **docs(runtime):** Clarify that `ABORT_CONFIRMATION_TIMEOUT` is a one-second allowance after expired waits, and that an interrupted service uses the larger of it and the remaining shutdown time ([#16489](https://github.com/mxsm/rocketmq-rust/issues/16489)).
+- **docs(store):** Explain that `MappedFileQueue::retry_delete_first_file` retries only an unavailable first file in a legacy queue, and that managed queues return `false` and leave retries to the durable reaper ([#16467](https://github.com/mxsm/rocketmq-rust/issues/16467)).
 - **docs(client):** Clarify that `ReconsumeLater` requests a retry for concurrent consumption, but non-POP broadcasting drops failed messages instead of retrying them ([#16439](https://github.com/mxsm/rocketmq-rust/issues/16439)).
 - **docs(client):** Explain how Push and LitePull reset offsets, including Push process-queue cleanup and the possibility that the in-memory offset is removed ([#16442](https://github.com/mxsm/rocketmq-rust/issues/16442)).
 - **docs(transport):** Clarify that `Connection` send methods require exclusive mutable access and that the channel layer serializes sends with a mutex ([#16455](https://github.com/mxsm/rocketmq-rust/issues/16455)).
