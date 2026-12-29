@@ -206,6 +206,60 @@ async fn send_results_use_the_producer_namespace_even_on_a_shared_client() {
 }
 
 #[tokio::test]
+async fn query_message_distinguishes_broker_failures_from_a_miss() {
+    use rocketmq_protocol::code::request_code::RequestCode;
+    use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+    use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
+    use rocketmq_protocol::protocol::RemotingSerializable;
+    use ResponseCode::{QueryNotFound, SystemBusy, SystemError};
+
+    let fixture = TargetedRouteFixture::start().await;
+    let mut producer = fixture.namespaced_producer("query-group");
+    let processor = &fixture.processor;
+    // Both brokers use the same loopback server, which replies in query order.
+    let addrs = HashMap::from([(mix_all::MASTER_ID, fixture.server.local_addr().to_string().into())]);
+    let route = TopicRouteData {
+        broker_datas: ["broker-a", "broker-b"]
+            .map(|name| BrokerData::new("cluster-a".into(), name.into(), addrs.clone(), None))
+            .into(),
+        ..Default::default()
+    };
+    let cases = [
+        ([SystemError, SystemBusy], Some(SystemError)),
+        ([SystemBusy, SystemError], Some(SystemBusy)),
+        ([SystemError, QueryNotFound], None),
+        ([QueryNotFound, SystemError], None),
+    ];
+    let response = RemotingCommand::create_success_response_command().set_body(route.encode().unwrap());
+    *processor.responses.lock().unwrap() = vec![response; cases.len()].into();
+    for (replies, expected) in cases {
+        processor
+            .primary_responses
+            .lock()
+            .unwrap()
+            .extend(replies.map(RemotingCommand::create_response_command_with_code));
+
+        let error = producer.query_message("Orders", "key", 32, 0, 1000).await.unwrap_err();
+        assert!(processor.primary_responses.lock().unwrap().is_empty());
+        if let Some(code) = expected {
+            assert_eq!(error.broker_response_code(), Some(code.to_i32()));
+        } else {
+            assert_eq!(
+                client_exception(&error).response_code(),
+                ResponseCode::NoMessage.to_i32()
+            );
+        }
+    }
+    assert!(processor
+        .send_requests
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|r| r.code() == RequestCode::QueryMessage.to_i32()));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn view_message_uses_the_producer_namespace_for_both_lookup_paths() {
     use rocketmq_model::utils::message_utils::build_message_id_cheetah;
     use rocketmq_protocol::code::request_code::RequestCode;
