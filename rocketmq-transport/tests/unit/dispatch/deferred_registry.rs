@@ -1127,11 +1127,15 @@ fn lifecycle_stop_after_builder_takes_priority_and_consumes_source_and_parts() {
     let harness = Harness::new("deferred-registry-lifecycle-builder", 8108);
     let registry = DeferredRegistry::<u64>::new();
     let parent = harness.parent.clone();
-    let outcome = registry.register_with(harness.parts::<u64>(harness.identity(8)), move |_| {
-        parent.cancel();
-        Err(BuilderFailure("must be consumed"))
-    });
-    assert!(matches!(outcome, DeferredRegistrationResult::ParentCancelled));
+    let registration_result_after_parent_cancel =
+        registry.register_with(harness.parts::<u64>(harness.identity(8)), move |_| {
+            parent.cancel();
+            Err(BuilderFailure("must be consumed"))
+        });
+    assert!(matches!(
+        registration_result_after_parent_cancel,
+        DeferredRegistrationResult::ParentCancelled
+    ));
     assert_eq!(registry.inner.index_counts(), (0, 0, 0));
     assert_eq!(harness.admission.snapshot().waiting_count(), 0);
 }
