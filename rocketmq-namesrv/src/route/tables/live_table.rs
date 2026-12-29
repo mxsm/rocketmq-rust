@@ -464,7 +464,7 @@ impl BrokerLiveTable {
         Some(live_info)
     }
 
-    /// Get all live brokers
+    /// Returns all registered brokers, including expired entries awaiting removal.
     ///
     /// # Returns
     /// Vector of (broker_addr_info, live_info) pairs
@@ -524,7 +524,7 @@ impl BrokerLiveTable {
         count
     }
 
-    /// Get number of live brokers
+    /// Counts all registered broker entries, including expired entries awaiting removal.
     pub fn len(&self) -> usize {
         self.inner.len()
     }
