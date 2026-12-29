@@ -726,8 +726,7 @@ pub enum MetadataWriteCompletionStatus {
 /// [`MetadataIoActor::confirmed_durable_generation`].
 #[derive(Debug)]
 pub enum MetadataIoCommitObservation {
-    /// The persistence protocol reached a terminal conclusion within the
-    /// caller's deadline.
+    /// The caller received a terminal persistence status.
     Settled {
         /// The generation the caller observed.
         generation: MetadataGeneration,
@@ -857,11 +856,11 @@ impl MetadataIoReceipt {
     /// Observes this generation without collapsing an observation timeout into
     /// the persistence error channel.
     ///
-    /// Expiry returns [`MetadataIoCommitObservation::Unobserved`] rather than
-    /// an error, because the accepted snapshot retains its ordering and byte
-    /// charge and may still become durable. A caller that needs a definite
-    /// answer must reconcile against the actor's confirmed durable generation
-    /// instead of treating the expiry as a failure.
+    /// An immediately available reply can yield [`MetadataIoCommitObservation::Settled`]
+    /// even if the deadline has elapsed. If the wait times out or the coordinator
+    /// drops the reply channel, this returns [`MetadataIoCommitObservation::Unobserved`].
+    /// The accepted write may still become durable. Reconcile it against the actor's
+    /// confirmed durable generation before treating it as a failure.
     ///
     /// This method never returns [`MetadataIoCommitObservation::TargetConflict`]:
     /// a receipt already identifies an admitted write. It retains only the
