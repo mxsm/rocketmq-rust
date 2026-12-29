@@ -333,7 +333,8 @@ impl DefaultLitePullConsumerBuilder {
         self
     }
 
-    /// Sets the delay when broker flow control is triggered (default: 20ms).
+    /// Stores the broker flow-control delay in milliseconds (default 20 ms).
+    /// The current LitePull scheduler does not use this setting to delay pulls.
     pub fn pull_time_delay_millis_when_broker_flow_control(mut self, delay: u64) -> Self {
         self.pull_time_delay_millis_when_broker_flow_control = delay;
         self
@@ -352,7 +353,8 @@ impl DefaultLitePullConsumerBuilder {
         self
     }
 
-    /// Sets the lite pull RPC timeout in milliseconds (default: 10000ms).
+    /// Sets the RPC timeout in milliseconds for pulls without the suspend flag
+    /// (default 10,000 ms). Suspended pulls use `consumer_timeout_millis_when_suspend`.
     pub fn consumer_pull_timeout_millis(mut self, timeout: u64) -> Self {
         self.consumer_pull_timeout_millis = timeout;
         self

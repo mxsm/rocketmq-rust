@@ -1,6 +1,83 @@
 import specification from "../../../openapi/rocketmq-sre-phase05.openapi.json";
+import receipts from "../../../tests/fixtures/diagnosis/receipts.v1.json";
+
+describe("shared incident diagnosis receipts", () => {
+  it("keeps the historical queued dispatch distinct from a completed response", () => {
+    const schemas = specification.components.schemas;
+    const response = specification.paths["/v1/incidents/{id}/diagnose"].post.responses[200];
+    expect(response.content["application/json"].schema.$ref).toBe(
+      "#/components/schemas/DiagnosisReceipt",
+    );
+    expect(schemas.DiagnosisReceipt.oneOf).toEqual([
+      { $ref: "#/components/schemas/DiagnosisResponse" },
+      { $ref: "#/components/schemas/DiagnosisDispatch" },
+    ]);
+    const dispatch = schemas.DiagnosisDispatch;
+    expect(dispatch.properties.schema_version.const).toBe(receipts.queued.schema_version);
+    const completed = schemas.DiagnosisResponse;
+    expect(completed.properties.schema_version.const).toBe(receipts.synchronous.schema_version);
+    for (const sample of [receipts.synchronous, receipts.inconclusive, receipts.partial]) {
+      expect(Object.keys(sample).sort()).toEqual([...completed.required].sort());
+      expect(Object.keys(sample.revision).sort()).toEqual([...schemas.DiagnosisRevision.required].sort());
+      expect(Object.keys(sample.budget).sort()).toEqual([...completed.properties.budget.required].sort());
+    }
+    expect(Object.keys(receipts.queued).sort()).toEqual(
+      [...dispatch.required].sort(),
+    );
+    expect(receipts.queued).toMatchObject({
+      schema_version: "rocketmq-sre.diagnosis-dispatch.v1",
+      status: dispatch.properties.status.const,
+      execution_eligible: dispatch.properties.execution_eligible.const,
+    });
+
+    const { synchronous } = receipts;
+    expect(synchronous.schema_version).toBe("rocketmq-sre.diagnosis.v1");
+    expect(synchronous).not.toHaveProperty("status");
+    expect(synchronous.revision.incident_id).toBe(synchronous.incident_id);
+    expect(synchronous.revision.hypotheses[0].confidence.percent).toBe(72);
+    const [finding] = synchronous.revision.rule_result.findings;
+    const [counter] = finding.counter_evidence;
+    expect(counter.relation).toBe("contradicts");
+    expect(synchronous.revision.evidence_ids).toContain(counter.evidence_id);
+  });
+
+  it("distinguishes inconclusive and partial results from human confirmation", () => {
+    const { inconclusive, partial, confirmed } = receipts;
+    expect(inconclusive.revision.rule_result.status).toBe("inconclusive");
+    expect(partial.revision.partial).toBe(true);
+    expect(confirmed.revision.status).toBe("monitoring");
+    expect(confirmed.readiness.binding.diagnosis_revision_id).toBe(
+      confirmed.revision.id,
+    );
+    expect(confirmed.readiness.diagnosis.is_confirmed).toBe(true);
+  });
+
+  it("keeps denied data out of the error envelope and includes an unknown version", () => {
+    const error = specification.components.schemas.ErrorEnvelope;
+    expect(Object.keys(receipts.forbidden).sort()).toEqual(
+      [...error.required].sort(),
+    );
+    expect(receipts.forbidden.schema_version).toBe(
+      error.properties.schema_version.const,
+    );
+    expect(receipts.unknownVersion.schema_version).toBe(
+      "rocketmq-sre.diagnosis.v99",
+    );
+  });
+});
 
 describe("checked-in Phase 5 OpenAPI", () => {
+  it.each(["/v1/incidents", "/v1/investigations"] as const)(
+    "documents optional bounded workflow pagination on %s",
+    (path) => {
+      expect(specification.paths[path].get.parameters).toEqual([
+        { $ref: "#/components/parameters/ClusterId" },
+        { name: "cursor", in: "query", required: false, schema: { type: "string", format: "uuid" } },
+        { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 200, default: 50 } },
+      ]);
+    },
+  );
+
   it("keeps autonomy typed, risk-bounded, and fail-closed", () => {
     expect(
       specification["x-rocketmq-cluster-mutation-supported"],

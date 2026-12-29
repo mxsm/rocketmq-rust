@@ -2,15 +2,13 @@ import { ArrowRight, Search } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import type { IncidentView } from "@/api/types";
+import { useDeadlineClock } from "@/hooks/useDeadlineClock";
 import { useIncidentInboxMessages } from "@/i18n/incidentInboxMessages";
 import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
 
-import {
-  incidentIsStale,
-  latestDiagnosisIsPartial,
-  type IncidentFilters,
-} from "./incidentPresentation";
+import type { IncidentFilters } from "./incidentPresentation";
+import { incidentQuality } from "./incidentQuality";
+import type { IncidentInboxRow } from "./incidentQueue";
 import "./incidentInbox.css";
 
 interface FiltersProps {
@@ -82,6 +80,8 @@ export function IncidentInboxFilters({
           >
             <option value="all">{m.allOwners}</option>
             <option value="unassigned">{m.unassigned}</option>
+            {filters.owner !== "all" && filters.owner !== "unassigned" &&
+              !owners.includes(filters.owner) && <option>{filters.owner}</option>}
             {owners.map((item) => (
               <option key={item} value={item}>
                 {item}
@@ -125,13 +125,17 @@ export function IncidentInboxFilters({
 
 export function IncidentInboxTimeline({
   incidents,
-  now,
 }: {
-  incidents: IncidentView[];
-  now: Date;
+  incidents: IncidentInboxRow[];
 }) {
   const m = useIncidentInboxMessages();
   const { locale, timeZone, formatDateTime } = useOperatorPreferences();
+  const checkedAt = useDeadlineClock(incidents.map((row) => {
+    if ("diagnosis_revisions" in row) return null;
+    // Evidence is still current exactly at valid_until.
+    const expiredAt = new Date(Date.parse(row.diagnosis_summary?.valid_until ?? "") + 1);
+    return Number.isFinite(expiredAt.getTime()) ? expiredAt.toISOString() : null;
+  }));
   const clock = useMemo(
     () =>
       new Intl.DateTimeFormat(locale, {
@@ -156,6 +160,7 @@ export function IncidentInboxTimeline({
     <ol className="incident-inbox-timeline" aria-label={m.incidents}>
       {incidents.map((view) => {
         const { incident } = view;
+        const quality = incidentQuality(view, checkedAt);
         const severity = incident.severity;
         const timestamp = Date.parse(incident.updated_at);
         const valid = Number.isFinite(timestamp);
@@ -187,22 +192,30 @@ export function IncidentInboxTimeline({
               </h2>
               <div className="incident-inbox-flags">
                 <span>{m.statusLabels[incident.status]}</span>
-                {latestDiagnosisIsPartial(view) && (
-                  <span className="incident-inbox-caution">{m.partial}</span>
+                {quality.partial && (
+                  <span className="incident-inbox-caution">{m.partialDiagnosis}</span>
                 )}
-                {incidentIsStale(view, now) && (
+                {quality.stale && (
                   <span className="incident-inbox-caution">{m.stale}</span>
                 )}
+                {quality.revisions !== 0 && (quality.stale === null || quality.partial === null) && (
+                  <span className="incident-inbox-caution">{m.qualityUnknown}</span>
+                )}
+                {quality.gaps.map((gap) => gap !== "evidence_stale" && gap !== "no_diagnosis" && (
+                  <span key={gap} className="incident-inbox-caution">{m.gapReason[gap]}</span>
+                ))}
               </div>
               <div className="incident-inbox-counts">
                 <span>
                   {m.alerts} <b>{incident.occurrence_count}</b>
                 </span>
                 <span>
-                  {m.revisions} <b>{view.diagnosis_revisions.length}</b>
+                  {quality.revisions === null
+                    ? m.revisionsUnknown
+                    : <>{quality.revisions === 0 ? m.noRevisions : m.revisions} <b>{quality.revisions}</b></>}
                 </span>
               </div>
-              <p>{incident.summary ?? m.noSummary}</p>
+              {"diagnosis_revisions" in view && <p>{view.incident.summary ?? m.noSummary}</p>}
               {(incident.resource || incident.symptom_family) && (
                 <div className="incident-inbox-resources">
                   {incident.resource && (

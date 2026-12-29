@@ -161,10 +161,7 @@ impl Fixture {
 
     async fn close(self) {
         self.repository.pool.close().await;
-        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {} CASCADE", self.schema)))
-            .execute(&self.admin.pool)
-            .await
-            .unwrap();
+        crate::test_support::drop_schema(&self.admin.pool, &self.schema).await;
     }
 }
 

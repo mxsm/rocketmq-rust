@@ -645,7 +645,8 @@ impl ConnectionStateHandle {
 ///
 /// ## Threading
 ///
-/// - Safe for concurrent sends (internal buffering)
+/// - Send methods require `&mut self`; the caller must serialize sends when sharing a connection.
+///   The channel layer serializes sends with a mutex.
 /// - Receives must be sequential (single reader)
 /// - State monitoring: Multiple tasks can watch state via `subscribe()`
 ///
@@ -785,7 +786,8 @@ impl Connection {
         Self::new_with_tls_stream_and_limits(stream, FrameLimits::default())
     }
 
-    /// Creates a TLS connection using the configured maximum wire frame as its aggregation bound.
+    /// Creates a TLS connection with the configured frame limit and a separate
+    /// 16 KiB coalescing threshold.
     pub fn new_with_tls_stream_and_limits<S>(stream: S, limits: FrameLimits) -> Connection
     where
         S: ConnectionTransport + 'static,
@@ -1396,7 +1398,8 @@ impl Connection {
     /// # Performance Optimization
     ///
     /// - Plaintext retains three segments through `write_vectored`.
-    /// - TLS uses one writer-owned, bounded coalescing buffer.
+    /// - The default TLS writer coalesces each frame when the total encoded write
+    ///   size is at most 16 KiB. Larger writes use vectored I/O.
     pub async fn send_command(&mut self, command: RemotingCommand) -> Result<(), rocketmq_error::SharedError> {
         let class = self
             .response_class()
@@ -1840,7 +1843,7 @@ impl Connection {
     ///
     /// # Returns
     ///
-    /// - `true`: Connection is `Healthy` and operational
+    /// - `true` if the current state is `Healthy`. A subsequent send can still fail.
     /// - `false`: Connection is `Degraded` or `Closed`
     ///
     /// # Note
@@ -1859,7 +1862,7 @@ impl Connection {
     /// // Do this instead:
     /// match connection.send_command(cmd).await {
     ///     Ok(()) => { /* success */ }
-    ///     Err(e) => { /* connection automatically marked as degraded */ }
+    ///     Err(_error) => { /* Handle the error. Frame validation can fail without changing the connection state. */ }
     /// }
     /// ```
     #[inline]

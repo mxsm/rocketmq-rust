@@ -67,7 +67,8 @@ pub struct LitePullConsumerConfig {
     pub pull_time_delay_millis_when_exception: u64,
     /// Delay in milliseconds when cache flow control is triggered.
     pub pull_time_delay_millis_when_cache_flow_control: u64,
-    /// Delay in milliseconds when broker flow control is triggered.
+    /// Stored broker flow-control delay in milliseconds. The current pull loop
+    /// does not read this setting.
     pub pull_time_delay_millis_when_broker_flow_control: u64,
     /// Maximum time in milliseconds that the broker may suspend a long-poll pull request.
     pub broker_suspend_max_time_millis: u64,

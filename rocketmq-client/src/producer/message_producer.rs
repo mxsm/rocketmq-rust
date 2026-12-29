@@ -161,11 +161,14 @@ pub(crate) trait MessageProducer {
     /// # Arguments
     ///
     /// * `msg` - The message to be sent.
-    /// * `send_callback` - The callback function to be executed after sending the message.
+    /// * `send_callback` - Receives a send result or an error, including failures before transmission.
     ///
     /// # Returns
     ///
-    /// * `crate::ClientResult<()>` - An empty result indicating success or failure.
+    /// * `crate::ClientResult<()>` - With `DefaultMQProducer`, `Ok(())` does not confirm delivery. A
+    ///   rejected send or failed automatic batch validation can report an error through the callback
+    ///   and still return `Ok(())`. A missing producer implementation can return `Err` directly on the
+    ///   ordinary send path.
     async fn send_with_callback<M, F>(&self, msg: M, send_callback: F) -> crate::ClientResult<()>
     where
         M: Into<Outgoing> + Send + Sync,

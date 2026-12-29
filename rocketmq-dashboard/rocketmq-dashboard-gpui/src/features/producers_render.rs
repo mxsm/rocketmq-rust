@@ -41,6 +41,10 @@ use crate::{
 /// Width of the panel with the discovered groups.
 const GROUPS_WIDTH: Pixels = px(300.);
 
+/// Space of a group with the gap below it, and of the padding and the column names around them.
+const GROUP_ROW: Pixels = px(47.);
+const GROUP_HEAD: Pixels = px(44.);
+
 impl ProducersView {
     fn render_query(&self, supported: bool, cx: &mut Context<Self>) -> Div {
         let palette = cx.palette();
@@ -107,7 +111,7 @@ impl ProducersView {
             })
     }
 
-    fn render_groups(&self, page: ProducerPage, cx: &mut Context<Self>) -> Div {
+    fn render_groups(&self, page: &ProducerPage, cx: &mut Context<Self>) -> Div {
         let palette = cx.palette();
         let header = div()
             .flex()
@@ -216,6 +220,14 @@ impl ProducersView {
                     )
                     .children(rows),
             });
+        let owner = cx.weak_entity();
+        let fitting = list_panel::fitting_rows(GROUP_HEAD, GROUP_ROW, self.store.page_size, move |rows, cx| {
+            let _ = owner.update(cx, |view, cx| {
+                view.store.set_page_size(rows);
+                cx.notify();
+            });
+        });
+        let body = div().relative().size_full().child(body).child(fitting);
         let owner = cx.weak_entity();
         let pager = Paging::Counted {
             page: page.page,

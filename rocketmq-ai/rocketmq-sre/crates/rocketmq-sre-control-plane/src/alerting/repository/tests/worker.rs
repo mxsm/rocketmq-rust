@@ -24,6 +24,15 @@ use hmac::{Hmac, KeyInit, Mac};
 use super::*;
 use crate::alerting::NotificationOutboxWorker;
 
+mod budget;
+mod fairness;
+mod leases;
+mod recovery;
+
+fn deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + NotificationOutboxWorker::ROUND_TIMEOUT
+}
+
 #[derive(Clone, Default)]
 struct Receiver {
     deliveries: Arc<Mutex<Vec<(String, String)>>>,
@@ -52,7 +61,7 @@ async fn receive(
         "sha256={}",
         rocketmq_sre_contracts::encode_lower_hex(mac.finalize().into_bytes())
     );
-    assert_eq!(headers["x-rocketmq-sre-signature"], signature);
+    assert!(headers["x-rocketmq-sre-signature"] == signature);
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(payload["delivery_id"], id);
     assert_eq!(payload.as_object().unwrap().len(), 5);
@@ -61,35 +70,28 @@ async fn receive(
         "redirect" => (StatusCode::FOUND, [(header::LOCATION, "/unexpected")]).into_response(),
         "denied" => StatusCode::FORBIDDEN.into_response(),
         "retry" if first => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        "timeout" if first => StatusCode::REQUEST_TIMEOUT.into_response(),
+        "early" if first => StatusCode::TOO_EARLY.into_response(),
         "exhaust" => StatusCode::TOO_MANY_REQUESTS.into_response(),
         _ => StatusCode::NO_CONTENT.into_response(),
     }
 }
 
-#[tokio::test]
-#[ignore = "requires isolated ROCKETMQ_SRE_TEST_DATABASE_URL and ROCKETMQ_SRE_TEST_NOTIFICATION_SECRET"]
-async fn postgres_notification_worker_records_only_observed_acceptance() {
+async fn enqueue_targets(
+    repository: &PostgresRepository,
+    listener: &tokio::net::TcpListener,
+    targets: &[(&str, &str)],
+) -> (AuthContext, ClusterId, IncidentId) {
     assert!(
         !std::env::var("ROCKETMQ_SRE_TEST_NOTIFICATION_SECRET")
             .expect("disposable signing key")
             .is_empty()
     );
-    let fixture = OutboxFixture::new().await;
-    let repository = fixture.repository.clone();
     let tenant = TenantId::new();
     let cluster = ClusterId::new();
-    insert_test_cluster(&repository, tenant, cluster).await;
-    let receiver = Receiver::default();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    insert_test_cluster(repository, tenant, cluster).await;
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    for (name, channel) in [
-        ("email", "email"),
-        ("pager", "pager"),
-        ("redirect", "signed_webhook"),
-        ("denied", "signed_webhook"),
-        ("retry", "signed_webhook"),
-        ("exhaust", "signed_webhook"),
-    ] {
+    for &(name, channel) in targets {
         sqlx::query("INSERT INTO notification_targets (id,tenant_id,cluster_id,name,channel,endpoint,secret_reference,enabled,created_at,updated_at)
                      VALUES ($1,$2,$3,$4,$5,$6,'env:ROCKETMQ_SRE_TEST_NOTIFICATION_SECRET',TRUE,NOW(),NOW())")
             .bind(Uuid::new_v4()).bind(tenant.as_uuid()).bind(cluster.as_uuid()).bind(name)
@@ -108,6 +110,32 @@ async fn postgres_notification_worker_records_only_observed_acceptance() {
         .await
         .unwrap()
         .incident_id;
+    (auth, cluster, incident)
+}
+
+#[tokio::test]
+#[ignore = "requires isolated ROCKETMQ_SRE_TEST_DATABASE_URL and ROCKETMQ_SRE_TEST_NOTIFICATION_SECRET"]
+async fn postgres_notification_worker_records_only_observed_acceptance() {
+    let fixture = OutboxFixture::new().await;
+    let repository = fixture.repository.clone();
+    let receiver = Receiver::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (auth, cluster, incident) = enqueue_targets(
+        &repository,
+        &listener,
+        &[
+            ("email", "email"),
+            ("pager", "pager"),
+            ("redirect", "signed_webhook"),
+            ("denied", "signed_webhook"),
+            ("retry", "signed_webhook"),
+            ("timeout", "signed_webhook"),
+            ("early", "signed_webhook"),
+            ("exhaust", "signed_webhook"),
+        ],
+    )
+    .await;
+    let tenant = auth.tenant_id;
     let worker = NotificationOutboxWorker::new(repository.clone()).unwrap();
     let (stop, done) = tokio::sync::oneshot::channel();
     let app = axum::Router::new()
@@ -117,40 +145,35 @@ async fn postgres_notification_worker_records_only_observed_acceptance() {
         let _ = done.await;
     });
     tokio::join!(async { server.await.unwrap() }, async {
-        worker.run_due().await;
-        for (name, code) in [
-            ("email", "channel_transport_unavailable"),
-            ("pager", "channel_transport_unavailable"),
-            ("redirect", "remote_redirect"),
-            ("denied", "remote_rejected"),
+        worker.run_due(deadline()).await;
+        for (name, attempts, code) in [
+            ("email", 0, "channel_transport_unavailable"),
+            ("pager", 0, "channel_transport_unavailable"),
+            ("redirect", 1, "remote_redirect"),
+            ("denied", 1, "remote_rejected"),
         ] {
-            assert_attempt(&repository, incident, name, "failed", 1, Some(code)).await;
+            assert_attempt(&repository, incident, name, "failed", attempts, Some(code)).await;
         }
-        assert_attempt(
-            &repository,
-            incident,
-            "retry",
-            "retry_scheduled",
-            1,
-            Some("remote_unavailable"),
-        )
-        .await;
-        assert_attempt(
-            &repository,
-            incident,
-            "exhaust",
-            "retry_scheduled",
-            1,
-            Some("remote_unavailable"),
-        )
-        .await;
+        for name in ["retry", "timeout", "early", "exhaust"] {
+            assert_attempt(
+                &repository,
+                incident,
+                name,
+                "retry_scheduled",
+                1,
+                Some("remote_unavailable"),
+            )
+            .await;
+        }
         sqlx::query("UPDATE notification_outbox o SET next_attempt_at=NOW(),
                      attempt_count=CASE WHEN t.name='exhaust' THEN $2 ELSE o.attempt_count END
                      FROM notification_targets t WHERE o.target_id=t.id AND o.incident_id=$1 AND o.status='retry_scheduled'")
             .bind(incident.as_uuid()).bind(i32::from(NOTIFICATION_MAX_ATTEMPTS-1)).execute(&repository.pool).await.unwrap();
-        worker.run_due().await;
-        worker.run_due().await;
-        assert_attempt(&repository, incident, "retry", "delivered", 2, None).await;
+        worker.run_due(deadline()).await;
+        worker.run_due(deadline()).await;
+        for name in ["retry", "timeout", "early"] {
+            assert_attempt(&repository, incident, name, "delivered", 2, None).await;
+        }
         assert_attempt(
             &repository,
             incident,
@@ -161,22 +184,35 @@ async fn postgres_notification_worker_records_only_observed_acceptance() {
         )
         .await;
         let receipts = receiver.deliveries.lock().unwrap();
-        let retry_ids: Vec<_> = receipts
-            .iter()
-            .filter_map(|(route, id)| (route == "retry").then_some(id))
-            .collect();
-        assert_eq!(retry_ids.len(), 2);
-        assert_eq!(retry_ids[0], retry_ids[1]);
-        assert_eq!(receipts.len(), 6);
-        assert!(
-            receipts
+        for name in ["retry", "timeout", "early", "exhaust"] {
+            let ids: Vec<_> = receipts
                 .iter()
-                .all(|(route, _)| matches!(route.as_str(), "redirect" | "denied" | "retry" | "exhaust"))
-        );
+                .filter_map(|(route, id)| (route == name).then_some(id))
+                .collect();
+            assert_eq!(ids.len(), 2, "{name}");
+            assert_eq!(ids[0], ids[1]);
+        }
+        for name in ["redirect", "denied"] {
+            assert_eq!(receipts.iter().filter(|(route, _)| route == name).count(), 1, "{name}");
+        }
+        // No redirect follow-up or outbound request for unsupported transports.
+        assert_eq!(receipts.len(), 10);
         stop.send(()).unwrap();
     });
     let (delivery_id,target_id): (Uuid,Uuid) = sqlx::query_as("SELECT o.id,t.id FROM notification_outbox o JOIN notification_targets t ON t.id=o.target_id WHERE o.incident_id=$1 AND t.name='retry'")
         .bind(incident.as_uuid()).fetch_one(&repository.pool).await.unwrap();
+    // A successful transport does not imply a signed receipt or a human ACK.
+    let observations = || {
+        sqlx::query_as::<_, (bool, bool, bool, bool)>(
+            "SELECT o.delivered_at IS NOT NULL, c.signed_received_at IS NOT NULL,
+                c.human_acknowledged_at IS NOT NULL, c.can_acknowledge
+         FROM notification_outbox o JOIN notification_delivery_confirmations c ON c.delivery_id=o.id
+         WHERE o.id=$1",
+        )
+        .bind(delivery_id)
+        .fetch_one(&repository.pool)
+    };
+    assert_eq!(observations().await.unwrap(), (true, false, false, true));
     let now = Utc::now();
     let receipt = json!({"tenant_id":tenant,"cluster_id":cluster,"incident_id":incident,"delivery_id":delivery_id,"target_id":target_id,
         "receipt_id":Uuid::new_v4(),"received_at":now,"signed_at":now});
@@ -232,6 +268,7 @@ async fn postgres_notification_worker_records_only_observed_acceptance() {
     .await
     .unwrap();
     assert_eq!(count, 2);
+    assert_eq!(observations().await.unwrap(), (true, true, false, true));
     fixture.close().await;
 }
 
@@ -306,6 +343,12 @@ async fn assert_attempt(
     assert_eq!(row.get::<String, _>("summary"), expected_summary, "{name}");
     let details: Value = row.get("details");
     assert_eq!(details["status"], status);
+    if attempts == 0 {
+        assert!(details["http_status"].is_null());
+    }
+    for private in ["claim_token", "endpoint", "secret_reference", "signature", "body"] {
+        assert!(details.get(private).is_none());
+    }
     if status == "delivered" {
         assert_eq!(details["channel"], "signed_webhook");
         assert_eq!(details["http_status"], 204);

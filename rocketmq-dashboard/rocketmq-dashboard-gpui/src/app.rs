@@ -1332,6 +1332,9 @@ mod entry_tests;
 #[path = "app/journey_tests.rs"]
 mod journey_tests;
 #[cfg(test)]
+#[path = "app/lifecycle_tests.rs"]
+mod lifecycle_tests;
+#[cfg(test)]
 #[path = "app/tests.rs"]
 pub(crate) mod tests;
 #[cfg(test)]

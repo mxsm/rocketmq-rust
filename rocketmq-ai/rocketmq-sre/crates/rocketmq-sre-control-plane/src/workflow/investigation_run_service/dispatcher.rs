@@ -154,7 +154,14 @@ impl InvestigationRunService {
                         },
                     )
                     .await?;
-            } else if result.is_err() && current.status == InvestigationRunStatus::Running {
+            } else if result.is_err()
+                && matches!(
+                    current.status,
+                    InvestigationRunStatus::Queued | InvestigationRunStatus::Running
+                )
+            {
+                // Materializing a supplied reference can fail before start.
+                // A queued run also needs a readable stop, not repeated dispatch.
                 let reason = match result.as_ref().err().map(ControlPlaneRequestFailure::code) {
                     Some("output_too_large") => InvestigationStopReason::BudgetExhausted,
                     Some("not_found" | "invalid_evidence" | "invalid_content_hash") => {

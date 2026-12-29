@@ -708,11 +708,13 @@ impl ServiceLifecycle {
         Ok(())
     }
 
-    /// Restores readiness after a reversible maintenance operation.
+    /// Clears the maintenance suspension. [`Self::is_ready`] remains false
+    /// while dependencies are degraded.
     ///
     /// # Errors
     ///
-    /// Returns an error when shutdown, failure, or stop has begun.
+    /// Returns an error if shutdown has been requested or the lifecycle state
+    /// is anything other than `Ready`, including `Starting`.
     pub fn restore_readiness_after_maintenance(&self) -> RuntimeResult<()> {
         let shutdown_request = self.inner.shutdown_request.lock();
         if shutdown_request.is_some() || self.state() != ServiceLifecycleState::Ready {

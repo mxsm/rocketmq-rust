@@ -1164,10 +1164,24 @@
                     "$ref": "#/components/schemas/AlertIngestionOutcome"
                   }
                 }
+              },
+              "application/vnd.rocketmq-sre.alert-ingestion.v2+json": {
+                "schema": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 128,
+                  "items": {
+                    "$ref": "#/components/schemas/AlertOccurrenceReceipt"
+                  }
+                }
               }
             }
+          },
+          "409": {
+            "description": "Writer version mismatch, paused source or conflicting alert identity."
           }
-        }
+        },
+        "description": "For a promoted source send exactly Accept: application/vnd.rocketmq-sre.alert-ingestion.v2+json. Each resolved item needs endsAt. Each item commits independently. Other sources retain application/json."
       }
     },
     "/v1/integrations/events": {
@@ -1192,10 +1206,19 @@
                 "schema": {
                   "$ref": "#/components/schemas/AlertIngestionOutcome"
                 }
+              },
+              "application/vnd.rocketmq-sre.alert-ingestion.v2+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertOccurrenceReceipt"
+                }
               }
             }
+          },
+          "409": {
+            "description": "Writer version mismatch, paused source or conflicting alert identity."
           }
-        }
+        },
+        "description": "For a promoted source send exactly Accept: application/vnd.rocketmq-sre.alert-ingestion.v2+json. Provide starts_at and occurred_at. Other sources retain application/json."
       }
     },
     "/v1/event-entries": {
@@ -1220,10 +1243,19 @@
                 "schema": {
                   "$ref": "#/components/schemas/UnifiedEventEntryResult"
                 }
+              },
+              "application/vnd.rocketmq-sre.alert-ingestion.v2+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnifiedAlertOccurrenceReceipt"
+                }
               }
             }
+          },
+          "409": {
+            "description": "Writer version mismatch, paused source or conflicting alert identity."
           }
-        }
+        },
+        "description": "For a promoted source send exactly Accept: application/vnd.rocketmq-sre.alert-ingestion.v2+json. Only source_kind=alert supports v2. Provide starts_at and occurred_at. Other sources retain application/json."
       }
     },
     "/v1/integrations/webhook/test": {
@@ -8500,6 +8532,11 @@
           "occurred_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Verified cycle start, required for v2 alert receipts. Must not follow occurred_at."
           }
         }
       },
@@ -8664,6 +8701,11 @@
             "type": "integer",
             "format": "uint64",
             "minimum": 0
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Verified cycle start, required for v2 alert receipts. Must not follow occurred_at."
           }
         }
       },
@@ -10774,6 +10816,514 @@
           "regimes"
         ],
         "type": "object"
+      },
+      "AlertOccurrenceReceipt": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence",
+              "incident_id"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "linked"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "linked"
+              },
+              "created": {
+                "type": "boolean"
+              },
+              "recurrence": {
+                "type": "boolean"
+              },
+              "incident_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence",
+              "incident_id"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "replayed"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "linked"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean"
+              },
+              "incident_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "unmatched"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "unmatched"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean",
+                "const": false
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "replayed"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "unmatched"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean",
+                "const": false
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "historical"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "historical"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean",
+                "const": false
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "replayed"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "historical"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean",
+                "const": false
+              }
+            }
+          }
+        ]
+      },
+      "UnifiedAlertOccurrenceReceipt": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence",
+              "incident_id",
+              "entry_id"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "linked"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "linked"
+              },
+              "created": {
+                "type": "boolean"
+              },
+              "recurrence": {
+                "type": "boolean"
+              },
+              "incident_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "entry_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence",
+              "incident_id",
+              "entry_id"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "replayed"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "linked"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean"
+              },
+              "incident_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "entry_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence",
+              "entry_id"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "unmatched"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "unmatched"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean",
+                "const": false
+              },
+              "entry_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence",
+              "entry_id"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "replayed"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "unmatched"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean",
+                "const": false
+              },
+              "entry_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence",
+              "entry_id"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "historical"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "historical"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean",
+                "const": false
+              },
+              "entry_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence",
+              "entry_id"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "replayed"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "historical"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean",
+                "const": false
+              },
+              "entry_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          }
+        ]
       }
     }
   },

@@ -15,7 +15,9 @@
 use std::collections::BTreeSet;
 
 use chrono::Utc;
-use rocketmq_sre_contracts::{InvestigationPackRef, InvestigationRequirementRef, InvestigationRun, ResourceKind};
+use rocketmq_sre_contracts::{
+    ConsumerLagTarget, InvestigationPackRef, InvestigationRequirementRef, InvestigationRun, ResourceKind,
+};
 use rocketmq_sre_core::diagnostics::{DiagnosticPack, DiagnosticPackRegistry, InvestigationReadBinding, PackVersion};
 use sqlx::{PgConnection, Row};
 
@@ -24,7 +26,9 @@ use crate::ControlPlaneRequestFailure;
 /// Only coherent, bounded inventory relations may supply a related target.
 /// An ambiguous or absent target becomes missing evidence, never a guessed host.
 #[derive(Default)]
-struct Targets {
+struct Targets<'a> {
+    // A related group or topic from inventory cannot authorize a lag read.
+    lag: Option<ConsumerLagTarget<'a>>,
     topic: Option<String>,
     broker: Option<String>,
     consumer: Option<String>,
@@ -51,12 +55,10 @@ pub(in crate::workflow) async fn resolve(
                 targets.broker = Some(subject.key[7..].to_owned())
             }
             ResourceKind::ConsumerGroup => {
-                let mut pair = subject.key.split('/');
-                if let (Some(group), Some(topic), None) = (pair.next(), pair.next(), pair.next()) {
-                    if identifier(group) && identifier(topic) {
-                        targets.consumer = Some(group.to_owned());
-                        targets.topic = Some(topic.to_owned());
-                    }
+                if let Some(target) = ConsumerLagTarget::parse(&subject.key) {
+                    targets.consumer = Some(target.group().to_owned());
+                    targets.topic = Some(target.topic().to_owned());
+                    targets.lag = Some(target);
                 } else if identifier(&subject.key) {
                     targets.consumer = Some(subject.key.clone());
                 }
@@ -148,6 +150,10 @@ pub(in crate::workflow) async fn resolve(
     let mut result = Vec::new();
     for reference in &run.effective_packs {
         let pack = exact_pack(registry, reference)?;
+        if pack.id() == "consumer-lag" && targets.lag.is_none() {
+            // Suppress optional reads as well when the primary target is missing.
+            continue;
+        }
         for requirement in pack.required_evidence().iter().chain(pack.optional_evidence()) {
             if let Some(resource) = resource(requirement.source, requirement.resource_prefix, &targets) {
                 result.push(InvestigationReadBinding {
@@ -208,9 +214,10 @@ fn identifier(value: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-' | b'.' | b'%' | b'@'))
 }
 
-fn resource(source: &str, prefix: &str, targets: &Targets) -> Option<String> {
+fn resource(source: &str, prefix: &str, targets: &Targets<'_>) -> Option<String> {
     let suffix = match (source, prefix) {
-        ("rocketmq-mcp", "consumer-lag/") | ("admin-query", "topic-subscription-config/") => {
+        ("rocketmq-mcp", "consumer-lag/") => return Some(targets.lag?.resource()),
+        ("admin-query", "topic-subscription-config/") => {
             Some(format!("{}/{}", targets.consumer.as_ref()?, targets.topic.as_ref()?))
         }
         ("rocketmq-mcp", "broker-runtime/")
@@ -244,6 +251,7 @@ mod tests {
     #[test]
     fn fixed_profiles_require_exact_typed_targets() {
         let targets = Targets {
+            lag: ConsumerLagTarget::new("billing", "orders"),
             topic: Some("orders".into()),
             consumer: Some("billing".into()),
             broker: Some("broker-a".into()),
@@ -259,6 +267,8 @@ mod tests {
         );
         assert!(resource("admin-query", "http://target/", &targets).is_none());
         assert!(resource("rocketmq-mcp", "consumer-lag/", &Targets::default()).is_none());
+        let inferred = Targets { lag: None, ..targets };
+        assert!(resource("rocketmq-mcp", "consumer-lag/", &inferred).is_none());
         assert!(!identifier("broker-a/other"));
         assert!(!identifier("http://host"));
         assert!(unique(BTreeSet::from(["a".into(), "b".into()])).is_none());

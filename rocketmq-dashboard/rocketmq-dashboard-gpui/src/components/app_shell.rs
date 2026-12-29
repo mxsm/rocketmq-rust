@@ -28,9 +28,6 @@ pub(crate) struct SidebarFolded(pub bool);
 
 impl Global for SidebarFolded {}
 
-/// Widest page content. Wider windows center it.
-pub(crate) const MAX_CONTENT: Pixels = px(1870.);
-
 /// Returns whether a window should display the fixed sidebar rather than the Sheet drawer.
 pub fn uses_fixed_sidebar(width: Pixels) -> bool {
     width >= SIDEBAR_BREAKPOINT
@@ -61,12 +58,7 @@ impl ShellLayout {
         let sidebar = self
             .sidebar
             .map_or(px(0.), |width| if folded { FOLDED_SIDEBAR } else { width });
-        (window.viewport_size().width - sidebar).min(self.max_page()) - self.gutter * 2.
-    }
-
-    /// Widest page with the space at both sides.
-    pub(crate) fn max_page(&self) -> Pixels {
-        MAX_CONTENT + self.gutter * 2.
+        window.viewport_size().width - sidebar - self.gutter * 2.
     }
 
     pub(crate) fn new(Size { width, height }: Size<Pixels>) -> Self {

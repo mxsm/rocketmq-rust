@@ -747,6 +747,7 @@ mod tests {
             .persist_diagnosis_revision(
                 &auth,
                 incident_id,
+                None,
                 rocketmq_sre_contracts::IncidentStatus::Monitoring,
                 serde_json::json!({"mode": "model_assisted"}),
                 serde_json::json!([]),
@@ -872,6 +873,7 @@ mod tests {
             .persist_diagnosis_revision(
                 &auth,
                 failed_incident_id,
+                None,
                 rocketmq_sre_contracts::IncidentStatus::Monitoring,
                 serde_json::json!({"mode": "rules_only"}),
                 serde_json::json!([]),

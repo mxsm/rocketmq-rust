@@ -131,24 +131,79 @@ impl PostgresRepository {
         transaction.commit().await?;
         Ok(result)
     }
+}
 
-    pub(super) async fn record_alert_event_entry(
+/// The outer key covers all alert providers within a tenant and cluster.
+/// Reserve it before touching the source stream. Linked v2 entries also
+/// project into the original non-null workflow-target table.
+pub(crate) struct AlertEntry<'a> {
+    pub(super) request: &'a UnifiedEventEntryRequest,
+    pub(super) hash: &'a str,
+}
+
+pub(crate) enum ExistingAlertEntry {
+    Legacy(UnifiedEventEntryResult),
+    Occurrence { entry_id: Uuid, occurrence_id: Uuid },
+}
+
+impl AlertEntry<'_> {
+    pub(crate) async fn lock(
         &self,
+        tx: &mut Transaction<'_, Postgres>,
         auth: &AuthContext,
-        request: &UnifiedEventEntryRequest,
-        request_hash: &str,
+    ) -> Result<Option<ExistingAlertEntry>, ControlPlaneRequestFailure> {
+        let request = self.request;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!(
+                "alert-entry:{}:{}:{}",
+                auth.tenant_id, request.cluster_id, request.idempotency_key
+            ))
+            .execute(&mut **tx)
+            .await?;
+        if let Some(row) = sqlx::query(
+            "SELECT entry_id, occurrence_id, request_hash FROM alert_entry_receipts
+             WHERE tenant_id=$1 AND cluster_id=$2 AND idempotency_key=$3",
+        )
+        .bind(auth.tenant_id.as_uuid())
+        .bind(request.cluster_id.as_uuid())
+        .bind(&request.idempotency_key)
+        .fetch_optional(&mut **tx)
+        .await?
+        {
+            if row.try_get::<&str, _>("request_hash")? != self.hash {
+                return Err(entry_conflict());
+            }
+            return Ok(Some(ExistingAlertEntry::Occurrence {
+                entry_id: row.try_get("entry_id")?,
+                occurrence_id: row.try_get("occurrence_id")?,
+            }));
+        }
+        let prior = sqlx::query(
+            "SELECT id, source_kind, request_hash, target_kind, target_id, correlation_id, accepted_at
+             FROM workflow_event_entries
+             WHERE tenant_id=$1 AND cluster_id=$2 AND source_kind='alert' AND idempotency_key=$3",
+        )
+        .bind(auth.tenant_id.as_uuid())
+        .bind(request.cluster_id.as_uuid())
+        .bind(&request.idempotency_key)
+        .fetch_optional(&mut **tx)
+        .await?;
+        prior
+            .map(|row| event_entry_from_row(&row, self.hash).map(ExistingAlertEntry::Legacy))
+            .transpose()
+    }
+
+    pub(crate) async fn link(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        auth: &AuthContext,
         incident_id: IncidentId,
         correlation_id: CorrelationId,
     ) -> Result<UnifiedEventEntryResult, ControlPlaneRequestFailure> {
-        if let Some(existing) = self.event_entry(auth, request, request_hash).await? {
-            return Ok(existing);
-        }
-        let mut transaction = self.pool.begin().await?;
-        ensure_cluster_scope(&mut transaction, auth.tenant_id, request.cluster_id).await?;
         let result = UnifiedEventEntryResult {
             schema_version: EVENT_ENTRY_RESULT_SCHEMA,
             entry_id: Uuid::new_v4(),
-            source_kind: request.source_kind(),
+            source_kind: self.request.source_kind(),
             target_kind: EventEntryTargetKind::Incident,
             target_id: incident_id.as_uuid(),
             created: true,
@@ -156,27 +211,52 @@ impl PostgresRepository {
             correlation_id,
             accepted_at: Utc::now(),
         };
-        let inserted = insert_event_entry(
-            &mut transaction,
+        if !insert_event_entry(
+            tx,
             auth,
-            request,
-            request_hash,
+            self.request,
+            self.hash,
             &result,
-            request.effective_occurred_at(),
+            self.request.effective_occurred_at(),
         )
-        .await?;
-        if !inserted {
-            transaction.rollback().await?;
-            return self.event_entry(auth, request, request_hash).await?.ok_or_else(|| {
-                ControlPlaneRequestFailure::validation(
-                    "source_unavailable",
-                    "concurrent alert entry replay could not be loaded",
-                )
-            });
+        .await?
+        {
+            return Err(entry_conflict());
         }
-        transaction.commit().await?;
         Ok(result)
     }
+
+    pub(crate) async fn remember(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        auth: &AuthContext,
+        entry_id: Uuid,
+        occurrence_id: Uuid,
+        correlation_id: CorrelationId,
+    ) -> Result<(), ControlPlaneRequestFailure> {
+        sqlx::query(
+            "INSERT INTO alert_entry_receipts
+             (entry_id,tenant_id,cluster_id,idempotency_key,request_hash,occurrence_id,correlation_id)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)",
+        )
+        .bind(entry_id)
+        .bind(auth.tenant_id.as_uuid())
+        .bind(self.request.cluster_id.as_uuid())
+        .bind(&self.request.idempotency_key)
+        .bind(self.hash)
+        .bind(occurrence_id)
+        .bind(correlation_id.as_uuid())
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+}
+
+fn entry_conflict() -> ControlPlaneRequestFailure {
+    ControlPlaneRequestFailure::conflict_code(
+        "event_entry_idempotency_conflict",
+        "event entry idempotency key is already bound to different request content",
+    )
 }
 
 async fn create_non_alert_target(

@@ -53,6 +53,7 @@ use rocketmq_model::common::running::running_stats::RunningStats;
 use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_model::message::Properties;
 use rocketmq_model::utils::crc32_utils::crc32;
+use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::ShutdownDeadline;
 use rocketmq_store_api::MasterEpoch;
 use rocketmq_store_api::WriteAuthority;
@@ -4324,6 +4325,26 @@ fn failed_canonical_flush_marks_store_unwriteable_and_legacy_flush_keeps_waterma
     assert_eq!(core.last_error, Some(&rocketmq_error::STORAGE_IO_FAILED));
     assert_eq!(store.flush(), durable_before);
     assert_eq!(store.get_flushed_where(), durable_before);
+}
+
+#[test]
+fn page_cache_busy_check_survives_a_wall_clock_step_back() {
+    let temp_dir = tempdir().unwrap();
+    let store = new_test_store(&temp_dir);
+    let begin_time_in_lock = store.get_commit_log().begin_time_in_lock();
+    let core_page_cache_busy = || {
+        store
+            .scoped_health_snapshot(rocketmq_store_api::StoreHealthScope::CORE)
+            .page_cache_busy
+    };
+
+    begin_time_in_lock.store(current_millis() + 60_000, Ordering::Relaxed);
+    assert!(!store.is_os_page_cache_busy());
+    assert!(!core_page_cache_busy());
+
+    begin_time_in_lock.store(current_millis() - 60_000, Ordering::Relaxed);
+    assert!(store.is_os_page_cache_busy());
+    assert!(core_page_cache_busy());
 }
 
 #[test]

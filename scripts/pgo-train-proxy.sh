@@ -16,29 +16,39 @@
 
 # Trains the profile-guided optimization (PGO) profile of the Proxy for release images.
 #
-# Runs a NameServer, a Broker and an instrumented cluster-mode Proxy on loopback and drives gRPC
-# sends through the Proxy with the gRPC benchmark: synchronous sends, one connection with many
-# sends in flight, and several and many concurrent clients. The client benchmark creates the
-# topics through the Broker first. The Proxy writes its raw profile when it exits after SIGTERM;
-# merge the files in <profile-dir> with llvm-profdata.
+# Runs an instrumented Proxy on loopback twice and drives the same gRPC workload through it with
+# the gRPC benchmarks: synchronous sends, one connection with many sends in flight, several and
+# many concurrent clients, and consumers that receive and acknowledge while messages are sent.
+# The compiler treats code that the training never runs as cold, so both modes are trained:
 #
-# usage: pgo-train-proxy.sh <instrumented-proxy> <namesrv> <broker> <client-benchmark> \
-#            <grpc-benchmark> <work-dir> <profile-dir>
+# - cluster mode, with a NameServer and a Broker;
+# - local mode, where the Proxy also runs the embedded Broker.
+#
+# Both Brokers load the topics and consumer groups from the configuration in their store.
+#
+# Each run writes a raw profile when the Proxy exits after SIGTERM; merge the files in
+# <profile-dir> with llvm-profdata.
+#
+# usage: pgo-train-proxy.sh <instrumented-proxy> <namesrv> <broker> <grpc-send-benchmark> \
+#            <grpc-consume-benchmark> <work-dir> <profile-dir>
 
 set -euo pipefail
 
 if [[ $# -ne 7 ]]; then
-  echo "usage: $0 <instrumented-proxy> <namesrv> <broker> <client-benchmark> <grpc-benchmark> <work-dir> <profile-dir>" >&2
+  echo "usage: $0 <instrumented-proxy> <namesrv> <broker> <grpc-send-benchmark> <grpc-consume-benchmark>" \
+    "<work-dir> <profile-dir>" >&2
   exit 2
 fi
 
 PROXY_BIN="$(realpath "$1")"
 NAMESRV_BIN="$(realpath "$2")"
 BROKER_BIN="$(realpath "$3")"
-CLIENT_BIN="$(realpath "$4")"
-GRPC_BIN="$(realpath "$5")"
+SEND_BIN="$(realpath "$4")"
+CONSUME_BIN="$(realpath "$5")"
 WORK_DIR="$6"
 PROFILE_DIR="$7"
+TOPICS=(PgoProxySync PgoProxyAsync PgoProxyMulti PgoProxyConsume)
+CONSUMER_GROUPS=(PgoConsumers1 PgoConsumers8)
 HOME_DIR="${WORK_DIR}/home"
 
 rm -rf "${HOME_DIR}" "${PROFILE_DIR}"
@@ -89,7 +99,7 @@ minInSyncReplicas = 1
 mappedFileSizeCommitLog = 268435456
 EOF
 
-cat > "${HOME_DIR}/proxy.toml" <<EOF
+cat > "${HOME_DIR}/cluster.toml" <<EOF
 mode = "cluster"
 
 [grpc]
@@ -105,6 +115,54 @@ enabled = false
 namesrvAddr = "127.0.0.1:9876"
 brokerClusterName = "PgoCluster"
 EOF
+
+cat > "${HOME_DIR}/local.toml" <<EOF
+mode = "local"
+
+[grpc]
+listenAddr = "127.0.0.1:8081"
+
+[grpc.tls]
+enabled = false
+
+[remoting]
+enabled = false
+
+[local]
+brokerClusterName = "PgoCluster"
+brokerName = "pgo-local-broker"
+brokerIp = "127.0.0.1"
+brokerListenPort = 10911
+storeRootDir = "${HOME_DIR}/local-store"
+EOF
+
+# Writes the topics and consumer groups of the training to the configuration of a store.
+seed_store() {
+  local config_dir="$1/config" separator topic group
+  local version='"dataVersion":{"stateVersion":0,"timestamp":0,"counter":0}'
+  mkdir -p "${config_dir}"
+  {
+    printf '{%s,"topicConfigTable":{' "${version}"
+    separator=""
+    for topic in "${TOPICS[@]}"; do
+      printf '%s"%s":{"topicName":"%s","readQueueNums":8,"writeQueueNums":8,"perm":6,' "${separator}" "${topic}" "${topic}"
+      printf '"topicFilterType":"SINGLE_TAG","topicSysFlag":0,"order":false,"attributes":{}}'
+      separator=","
+    done
+    printf '}}\n'
+  } > "${config_dir}/topics.json"
+  {
+    printf '{%s,"forbiddenTable":{},"subscriptionGroupTable":{' "${version}"
+    separator=""
+    for group in "${CONSUMER_GROUPS[@]}"; do
+      printf '%s"%s":{"groupName":"%s"}' "${separator}" "${group}" "${group}"
+      separator=","
+    done
+    printf '}}\n'
+  } > "${config_dir}/subscriptionGroup.json"
+}
+seed_store "${HOME_DIR}/store"
+seed_store "${HOME_DIR}/local-store"
 
 export ROCKETMQ_HOME="${HOME_DIR}"
 export ROCKETMQ_SECURITY_PROFILE="development-insecure-loopback"
@@ -167,26 +225,55 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Creates a topic by sending one message through the Broker, which creates topics on demand.
-create_topic() {
-  local topic="$1" log="${HOME_DIR}/create-${1}.log"
-  if ! RUST_LOG=error "${CLIENT_BIN}" --namesrv 127.0.0.1:9876 --topic "${topic}" --scenario sync \
-    --message-count 1 --message-size 1024 --batch-size 32 --inflight 1 --timeout-ms 10000 > "${log}" 2>&1; then
-    echo "creating topic ${topic} failed; log:" >&2
-    tail -n 50 "${log}" >&2 || true
-    return 1
-  fi
-}
-
-grpc() {
+send() {
   local topic="$1" count="$2" connections="$3" inflight="$4"
-  local log="${HOME_DIR}/grpc-${topic}-${connections}-${inflight}.log"
-  if ! RUST_LOG=error "${GRPC_BIN}" --endpoint http://127.0.0.1:8081 --topic "${topic}" --message-count "${count}" \
+  local log="${HOME_DIR}/send-${topic}-${connections}-${inflight}.log"
+  if ! RUST_LOG=error "${SEND_BIN}" --endpoint http://127.0.0.1:8081 --topic "${topic}" --message-count "${count}" \
     --connections "${connections}" --inflight "${inflight}" --message-size 1024 > "${log}" 2>&1; then
     echo "training sends on ${topic} failed; log:" >&2
     tail -n 50 "${log}" >&2 || true
     return 1
   fi
+}
+
+# Receives and acknowledges messages of PgoProxyConsume while <count> of them are sent. A new
+# group may start at the end of the topic, so the consumers start first. They stop a little before
+# the last message, which leaves room for messages sent before a queue has its start offset.
+consume() {
+  local count="$1" connections="$2" consumer
+  local log="${HOME_DIR}/consume-${connections}.log"
+  RUST_LOG=error "${CONSUME_BIN}" --endpoint http://127.0.0.1:8081 --topic PgoProxyConsume \
+    --group "PgoConsumers${connections}" --message-count "$((count * 9 / 10))" --connections "${connections}" \
+    --ack-inflight 32 > "${log}" 2>&1 &
+  consumer=$!
+  sleep 3
+  send PgoProxyConsume "${count}" 4 64
+  if ! wait "${consumer}"; then
+    echo "training ${connections} consumers failed; log:" >&2
+    tail -n 50 "${log}" >&2 || true
+    return 1
+  fi
+}
+
+# Runs the workload through an instrumented Proxy in the given mode and lets it write its profile.
+train() {
+  local mode="$1" started
+  LLVM_PROFILE_FILE="${PROFILE_DIR}/proxy-${mode}-%p-%m.profraw" ROCKETMQ_HEALTH_BIND_ADDR=127.0.0.1:18002 \
+    "${PROXY_BIN}" -c "${HOME_DIR}/${mode}.toml" > "${HOME_DIR}/proxy-${mode}.log" 2>&1 &
+  PROXY_PID=$!
+  wait_ready "proxy-${mode}" 18002 "${PROXY_PID}"
+
+  started=${SECONDS}
+  send PgoProxySync 20000 1 1
+  send PgoProxyAsync 200000 1 256
+  send PgoProxyMulti 200000 4 64
+  send PgoProxyMulti 200000 32 4
+  consume 200000 1
+  consume 200000 8
+  echo "trained the Proxy in ${mode} mode in $((SECONDS - started)) s"
+
+  stop_process "${PROXY_PID}"
+  PROXY_PID=""
 }
 
 ROCKETMQ_HEALTH_BIND_ADDR=127.0.0.1:18000 "${NAMESRV_BIN}" -c "${HOME_DIR}/namesrv.toml" \
@@ -199,34 +286,19 @@ ROCKETMQ_HEALTH_BIND_ADDR=127.0.0.1:18001 "${BROKER_BIN}" -c "${HOME_DIR}/broker
 BROKER_PID=$!
 wait_ready broker 18001 "${BROKER_PID}"
 
-for topic in PgoProxySync PgoProxyAsync PgoProxyMulti; do
-  create_topic "${topic}"
-done
-sleep 3
-
-LLVM_PROFILE_FILE="${PROFILE_DIR}/proxy-%p-%m.profraw" ROCKETMQ_HEALTH_BIND_ADDR=127.0.0.1:18002 \
-  "${PROXY_BIN}" -c "${HOME_DIR}/proxy.toml" > "${HOME_DIR}/proxy.log" 2>&1 &
-PROXY_PID=$!
-wait_ready proxy 18002 "${PROXY_PID}"
-
-started=${SECONDS}
-grpc PgoProxySync 20000 1 1
-grpc PgoProxyAsync 200000 1 256
-grpc PgoProxyMulti 200000 4 64
-grpc PgoProxyMulti 200000 32 4
-echo "trained the Proxy in $((SECONDS - started)) s"
-
-stop_process "${PROXY_PID}"
-PROXY_PID=""
+train cluster
 stop_process "${BROKER_PID}" || true
 BROKER_PID=""
 stop_process "${NAMESRV_PID}" || true
 NAMESRV_PID=""
 
+# The embedded Broker uses the port of the stopped Broker.
+train local
+
 shopt -s nullglob
 profiles=("${PROFILE_DIR}"/*.profraw)
-if [[ ${#profiles[@]} -eq 0 ]]; then
-  echo "the instrumented Proxy wrote no profile to ${PROFILE_DIR}" >&2
+if [[ ${#profiles[@]} -lt 2 ]]; then
+  echo "the instrumented Proxy did not write a profile for each mode to ${PROFILE_DIR}" >&2
   exit 1
 fi
 echo "raw profiles: ${#profiles[@]} in ${PROFILE_DIR}"

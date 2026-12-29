@@ -16,7 +16,8 @@ use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 use rocketmq_sre_contracts::{
-    ClusterId, EvidenceId, InvestigationEvidenceContext, InvestigationResource, InvestigationRunScope, ResourceKind,
+    ClusterId, ConsumerLagTarget, EvidenceId, InvestigationEvidenceContext, InvestigationResource,
+    InvestigationRunScope, ResourceKind,
 };
 use sqlx::Row;
 
@@ -134,6 +135,20 @@ fn binding_matches(
         return false;
     }
     scope.resource.as_ref().is_none_or(|subject| {
+        if let Some(target) = ConsumerLagTarget::from_resource(resource) {
+            // A saved reference to another group on this topic is not a related read.
+            return subject.kind == ResourceKind::ConsumerGroup
+                && ConsumerLagTarget::parse(&subject.key) == Some(target);
+        }
+        if resource.starts_with("consumer-lag/")
+            || resource
+                .strip_prefix("consumer_group:")
+                .or_else(|| resource.strip_prefix("consumer_group/"))
+                .is_some_and(|key| key.contains('/'))
+            || (resource.starts_with("consumer-groups/") && resource.contains("/lag/"))
+        {
+            return false;
+        }
         resource_subject(resource, scope.cluster_id).as_ref() == Some(subject)
             // The caller has separately checked an actual saved revision's refs.
             // A broad parent narrowed to a new subject cannot confer this proof.
@@ -142,6 +157,12 @@ fn binding_matches(
 }
 
 pub(in crate::workflow) fn resource_subject(resource: &str, cluster_id: ClusterId) -> Option<InvestigationResource> {
+    if let Some(target) = ConsumerLagTarget::from_resource(resource) {
+        return Some(InvestigationResource {
+            kind: ResourceKind::ConsumerGroup,
+            key: target.key(),
+        });
+    }
     let (prefix, suffix) = resource.split_once('/')?;
     if suffix.is_empty() {
         return None;
@@ -152,7 +173,8 @@ pub(in crate::workflow) fn resource_subject(resource: &str, cluster_id: ClusterI
         "brokers" | "broker" | "broker-runtime" | "broker-health" | "broker-ha" => {
             (ResourceKind::Broker, suffix.to_owned())
         }
-        "consumer-groups" | "consumer-lag" | "consumer_group" => (ResourceKind::ConsumerGroup, suffix.to_owned()),
+        "consumer-lag" => return None,
+        "consumer-groups" | "consumer_group" => (ResourceKind::ConsumerGroup, suffix.to_owned()),
         "store-pressure" | "store" => (ResourceKind::Store, suffix.to_owned()),
         "metrics" | "telemetry" => (ResourceKind::Telemetry, suffix.to_owned()),
         "instant" | "range" => (ResourceKind::Telemetry, resource.to_owned()),
@@ -174,6 +196,28 @@ mod tests {
     use rocketmq_sre_contracts::{InvestigationId, TenantId, TimeRange};
 
     use super::*;
+
+    #[test]
+    fn lag_evidence_requires_the_same_pair_even_with_a_saved_parent() {
+        let now = Utc::now();
+        let cluster = ClusterId::new();
+        let subject = resource_subject("consumer_group:billing/orders", cluster).unwrap();
+        let scope = InvestigationRunScope {
+            tenant_id: TenantId::new(),
+            cluster_id: cluster,
+            investigation_id: InvestigationId::new(),
+            resource: Some(subject.clone()),
+            time_range: TimeRange::new(now - Duration::minutes(5), now).unwrap(),
+        };
+        let matches = |resource| binding_matches(&scope, Some(&subject), resource, now, now, now, now);
+        assert!(matches("consumer-lag/billing/orders"));
+        assert!(!matches("consumer-lag/search/orders"));
+        assert!(!matches("consumer_group:search/orders"));
+        assert!(!matches("consumer-lag/billing/orders/extra"));
+        assert!(!matches("consumer_group:billing/orders/extra"));
+        assert!(!matches("consumer-groups/billing/lag/orders/extra"));
+        assert!(!matches("consumer-lag/billing/orders-extra"));
+    }
 
     #[test]
     fn resource_identity_is_exact_and_related_evidence_requires_a_bound_parent() {

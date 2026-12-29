@@ -261,11 +261,11 @@ async fn terminal_wait_commits_resumes_and_returns_the_final_plan_with_compositi
         .await
         .expect("resume final embedded response");
     assert!(matches!(resume, DeferredResumeResult::Completed(_)));
-    let outcome = dispatch
+    let dispatch_result_after_resume = dispatch
         .await
         .expect("terminal dispatch join")
         .expect("terminal embedded response");
-    let EmbeddedDispatchResult::Reply(plan) = outcome else {
+    let EmbeddedDispatchResult::Reply(plan) = dispatch_result_after_resume else {
         panic!("terminal wait must return the final remoting response")
     };
     assert_eq!(plan.test_head().opaque(), 811);

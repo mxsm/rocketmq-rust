@@ -31,7 +31,9 @@ Local reput -> queue watermarks -> pull workers -> tiered CommitLog + ConsumeQue
 
 `TieredStore` owns the dispatcher, fetcher, recovery and cleanup services.
 `JsonMetadataStore` checkpoints queue ends and segment metadata. Index files
-hold the message keys. The bundled providers use POSIX files or memory.
+hold the message keys. The bundled providers use POSIX files or memory. A store
+binds its provider to its task group, and `PosixProvider` then runs each file
+operation as one call on a bounded blocking executor.
 
 ## Capabilities
 

@@ -101,13 +101,28 @@ impl RequestResponseFuture {
         if let Some(reply) = self.get_response_msg() {
             return Some(reply);
         }
+        if !self.send_request_ok.load(Ordering::Acquire) {
+            return None;
+        }
         match tokio::time::timeout(timeout, notified).await {
             Ok(_) => self.get_response_msg(),
             Err(_) => {
-                self.set_cause(ClientError::timeout("request_reply_wait", timeout.as_millis() as u64));
+                self.record_timeout("request_reply_wait", timeout.as_millis() as u64);
                 None
             }
         }
+    }
+
+    pub(super) fn record_timeout(&self, operation: &str, timeout_ms: u64) {
+        // The expiry scan and the waiter can both race with the send callback.
+        let mut cause = self.cause.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        cause.get_or_insert_with(|| Arc::new(ClientError::timeout(operation, timeout_ms)));
+    }
+
+    pub(super) fn fail_send(&self, cause: ClientError) {
+        self.set_cause(cause);
+        self.set_send_request_ok(false);
+        self.notify.notify_waiters();
     }
 
     pub fn put_response_message(&self, response_msg: Option<Box<StoredMessage>>) {

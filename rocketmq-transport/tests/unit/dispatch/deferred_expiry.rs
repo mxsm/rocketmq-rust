@@ -317,16 +317,26 @@ async fn lifecycle_priority_is_parent_then_session_then_owner_deadline() {
         if cancel_parent {
             fixture.parent.cancel();
         }
-        let outcome = DeferredRegistry::<()>::new().register(DeferredRequest::new((), fixture.take_parts()));
+        let actual_registration_result =
+            DeferredRegistry::<()>::new().register(DeferredRequest::new((), fixture.take_parts()));
         match expected_kind {
             ExpectedLifecycleRejectionKind::ParentCancelled => {
-                assert!(matches!(outcome, DeferredRegistrationResult::ParentCancelled));
+                assert!(matches!(
+                    actual_registration_result,
+                    DeferredRegistrationResult::ParentCancelled
+                ));
             }
             ExpectedLifecycleRejectionKind::SessionClosed => {
-                assert!(matches!(outcome, DeferredRegistrationResult::SessionClosed));
+                assert!(matches!(
+                    actual_registration_result,
+                    DeferredRegistrationResult::SessionClosed
+                ));
             }
             ExpectedLifecycleRejectionKind::DeadlineExpired => {
-                assert!(matches!(outcome, DeferredRegistrationResult::DeadlineExpired));
+                assert!(matches!(
+                    actual_registration_result,
+                    DeferredRegistrationResult::DeadlineExpired
+                ));
             }
         }
         assert_eq!(fixture.admission.snapshot().waiting_count(), 0);

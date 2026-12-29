@@ -50,7 +50,8 @@ pub struct BudgetSnapshot {
     pub admitted_count: u64,
     /// The number of released entries.
     pub released_count: u64,
-    /// The number of rejected entries.
+    /// Counts rejection events recorded by this budget. A push that succeeds
+    /// after coalescing can still record a rejected initial reservation.
     pub rejected_count: u64,
     /// The number of throttled entries.
     pub throttled_count: u64,

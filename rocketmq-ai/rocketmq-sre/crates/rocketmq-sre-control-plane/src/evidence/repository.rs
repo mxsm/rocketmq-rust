@@ -404,7 +404,7 @@ fn evidence_expires_at(collected_at: chrono::DateTime<Utc>) -> chrono::DateTime<
     collected_at + chrono::Duration::days(EVIDENCE_RETENTION_DAYS)
 }
 
-fn evidence_from_row(row: &PgRow) -> Result<EvidenceSnapshot, ControlPlaneRequestFailure> {
+pub(super) fn evidence_from_row(row: &PgRow) -> Result<EvidenceSnapshot, ControlPlaneRequestFailure> {
     let family: String = row.try_get("schema_family")?;
     let major =
         u16::try_from(row.try_get::<i32, _>("schema_major")?).map_err(|_| invalid_stored_evidence("schema major"))?;
@@ -582,7 +582,7 @@ const EVIDENCE_COLUMNS: &str = "SELECT e.id, e.query_id, e.correlation_id, e.ten
     e.content_uri, e.content_size_bytes, e.content_hash, e.content_digest
                                FROM evidence_snapshots e";
 
-fn evidence_query(suffix: &'static str) -> sqlx::AssertSqlSafe<String> {
+pub(super) fn evidence_query(suffix: &'static str) -> sqlx::AssertSqlSafe<String> {
     // Both fragments are compile-time constants; request data is supplied only through binds.
     sqlx::AssertSqlSafe(format!("{EVIDENCE_COLUMNS}{suffix}"))
 }

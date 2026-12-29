@@ -19,15 +19,32 @@ use rocketmq_sre_contracts::NotificationChannel;
 use serde::Serialize;
 use sha2::Digest;
 use sha2::Sha256;
+use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 use super::model::NotificationClaim;
 use crate::ControlPlaneError;
 use crate::PostgresRepository;
+use crate::config::MAX_NOTIFICATION_CONCURRENCY;
 
 const MAX_NOTIFICATION_BODY_BYTES: usize = 8 * 1024;
 
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+const SETTLEMENT: Duration = Duration::from_secs(2);
+const SCHEDULING_MARGIN: Duration = Duration::from_secs(1);
+const MAX_PER_ROUND: usize = 16;
+
+fn can_start(deadline: Instant, now: Instant) -> bool {
+    deadline.saturating_duration_since(now) >= REQUEST_TIMEOUT + SETTLEMENT + SCHEDULING_MARGIN
+}
+
 #[derive(Debug)]
 pub(super) enum NotificationDeliveryFailure {
+    // Local failures occur before any request can leave this process.
+    NotSent(&'static str),
+    NotReady(&'static str),
+    // A transport error gives no evidence of acceptance or rejection.
+    TransportUnknown(&'static str),
     Permanent(&'static str),
     Retryable(&'static str),
 }
@@ -38,61 +55,130 @@ pub(super) enum NotificationDeliveryFailure {
 pub(crate) struct NotificationOutboxWorker {
     repository: PostgresRepository,
     client: reqwest::Client,
+    concurrency: u8,
 }
 
 impl NotificationOutboxWorker {
+    pub(crate) const ROUND_TIMEOUT: Duration = Duration::from_secs(20);
+
     pub(crate) fn new(repository: PostgresRepository) -> Result<Self, ControlPlaneError> {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(8))
+            .timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(ControlPlaneError::configuration_source)?;
-        Ok(Self { repository, client })
+        Ok(Self {
+            repository,
+            client,
+            concurrency: MAX_NOTIFICATION_CONCURRENCY,
+        })
     }
 
-    pub(crate) async fn run_due(&self) {
-        let claims = match self.repository.claim_notifications(16).await {
-            Ok(claims) => claims,
-            Err(_error) => {
-                tracing::warn!(error_class = "source_unavailable", "notification outbox claim failed");
-                return;
+    pub(crate) fn with_concurrency(mut self, slots: u8) -> Self {
+        self.concurrency = slots;
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) async fn run_due(&self, deadline: Instant) {
+        self.run_until_stopped(deadline, || false).await;
+    }
+
+    #[cfg(test)]
+    pub(super) async fn run_with_clock(&self, deadline: Instant, now: impl Fn() -> Instant) {
+        self.run_slot(&Mutex::new(MAX_PER_ROUND), &|| can_start(deadline, now()))
+            .await;
+    }
+
+    /// The scheduler owns every slot and waits for all started sends. A stop
+    /// signal only closes admission. Hard cancellation leaves durable leases
+    /// for the next worker to recover after expiry.
+    pub(crate) async fn run_until_stopped(&self, deadline: Instant, stopped: impl Fn() -> bool) {
+        let remaining = Mutex::new(MAX_PER_ROUND);
+        let admit = || !stopped() && can_start(deadline, Instant::now());
+        let slot = async |index: u8| {
+            if index < self.concurrency {
+                self.run_slot(&remaining, &admit).await;
             }
         };
-        for claim in claims {
-            let result = self.deliver(&claim).await;
-            if let Err(_error) = self.repository.finish_notification(&claim, result).await {
+        tokio::join!(slot(0), slot(1), slot(2), slot(3));
+    }
+
+    async fn run_slot(&self, remaining: &Mutex<usize>, admit: &impl Fn() -> bool) {
+        loop {
+            // Serialize just the short claim transactions in this round.
+            // No slot can reserve work while it waits for HTTP or settlement.
+            let claim = {
+                let mut left = remaining.lock().await;
+                if *left == 0 || !admit() {
+                    return;
+                }
+                match self.repository.claim_notification(admit).await {
+                    Ok(Some(claim)) => {
+                        *left -= 1;
+                        claim
+                    }
+                    Ok(None) => return,
+                    Err(_) => {
+                        *left = 0;
+                        tracing::warn!(error_class = "source_unavailable", "notification outbox claim failed");
+                        return;
+                    }
+                }
+            };
+            if !admit() {
+                self.release(&claim).await;
+                return;
+            }
+            let result = match self.prepare(&claim) {
+                Err(failure) => Err(failure),
+                Ok(request) => {
+                    if !admit() {
+                        self.release(&claim).await;
+                        return;
+                    }
+                    // From this point cancellation leaves the claim recoverable.
+                    // Only the receiver's actual response can establish success.
+                    self.send(request).await
+                }
+            };
+            if self.repository.finish_notification(&claim, result).await.is_err() {
+                *remaining.lock().await = 0;
                 tracing::warn!(
-                    delivery_id = %claim.delivery_id,
-                    error_class = "source_unavailable",
-                    "notification outbox completion could not be persisted"
+                    delivery_id = %claim.delivery_id, target_id = %claim.target_id,
+                    error_class = "source_unavailable", "notification outbox completion could not be persisted"
                 );
+                return;
             }
         }
     }
 
-    async fn deliver(&self, claim: &NotificationClaim) -> Result<StatusCode, NotificationDeliveryFailure> {
+    async fn release(&self, claim: &NotificationClaim) {
+        if self.repository.release_notification(claim).await.is_err() {
+            tracing::warn!(
+                delivery_id = %claim.delivery_id, target_id = %claim.target_id,
+                error_class = "source_unavailable", "unsent notification could not be released"
+            );
+        }
+    }
+
+    fn prepare(&self, claim: &NotificationClaim) -> Result<reqwest::Request, NotificationDeliveryFailure> {
         match claim.channel {
-            NotificationChannel::SignedWebhook => self.deliver_signed_webhook(claim).await,
+            NotificationChannel::SignedWebhook => {}
             NotificationChannel::Email | NotificationChannel::Pager => {
-                Err(NotificationDeliveryFailure::Permanent("channel_transport_unavailable"))
+                return Err(NotificationDeliveryFailure::NotSent("channel_transport_unavailable"));
             }
         }
-    }
-
-    async fn deliver_signed_webhook(
-        &self,
-        claim: &NotificationClaim,
-    ) -> Result<StatusCode, NotificationDeliveryFailure> {
         let endpoint =
-            url::Url::parse(&claim.endpoint).map_err(|_| NotificationDeliveryFailure::Permanent("invalid_endpoint"))?;
+            url::Url::parse(&claim.endpoint).map_err(|_| NotificationDeliveryFailure::NotSent("invalid_endpoint"))?;
         if !allowed_webhook_endpoint(&endpoint) {
-            return Err(NotificationDeliveryFailure::Permanent("endpoint_not_allowed"));
+            return Err(NotificationDeliveryFailure::NotSent("endpoint_not_allowed"));
         }
         let secret_reference = claim
             .secret_reference
             .as_deref()
-            .ok_or(NotificationDeliveryFailure::Permanent("secret_reference_missing"))?;
+            .ok_or(NotificationDeliveryFailure::NotSent("secret_reference_missing"))?;
         let secret = resolve_secret_reference(secret_reference)?;
         let payload = NotificationPayload {
             schema_version: "rocketmq-sre.notification.v1",
@@ -102,21 +188,27 @@ impl NotificationOutboxWorker {
             deep_link: &claim.deep_link,
         };
         let body = serde_json::to_vec(&payload)
-            .map_err(|_| NotificationDeliveryFailure::Permanent("payload_encoding_failed"))?;
+            .map_err(|_| NotificationDeliveryFailure::NotSent("payload_encoding_failed"))?;
         if body.len() > MAX_NOTIFICATION_BODY_BYTES {
-            return Err(NotificationDeliveryFailure::Permanent("payload_too_large"));
+            return Err(NotificationDeliveryFailure::NotSent("payload_too_large"));
         }
         let signature = hmac_sha256(secret.as_bytes(), &body);
-        let status = self
-            .client
+        self.client
             .post(endpoint)
             .header("content-type", "application/json")
             .header("x-rocketmq-sre-delivery", claim.delivery_id.to_string())
             .header("x-rocketmq-sre-signature", format!("sha256={signature}"))
             .body(body)
-            .send()
+            .build()
+            .map_err(|_| NotificationDeliveryFailure::NotSent("invalid_endpoint"))
+    }
+
+    async fn send(&self, request: reqwest::Request) -> Result<StatusCode, NotificationDeliveryFailure> {
+        let status = self
+            .client
+            .execute(request)
             .await
-            .map_err(|_| NotificationDeliveryFailure::Retryable("transport_unavailable"))?
+            .map_err(|_| NotificationDeliveryFailure::TransportUnknown("transport_unavailable"))?
             .status();
         if status.is_success() {
             Ok(status)
@@ -160,19 +252,19 @@ fn allowed_webhook_endpoint(endpoint: &url::Url) -> bool {
 pub(super) fn resolve_secret_reference(reference: &str) -> Result<String, NotificationDeliveryFailure> {
     let name = reference
         .strip_prefix("env:")
-        .ok_or(NotificationDeliveryFailure::Permanent("unsupported_secret_reference"))?;
+        .ok_or(NotificationDeliveryFailure::NotSent("unsupported_secret_reference"))?;
     if name.is_empty()
         || name.len() > 128
         || !name
             .bytes()
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
     {
-        return Err(NotificationDeliveryFailure::Permanent("invalid_secret_reference"));
+        return Err(NotificationDeliveryFailure::NotSent("invalid_secret_reference"));
     }
     std::env::var(name)
         .ok()
         .filter(|secret| !secret.is_empty() && secret.len() <= 4_096)
-        .ok_or(NotificationDeliveryFailure::Retryable("secret_unavailable"))
+        .ok_or(NotificationDeliveryFailure::NotReady("secret_unavailable"))
 }
 
 fn hmac_sha256(key: &[u8], message: &[u8]) -> String {
@@ -202,6 +294,18 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_budget_includes_the_boundary_without_rounding() {
+        let start = Instant::now();
+        let deadline = start + NotificationOutboxWorker::ROUND_TIMEOUT;
+        assert!(can_start(deadline, start + Duration::from_secs(9)));
+        assert!(!can_start(
+            deadline,
+            start + Duration::from_secs(9) + Duration::from_nanos(1)
+        ));
+        assert!(!can_start(deadline, deadline + Duration::from_secs(1)));
+    }
 
     #[test]
     fn hmac_matches_rfc_4231_case_one() {

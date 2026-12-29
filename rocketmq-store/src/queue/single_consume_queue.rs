@@ -67,18 +67,11 @@ use crate::queue::CqUnit;
 use crate::queue::FileQueueLifeCycle;
 use crate::store_path_config_helper::get_store_path_consume_queue_ext;
 
+/// Stores one 20-byte, big-endian entry per message.
 ///
-/// ConsumeQueue's store unit. Format:
-///
-/// ┌───────────────────────────────┬───────────────────┬───────────────────────────────┐
-/// │    CommitLog Physical Offset  │      Body Size    │            Tag HashCode       │
-/// │          (8 Bytes)            │      (4 Bytes)    │             (8 Bytes)         │
-/// ├───────────────────────────────┴───────────────────┴───────────────────────────────┤
-/// │                                     Store Unit                                    │
-/// │                                                                                   │
-/// </pre>
-/// ConsumeQueue's store unit. Size: CommitLog Physical Offset(8) + Body Size(4) + Tag HashCode(8) =
-/// 20 Bytes
+/// - 8 bytes for the physical CommitLog offset
+/// - 4 bytes for the full CommitLog record size, including headers and properties
+/// - 8 bytes for the tags code or a consume queue extension address
 pub struct ConsumeQueue {
     context: ConsumeQueueStoreContext,
     queue_lookup: ConsumeQueueLookupHandle,

@@ -235,6 +235,7 @@ async fn postgres_readiness_current_revision_serializes_with_real_diagnosis_writ
     let append = fixture.repository.persist_diagnosis_revision(
         &fixture.auth,
         fixture.incident_id,
+        None,
         IncidentStatus::Diagnosing,
         json!({"provenance":"SyntheticFixture","reason":"new diagnosis invalidates old intent"}),
         json!([]),

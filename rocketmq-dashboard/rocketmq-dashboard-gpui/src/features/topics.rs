@@ -14,6 +14,8 @@
 
 //! Real Topic inventory Table, applied filters, and bounded typed Sheet.
 
+use std::collections::BTreeMap;
+
 use crate::i18n::tr;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -208,6 +210,9 @@ pub struct TopicsView {
     pub(super) services: AppServices,
     pub(super) revision: u64,
     pub store: TopicsStore,
+    /// Filtering and sorting a large list takes longer than a frame, so `sync_table` keeps the result.
+    paging: Paging,
+    counts: BTreeMap<TopicCategory, TopicCountEvidence>,
     keyword: Entity<InputState>,
     category: Entity<Picker<Option<TopicCategory>>>,
     message_type: Entity<Picker<Option<TopicMessageType>>>,
@@ -359,6 +364,8 @@ impl TopicsView {
             services,
             revision,
             store: TopicsStore::default(),
+            paging: Paging::EMPTY,
+            counts: TopicsStore::default().category_counts(),
             keyword,
             category,
             message_type,
@@ -659,6 +666,12 @@ impl TopicsView {
 
     pub(super) fn sync_table(&mut self, cx: &mut Context<Self>) {
         let page = self.store.visible_page();
+        self.paging = Paging::Counted {
+            page: page.page,
+            pages: page.page_count,
+            matches: page.total,
+        };
+        self.counts = self.store.category_counts();
         let loading = matches!(self.store.inventory.state, Loadable::InitialLoading);
         let sorted = match self.store.sort.key {
             TopicSortKey::Name => "topic",
@@ -699,7 +712,6 @@ impl TopicsView {
 impl Render for TopicsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         table_columns::fit(&self.table, self.detail_host.compact_list(window, cx), cx);
-        let page = self.store.visible_page();
         let refreshing = matches!(self.store.inventory.state, Loadable::Refreshing(_));
         let initial_error = match &self.store.inventory.state {
             Loadable::Failed { previous: None, error } => Some(error.localized_summary().to_owned()),
@@ -745,6 +757,18 @@ impl Render for TopicsView {
                 }
             })
         };
+        // An open detail keeps the page, so that its row stays in the list.
+        let fitting = (!self.detail_host.is_inline()).then(|| {
+            let owner = cx.weak_entity();
+            list_panel::fitting_table_rows(self.store.page_size, move |rows, cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    view.store.set_page_size(rows);
+                    view.sync_table(cx);
+                    cx.notify();
+                });
+            })
+        });
+        let body = div().relative().size_full().child(body).children(fitting);
         let toolbar = list_panel::toolbar(
             div()
                 .child(list_panel::search_field(&self.keyword, cx))
@@ -797,12 +821,7 @@ impl Render for TopicsView {
                 ),
         );
         let owner = cx.weak_entity();
-        let pager = Paging::Counted {
-            page: page.page,
-            pages: page.page_count,
-            matches: page.total,
-        }
-        .render(
+        let pager = self.paging.render(
             ["topics-previous", "topics-next"],
             false,
             move |next, _, cx| {
@@ -840,7 +859,7 @@ impl Render for TopicsView {
                     ),
                 )
             })
-            .child(render_counts(&self.store, cx))
+            .child(render_counts(&self.counts, cx))
             .when_some(refresh_error, |this, (summary, retryable)| {
                 this.child(
                     states::notice(states::NoticeTone::Warning, summary, cx).when(retryable, |this| {
@@ -863,9 +882,8 @@ impl Render for TopicsView {
 }
 
 /// Counts of the whole inventory, whatever the filters are.
-fn render_counts(store: &TopicsStore, cx: &App) -> gpui::Div {
+fn render_counts(counts: &BTreeMap<TopicCategory, TopicCountEvidence>, cx: &App) -> gpui::Div {
     let palette = cx.palette();
-    let counts = store.category_counts();
     div()
         .debug_selector(|| "topic-category-counts".to_owned())
         .flex()
@@ -873,7 +891,7 @@ fn render_counts(store: &TopicsStore, cx: &App) -> gpui::Div {
         .gap_x_5()
         .gap_y_1()
         .text_sm()
-        .children(counts.into_iter().map(|(category, evidence)| {
+        .children(counts.iter().map(|(&category, &evidence)| {
             let value = match evidence {
                 TopicCountEvidence::Exact(value) => grouped(value as u64),
                 TopicCountEvidence::LowerBound(value) => format!("≥ {}", grouped(value as u64)),

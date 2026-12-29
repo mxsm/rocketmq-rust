@@ -9,6 +9,7 @@ import {
   FileText,
   MessageSquareText,
   Play,
+  RefreshCw,
   SearchCheck,
   Send,
   ShieldCheck,
@@ -28,7 +29,6 @@ import { ApiError } from "@/api/client";
 import type {
   ConversationStreamEvent,
   ConversationTurnStatus,
-  IncidentView,
   ActionReadinessView,
   InspectionReport,
   InspectionTemplate,
@@ -52,18 +52,22 @@ import { ReadOnlyBoundary } from "@/components/ReadOnlyBoundary";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useSreData } from "@/data/SreDataContext";
+import { revisionConfirmation } from "@/api/diagnosisRevision";
+import { DutyWorkspace } from "@/features/duty/DutyWorkspace";
 import { DiagnosisRevisionList } from "@/features/incidents/DiagnosisRevisionList";
+import { useIncidentDiagnosis } from "@/features/incidents/useIncidentDiagnosis";
 import {
   IncidentInboxTimeline,
   IncidentInboxFilters,
 } from "@/features/incidents/IncidentInbox";
 import { useIncidentListTool } from "@/features/incidents/useIncidentListTool";
+import { readIncidentInbox, type InboxOrigin, type IncidentInboxRow } from "@/features/incidents/incidentQueue";
 import { IncidentHandoffPanel } from "@/features/incidents/IncidentHandoffPanel";
 import { GithubWorkflowPanel, useGithubWorkflowContext } from "@/features/release-management/GithubWorkflowContext";
 import { IncidentSummaryTool } from "@/features/incidents/IncidentSummaryTool";
 import { IncidentRouteHistory } from "@/features/incidents/IncidentRouteHistory";
 import { scopedIncidentTimeline } from "@/features/incidents/notificationAttempt";
-import { useWorkspaceScope } from "@/context/WorkspaceScopeContext";
+import { useOptionalWorkspaceScope, useWorkspaceScope } from "@/context/WorkspaceScopeContext";
 import { useAuth } from "@/auth/AuthContext";
 import { useIncidentInboxMessages } from "@/i18n/incidentInboxMessages";
 import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
@@ -79,6 +83,7 @@ import { InspectionDetailSnapshot, InspectionListSnapshot } from "@/features/rel
 import { SupervisedDiagnosisPanel } from "@/features/incidents/SupervisedDiagnosisPanel";
 import { ObjectScopeBoundary } from "@/features/scope/ObjectScopeBoundary";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
+import { useDeadlineClock } from "@/hooks/useDeadlineClock";
 import { AnswerPreviewPanel } from "@/features/investigations/AnswerPreviewPanel";
 import { WorkflowSnapshot } from "@/features/investigations/WorkflowSnapshot";
 import { belongsToCluster, readySnapshot } from "@/features/investigations/workspaceSnapshots";
@@ -1134,12 +1139,32 @@ export function InvestigationDetailPage() {
 }
 
 export function IncidentsPage() {
-  const { api } = useSreData();
+  const { scopeKey, invalid } = useWorkspaceScope();
+  const [attempt, setAttempt] = useState(0);
+  // A new scope or retry after denial must discard cursors, filters and cached rows.
+  return (
+    <DutyWorkspace legacy={
+      <ScopedIncidentInbox
+        key={JSON.stringify([scopeKey, invalid, attempt])}
+        reopen={() => setAttempt((current) => current + 1)}
+      />
+    } />
+  );
+}
+
+function ScopedIncidentInbox({ reopen }: { reopen: () => void }) {
+  const { api, demoMode } = useSreData();
   const { status: authStatus, session } = useAuth();
   const scope = useClusterScope();
   const workspace = useWorkspaceScope();
   const m = useIncidentInboxMessages();
-  const { locale, timeZone } = useOperatorPreferences();
+  const { locale, timeZone, formatDateTime } = useOperatorPreferences();
+  const [cursors, setCursors] = useState<string[]>([]);
+  // Pin the first successful read without changing load identity or triggering a second request.
+  const origin = useRef<InboxOrigin | undefined>(undefined);
+  const cursor = cursors.at(-1);
+  const [denied, setDenied] = useState<ApiError>();
+  const [invalidSnapshot, setInvalidSnapshot] = useState(false);
   const [filters, setFilters] = useState<IncidentFilters>({
     severity: "all",
     status: "all",
@@ -1174,7 +1199,22 @@ export function IncidentsPage() {
       if (!allowed) {
         throw new ApiError(403, "cluster_not_allowed", "Incident scope is unavailable.");
       }
-      const result = await api.listIncidents(scope.clusterId, signal);
+      const request = readIncidentInbox(api, scope.clusterId, signal, origin.current, cursor);
+      const result = await request.catch((error: unknown) => {
+        // A tool read can also be the first request to observe revocation.
+        if (!signal.aborted && error instanceof ApiError &&
+          (error.status === 401 || error.status === 403)) {
+          setDenied(error);
+        }
+        if (!signal.aborted && error instanceof ApiError && error.status === 409) {
+          setInvalidSnapshot(true);
+        }
+        throw error;
+      });
+      signal.throwIfAborted();
+      origin.current ??= result.expires_at
+        ? { kind: "duty", firstCursor: result.first_cursor ?? undefined }
+        : { kind: "legacy" };
       const items = result.items.filter(
         ({ incident }) =>
           incident.tenant_id === tenantId &&
@@ -1186,18 +1226,26 @@ export function IncidentsPage() {
         partial: result.partial || items.length !== result.items.length,
       };
     },
-    [allowed, api, scope.clusterId, tenantId],
+    [allowed, api, cursor, scope.clusterId, tenantId],
   );
   const resource = useAsyncResource(load);
-  const envelope = resource.error ? undefined : resource.data;
-  const progress = useWorkflowProgress(allowed ? scope.clusterId : "", resource.reload);
+  const error = denied ?? resource.error;
+  const expires = resource.data?.expires_at;
+  const checkedAt = useDeadlineClock([expires]);
+  const expired = invalidSnapshot || (!!expires && Date.parse(expires) <= checkedAt);
+  const envelope = error || expired ? undefined : resource.data;
+  const offered = envelope?.next_cursor;
+  const next = offered && offered !== envelope?.first_cursor && !cursors.includes(offered) ? offered : undefined;
+  const incomplete = !next && Boolean(offered || envelope?.partial);
+  const pageOnly = Boolean(cursor || next || incomplete);
+  const progress = useWorkflowProgress(allowed && !denied && !expired ? scope.clusterId : "", resource.reload);
   const selectVisible = useCallback(
-    (items: IncidentView[]) =>
+    (items: IncidentInboxRow[]) =>
       filterIncidentInbox(items, filters, day, calendar),
     [filters, day, calendar],
   );
   useIncidentListTool(
-    allowed ? workspace.scopeKey : undefined,
+    allowed && !error && !expired && (demoMode || envelope) ? workspace.scopeKey : undefined,
     load,
     selectVisible,
   );
@@ -1237,10 +1285,28 @@ export function IncidentsPage() {
           new Date(lastDay + "T00:00:00Z"),
         )
       : undefined;
-  const now = useMemo(
-    () => new Date(envelope?.observed_at ?? Date.now()),
-    [envelope?.observed_at],
+  const clusterSelect = (
+    <ClusterScopeSelect
+      clusters={scope.clusters}
+      value={scope.clusterId}
+      onChange={scope.setClusterId}
+    />
   );
+
+  if (denied || expired) {
+    return (
+      <div className="page incident-inbox-page">
+        <h1>{m.incidents}</h1>
+        {clusterSelect}
+        {denied
+          ? <DataState loading={false} empty={false} error={denied} onRetry={reopen} />
+          : <div className="incident-inbox-controls">
+              <span role="status">{m.snapshotExpired}</span>
+              <Button size="sm" variant="outline" onClick={reopen}>{m.refresh}</Button>
+            </div>}
+      </div>
+    );
+  }
 
   return (
     <div className="page incident-inbox-page">
@@ -1248,7 +1314,7 @@ export function IncidentsPage() {
         <h1>{m.incidents}</h1>
         {dateRange && (
           <div className="incident-inbox-heading-date">
-            <small>{m.dates}</small>
+            <small>{m.visibleDates}</small>
             <strong>{dateRange}</strong>
             <span>/ {timeZone}</span>
           </div>
@@ -1263,39 +1329,75 @@ export function IncidentsPage() {
         day={day}
         days={days}
         setDay={setDay}
-        clusterSelect={
-          <ClusterScopeSelect
-            clusters={scope.clusters}
-            value={scope.clusterId}
-            onChange={scope.setClusterId}
-          />
-        }
+        clusterSelect={clusterSelect}
         meta={
           <>
-            {envelope && <span>{incidents.length} / {envelope.items.length} {m.matched}</span>}
+            <span>{day || m.anyDate} · {timeZone}</span>
+            {envelope && (
+              <>
+                <span>{m.lastRead} · {formatDateTime(envelope.observed_at)}</span>
+                <span aria-live="polite">{incidents.length} / {envelope.items.length} {m.matched}</span>
+              </>
+            )}
             <LiveTransport transport={progress.transport} />
           </>
         }
       />
-      <PartialNotice envelope={envelope} />
+      {allowed && (
+        <div className="incident-inbox-controls">
+          <div className="incident-inbox-controls-meta" role="status">
+            <span>{m.scopeHintInbox}</span>
+            {next && <strong>{m.more}</strong>}
+            {incomplete && <strong>{m.incomplete}</strong>}
+          </div>
+          <div className="incident-inbox-controls-meta">
+            {(incomplete || expires) && (
+              <Button size="sm" variant="outline" disabled={resource.loading} onClick={expires ? reopen : resource.reload}>
+                {m.refresh}
+              </Button>
+            )}
+            {(cursor || next) && (
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={resource.loading || !cursor}
+                  onClick={() => setCursors(cursors.slice(0, -1))}
+                >
+                  {m.previousPage}
+                </Button>
+                <span>{m.page} {cursors.length + 1}</span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={resource.loading || !next}
+                  onClick={() => next && setCursors([...cursors, next])}
+                >
+                  {m.nextPage}
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
       <DataState
         loading={resource.loading && !envelope}
-        error={resource.error}
-        empty={!resource.loading && (envelope?.items.length ?? 0) === 0}
+        error={error}
+        empty={!resource.loading && !pageOnly && envelope?.items.length === 0}
         onRetry={resource.reload}
         emptyTitle={m.empty}
         emptyDescription={m.emptyHint}
       />
       {envelope &&
-        envelope.items.length > 0 &&
+        (pageOnly || envelope.items.length > 0) &&
         incidents.length === 0 && (
           <div className="empty-state compact">
-            <h3>{m.noMatch}</h3>
-            <p>{m.clearHint}</p>
+            <h3>{pageOnly ? m.noPageMatch : m.noMatch}</h3>
+            <p>{next ? m.continueHint : m.clearHint}</p>
           </div>
         )}
       {incidents.length > 0 && (
-        <IncidentInboxTimeline incidents={incidents} now={now} />
+        <IncidentInboxTimeline incidents={incidents} />
       )}
     </div>
   );
@@ -1303,16 +1405,22 @@ export function IncidentsPage() {
 
 export function IncidentDetailPage() {
   const { incidentId = "" } = useParams();
+  const scope = useOptionalWorkspaceScope();
+  const { status, session } = useAuth();
+  const owner = JSON.stringify([
+    incidentId, status, session?.tenantId, session?.subject,
+    [...(session?.roles ?? [])].sort(), [...(session?.clusterIds ?? [])].sort(),
+    scope?.scopeKey, scope?.invalid,
+  ]);
+  return <ScopedIncidentDetail key={owner} incidentId={incidentId} />;
+}
+
+function ScopedIncidentDetail({ incidentId }: { incidentId: string }) {
   const { api } = useSreData();
   const readinessMessages = useActionReadinessMessages();
-  const [dispatch, setDispatch] = useState<string>();
-  const [dispatching, setDispatching] = useState(false);
+  const diagnosis = useIncidentDiagnosis(incidentId);
+  const { resource } = diagnosis;
   const [candidateReadiness, setCandidateReadiness] = useState<ActionReadinessView>();
-  const load = useCallback(
-    (signal: AbortSignal) => api.getIncident(incidentId, signal),
-    [api, incidentId],
-  );
-  const resource = useAsyncResource(load);
   const topologyLoad = useCallback(
     (signal: AbortSignal) =>
       api.getIncidentTopology(incidentId, signal),
@@ -1320,12 +1428,15 @@ export function IncidentDetailPage() {
   );
   const topology = useAsyncResource(topologyLoad);
   const { session } = useAuth();
+  const confirmation = revisionConfirmation(
+    resource.data?.diagnosis_revisions.at(-1), resource.data?.incident, session, candidateReadiness,
+  );
   const handoffScope = JSON.stringify([incidentId, session?.tenantId, session?.subject, session?.clusterIds, session?.roles]);
   const [cursor, setCursor] = useState<{scope: string; before?: string; newerHandoffs: Set<string>}>();
   const before = cursor?.scope === handoffScope ? cursor.before : undefined;
   const loadHandoffs = useCallback(async (signal: AbortSignal) => api.getIncidentHandoffs(incidentId, before, signal), [api, incidentId, before]);
   const handoffs = useAsyncResource(loadHandoffs);
-  const incident = resource.data?.incident;
+  const incident = diagnosis.denied ? undefined : resource.data?.incident;
   const loadedView = incident?.id === incidentId && !resource.error && !resource.loading ? resource.data : undefined;
   const github = useGithubWorkflowContext("incident", incident?.id === incidentId ? incident : undefined);
   const page = !handoffs.loading && !handoffs.error && handoffs.data?.incident_id === incidentId &&
@@ -1338,26 +1449,14 @@ export function IncidentDetailPage() {
     await Promise.all([reloadIncident(), reloadTopology()]);
   }, [reloadIncident, reloadTopology]);
   const progress = useWorkflowProgress(
-    resource.data?.incident.cluster_id ?? "",
-    reload,
+    incident?.cluster_id ?? "",
+    diagnosis.pauseRefresh ? undefined : reload,
     { aggregateType: "incident", aggregateId: incidentId },
   );
 
-  const diagnose = async () => {
-    setDispatching(true);
-    try {
-      const result = await api.diagnoseIncident(incidentId);
-      setDispatch(
-        `只读诊断已进入 ${result.status}；execution_eligible=${String(
-          result.execution_eligible,
-        )}`,
-      );
-    } catch {
-      setDispatch("诊断服务暂不可用，没有执行任何变更。");
-    } finally {
-      setDispatching(false);
-    }
-  };
+  if (diagnosis.denied) {
+    return <DataState loading={false} error={diagnosis.denied} empty={false} />;
+  }
 
   return (
     <ObjectScopeBoundary object={resource.data?.incident}>
@@ -1375,12 +1474,12 @@ export function IncidentDetailPage() {
           <>
             <LiveTransport transport={progress.transport} />
             <Button
-              disabled={dispatching || !resource.data}
-              onClick={() => void diagnose()}
+              disabled={diagnosis.disabled}
+              onClick={() => void diagnosis.run()}
               variant="outline"
             >
-              <Bot size={15} />
-              {dispatching ? "排队中…" : "运行只读诊断"}
+              {diagnosis.readOnly ? <RefreshCw size={15} /> : <Bot size={15} />}
+              {diagnosis.label}
             </Button>
             <Button asChild>
               <Link to={`/incidents/${incidentId}/postmortem`}>
@@ -1391,14 +1490,21 @@ export function IncidentDetailPage() {
           </>
         }
       />
-      {dispatch && <div className="inline-alert warning">{dispatch}</div>}
+      {diagnosis.notice && (
+        <div className={diagnosis.revisionId ? "inline-alert" : "inline-alert warning"} role="status">
+          {diagnosis.notice}{" "}
+          {diagnosis.revisionId && (
+            <a href={`#diagnosis-${diagnosis.revisionId}`}>{diagnosis.revisionLabel}</a>
+          )}
+        </div>
+      )}
       <DataState
         loading={resource.loading}
         error={resource.error}
         empty={!resource.loading && !resource.data}
-        onRetry={resource.reload}
+        onRetry={diagnosis.readOnly ? undefined : resource.reload}
       />
-      {resource.data && (
+      {resource.data && !(diagnosis.readOnly && resource.error) && (
         <>
           <section className="summary-strip phase1-summary incident-summary">
             <Summary
@@ -1425,9 +1531,8 @@ export function IncidentDetailPage() {
             />
             <Summary
               label={readinessMessages.diagnosisBasis}
-              value={resource.data.diagnosis_revisions.at(-1)?.status === "confirmed" &&
-                resource.data.diagnosis_revisions.at(-1)?.execution_eligible
-                ? readinessMessages.diagnosisBasisConfirmed : readinessMessages.diagnosisBasisUnconfirmed}
+              value={confirmation === null ? readinessMessages.confirmationUnknown :
+                confirmation ? readinessMessages.diagnosisBasisConfirmed : readinessMessages.diagnosisBasisUnconfirmed}
             />
           </section>
           {loadedView && <IncidentRouteHistory incident={loadedView.incident}>
@@ -1458,6 +1563,7 @@ export function IncidentDetailPage() {
               description="Rules-only revision 永远不可执行。"
             >
               <DiagnosisRevisionList
+                confirmation={confirmation}
                 revisions={resource.data.diagnosis_revisions}
               />
             </DataSurface>

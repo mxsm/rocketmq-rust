@@ -406,11 +406,11 @@ async fn direct_remoting_response_fails_closed_before_io_and_finishes_not_starte
     let transport_drop = claim.observe_transport_drop(ResponseTransportDropHandle::new());
     let mut connection = crate::connection::Connection::new_with_plaintext_stream(PanicOnWrite);
 
-    let outcome = connection
+    let direct_send_result = connection
         .send_prepared_deferred_response(prepared, &control, transport_drop)
         .await;
     assert!(matches!(
-        outcome,
+        direct_send_result,
         ResponseSendResult::Rejected(ResponseCompletionResult::SessionClosed)
     ));
     expect_applied(claim.fail(WriteProgress::NotStarted));
@@ -457,11 +457,11 @@ async fn queued_response_without_canonical_plan_context_fails_before_enqueue() {
         TransportTelemetry::noop(),
     );
 
-    let outcome = connection
+    let queued_send_result = connection
         .send_prepared_deferred_response(prepared, &control, transport_drop)
         .await;
     assert!(matches!(
-        outcome,
+        queued_send_result,
         ResponseSendResult::Rejected(ResponseCompletionResult::SessionClosed)
     ));
     assert_eq!(diagnostics.snapshot().accepted, 0);

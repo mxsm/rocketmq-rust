@@ -44,7 +44,8 @@ pub trait MQPushConsumer: MQConsumer {
     ///
     /// # Parameters
     ///
-    /// * `message_listener` - A closure that processes a batch of messages and returns a status.
+    /// * `message_listener` - A `MessageListenerConcurrently` implementation, including a
+    ///   compatible closure. Its `consume_message` returns `ClientResult<ConsumeConcurrentlyStatus>`.
     ///
     /// # Type Parameters
     ///
@@ -57,7 +58,8 @@ pub trait MQPushConsumer: MQConsumer {
     ///
     /// # Parameters
     ///
-    /// * `message_listener` - A closure that processes a batch of messages and returns a status.
+    /// * `message_listener` - A `MessageListenerOrderly` implementation, including a
+    ///   compatible closure. Its `consume_message` returns `ClientResult<ConsumeOrderlyStatus>`.
     ///
     /// # Type Parameters
     ///

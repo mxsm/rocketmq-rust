@@ -46,7 +46,7 @@ pub trait MessageFilter: Send + Sync {
     ///
     /// # Arguments
     ///
-    /// * `msg_buffer` - An optional mutable reference to a message buffer.
+    /// * `msg_buffer` - An optional shared slice of the message bytes.
     /// * `properties` - An optional reference to a map of properties.
     ///
     /// # Returns

@@ -623,11 +623,12 @@ impl PostgresRepository {
     pub(crate) async fn transition_incident(
         &self,
         auth: &AuthContext,
-        id: IncidentId,
+        expected: &Incident,
         next: IncidentStatus,
         reason: &str,
         correlation_id: CorrelationId,
     ) -> Result<IncidentView, ControlPlaneRequestFailure> {
+        let id = expected.id;
         let mut transaction = self.pool.begin().await?;
         let row = sqlx::query(
             "SELECT id, tenant_id, cluster_id, investigation_id, title, resource,
@@ -645,6 +646,14 @@ impl PostgresRepository {
         .ok_or(ControlPlaneRequestFailure::not_found())?;
         let mut incident = incident_from_row(&row)?;
         enforce_auth_cluster(auth, incident.cluster_id)?;
+        // Reject a stale recovery even if the newly observed state would also
+        // allow the requested transition (for example Diagnosing → NeedsEvidence).
+        if incident.status != expected.status || incident.updated_at != expected.updated_at {
+            return Err(ControlPlaneRequestFailure::conflict_code(
+                "capability_mismatch",
+                "incident changed after diagnosis selection",
+            ));
+        }
         let investigation_id = row
             .try_get::<Option<Uuid>, _>("investigation_id")?
             .map(InvestigationId::from_uuid);
@@ -726,6 +735,7 @@ impl PostgresRepository {
         &self,
         auth: &AuthContext,
         incident_id: IncidentId,
+        token: Option<Uuid>,
         next_status: IncidentStatus,
         rule_result: Value,
         hypotheses: Value,
@@ -740,7 +750,10 @@ impl PostgresRepository {
             "SELECT id, tenant_id, cluster_id, investigation_id, title, resource,
                     symptom_family, fingerprint, status, severity, owner_name,
                     occurrence_count, last_alert_at, reopened_from_incident_id,
-                    created_at, updated_at
+                    created_at, updated_at,
+                    (workflow_checkpoint->>'diagnosis_token')::uuid AS diagnosis_token,
+                    (workflow_checkpoint->>'diagnosis_version')::timestamptz = updated_at
+                      AND (workflow_checkpoint->>'diagnosis_until')::timestamptz > NOW() AS current_attempt
              FROM sre_incidents
              WHERE id = $1 AND tenant_id = $2
              FOR UPDATE",
@@ -755,8 +768,58 @@ impl PostgresRepository {
         let investigation_id = row
             .try_get::<Option<Uuid>, _>("investigation_id")?
             .map(InvestigationId::from_uuid);
+        if row.try_get::<Option<Uuid>, _>("diagnosis_token")? != token
+            || (token.is_some() && row.try_get::<Option<bool>, _>("current_attempt")? != Some(true))
+        {
+            return Err(ControlPlaneRequestFailure::conflict_code(
+                "capability_mismatch",
+                "diagnosis attempt is no longer current",
+            ));
+        }
         let previous = incident.status;
         let now = Utc::now();
+        // Validate and record the intermediate lifecycle in the same transaction
+        // as the revision. Cancellation can never commit just the in-flight state.
+        if token.is_some() {
+            for (next, reason) in [
+                (IncidentStatus::Collecting, "evidence_collection_started"),
+                (IncidentStatus::Diagnosing, "deterministic_diagnosis_started"),
+            ] {
+                let from = incident.status;
+                incident.transition(next, now).map_err(|_| {
+                    ControlPlaneRequestFailure::conflict_code(
+                        "capability_mismatch",
+                        "incident no longer accepts a diagnosis",
+                    )
+                })?;
+                let payload = json!({"from": incident_status_name(from), "to": incident_status_name(next)});
+                append_timeline(
+                    &mut transaction,
+                    auth,
+                    incident.cluster_id,
+                    investigation_id,
+                    Some(incident_id),
+                    "incident_status_changed",
+                    reason,
+                    payload.clone(),
+                    correlation_id,
+                    now,
+                )
+                .await?;
+                append_workflow_event(
+                    &mut transaction,
+                    auth,
+                    incident.cluster_id,
+                    "incident",
+                    incident_id.as_uuid(),
+                    "incident_status_changed",
+                    payload,
+                    correlation_id,
+                    now,
+                )
+                .await?;
+            }
+        }
         incident.transition(next_status, now).map_err(|_| {
             ControlPlaneRequestFailure::conflict_code(
                 "capability_mismatch",
@@ -836,7 +899,7 @@ impl PostgresRepository {
         sqlx::query(
             "UPDATE sre_incidents
              SET status = $2, updated_at = $3,
-                 workflow_checkpoint = workflow_checkpoint || $4::JSONB
+                 workflow_checkpoint = (workflow_checkpoint - 'diagnosis_token' - 'diagnosis_version' - 'diagnosis_until') || $4::JSONB
              WHERE id = $1 AND status = $5",
         )
         .bind(incident_id.as_uuid())
@@ -1078,65 +1141,6 @@ impl PostgresRepository {
         )
     }
 
-    pub(crate) async fn claim_inspection(
-        &self,
-        auth: &AuthContext,
-        id: InspectionRunId,
-    ) -> Result<InspectionRun, ControlPlaneRequestFailure> {
-        let mut transaction = self.pool.begin().await?;
-        let row = sqlx::query(
-            "SELECT id, tenant_id, cluster_id, template, status, schedule, finding_count,
-                    partial, started_at, completed_at, created_at
-             FROM inspection_runs
-             WHERE id = $1 AND tenant_id = $2
-             FOR UPDATE",
-        )
-        .bind(id.as_uuid())
-        .bind(auth.tenant_id.as_uuid())
-        .fetch_optional(&mut *transaction)
-        .await?
-        .ok_or(ControlPlaneRequestFailure::not_found())?;
-        let mut run = inspection_from_row(&row)?;
-        enforce_auth_cluster(auth, run.cluster_id)?;
-        match run.status {
-            InspectionStatus::Scheduled => {}
-            InspectionStatus::NeedsEvidence if run.schedule.is_none() => {}
-            InspectionStatus::NeedsEvidence => {
-                return Err(ControlPlaneRequestFailure::conflict_code(
-                    "capability_mismatch",
-                    "a recurring inspection already has a scheduled successor",
-                ));
-            }
-            InspectionStatus::Running => {
-                return Err(ControlPlaneRequestFailure::conflict_code(
-                    "capability_mismatch",
-                    "inspection is already running",
-                ));
-            }
-            InspectionStatus::Completed | InspectionStatus::Failed | InspectionStatus::Cancelled => {
-                return Err(ControlPlaneRequestFailure::conflict_code(
-                    "capability_mismatch",
-                    "completed, failed, or cancelled inspections cannot be run again",
-                ));
-            }
-        }
-        let now = Utc::now();
-        sqlx::query(
-            "UPDATE inspection_runs
-             SET status = 'running', started_at = $2, completed_at = NULL
-             WHERE id = $1 AND status IN ('scheduled', 'needs_evidence')",
-        )
-        .bind(id.as_uuid())
-        .bind(now)
-        .execute(&mut *transaction)
-        .await?;
-        run.status = InspectionStatus::Running;
-        run.started_at = Some(now);
-        run.completed_at = None;
-        transaction.commit().await?;
-        Ok(run)
-    }
-
     pub(crate) async fn due_inspections(&self, limit: u32) -> Result<Vec<DueInspection>, ControlPlaneRequestFailure> {
         if !(1..=64).contains(&limit) {
             return Err(ControlPlaneRequestFailure::validation(
@@ -1172,12 +1176,16 @@ impl PostgresRepository {
     pub(crate) async fn complete_inspection(
         &self,
         auth: &AuthContext,
-        id: InspectionRunId,
+        expected: &InspectionRun,
+        started_at: DateTime<Utc>,
         mut pack_runs: Vec<InspectionPackRun>,
         recommendations: Vec<NewRecommendation>,
         partial: bool,
         correlation_id: CorrelationId,
     ) -> Result<InspectionView, ControlPlaneRequestFailure> {
+        // Read-only computation has finished. Claim and completion are atomic
+        // and the previous run version fences racing retries and cancellation.
+        let id = expected.id;
         let mut transaction = self.pool.begin().await?;
         let row = sqlx::query(
             "SELECT id, tenant_id, cluster_id, template, status, schedule, finding_count,
@@ -1193,12 +1201,43 @@ impl PostgresRepository {
         .ok_or(ControlPlaneRequestFailure::not_found())?;
         let run = inspection_from_row(&row)?;
         enforce_auth_cluster(auth, run.cluster_id)?;
-        if run.status != InspectionStatus::Running {
+        if run.status != expected.status || run.completed_at != expected.completed_at {
             return Err(ControlPlaneRequestFailure::conflict_code(
                 "capability_mismatch",
-                "only a running inspection can be completed",
+                "inspection changed during evaluation",
             ));
         }
+        match run.status {
+            InspectionStatus::Scheduled => {}
+            InspectionStatus::NeedsEvidence if run.schedule.is_none() => {}
+            InspectionStatus::NeedsEvidence => {
+                return Err(ControlPlaneRequestFailure::conflict_code(
+                    "capability_mismatch",
+                    "a recurring inspection already has a scheduled successor",
+                ));
+            }
+            InspectionStatus::Running => {
+                return Err(ControlPlaneRequestFailure::conflict_code(
+                    "capability_mismatch",
+                    "inspection is already running",
+                ));
+            }
+            InspectionStatus::Completed | InspectionStatus::Failed | InspectionStatus::Cancelled => {
+                return Err(ControlPlaneRequestFailure::conflict_code(
+                    "capability_mismatch",
+                    "completed, failed, or cancelled inspections cannot be run again",
+                ));
+            }
+        }
+        sqlx::query(
+            "UPDATE inspection_runs
+             SET status = 'running', started_at = $2, completed_at = NULL
+             WHERE id = $1 AND status IN ('scheduled', 'needs_evidence')",
+        )
+        .bind(id.as_uuid())
+        .bind(started_at)
+        .execute(&mut *transaction)
+        .await?;
         let now = Utc::now();
         for pack_run in &mut pack_runs {
             attach_previous_pack_diff(&mut transaction, auth.tenant_id, run.cluster_id, id, pack_run).await?;
@@ -1905,7 +1944,7 @@ fn investigation_from_row(row: &PgRow) -> Result<Investigation, ControlPlaneRequ
     })
 }
 
-fn incident_from_row(row: &PgRow) -> Result<Incident, ControlPlaneRequestFailure> {
+pub(super) fn incident_from_row(row: &PgRow) -> Result<Incident, ControlPlaneRequestFailure> {
     let occurrence_count: i32 = row.try_get("occurrence_count")?;
     Ok(Incident {
         id: IncidentId::from_uuid(row.try_get("id")?),

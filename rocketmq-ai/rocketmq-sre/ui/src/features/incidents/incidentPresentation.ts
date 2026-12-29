@@ -1,8 +1,8 @@
 import type {
   DiagnosisRevision,
   IncidentStatus,
-  IncidentView,
 } from "@/api/types";
+import type { IncidentInboxRow } from "./incidentQueue";
 
 export const incidentStatusLabels: Record<IncidentStatus, string> = {
   new: "新建",
@@ -30,7 +30,7 @@ export function incidentDateKey(
 }
 
 export function filterIncidentInbox(
-  items: IncidentView[],
+  items: IncidentInboxRow[],
   filters: IncidentFilters,
   day: string,
   formatter: Intl.DateTimeFormat,
@@ -60,10 +60,10 @@ const severityRank = {
   critical: 3,
 } as const;
 
-export function filterAndSortIncidents(
-  incidents: IncidentView[],
+export function filterAndSortIncidents<T extends IncidentInboxRow>(
+  incidents: T[],
   filters: IncidentFilters,
-): IncidentView[] {
+): T[] {
   const query = filters.query.trim().toLocaleLowerCase();
   return incidents
     .filter(({ incident }) => {
@@ -97,22 +97,7 @@ export function filterAndSortIncidents(
     );
 }
 
-export function incidentIsStale(
-  incident: IncidentView,
-  now: Date,
-  thresholdMs = 30 * 60 * 1000,
-) {
-  const observed = Date.parse(
-    incident.incident.last_alert_at ?? incident.incident.updated_at,
-  );
-  return Number.isFinite(observed) && now.getTime() - observed > thresholdMs;
-}
-
-export function latestDiagnosisIsPartial(incident: IncidentView) {
-  return incident.diagnosis_revisions.at(-1)?.partial ?? false;
-}
-
-export function incidentOwnerOptions(incidents: IncidentView[]) {
+export function incidentOwnerOptions(incidents: IncidentInboxRow[]) {
   return [
     ...new Set(
       incidents
@@ -157,7 +142,7 @@ export function diagnosisAttribution(
   };
 }
 
-function incidentSeverityRank(view: IncidentView) {
+function incidentSeverityRank(view: IncidentInboxRow) {
   return severityRank[view.incident.severity ?? "warning"];
 }
 

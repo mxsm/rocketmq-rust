@@ -231,7 +231,9 @@ pub fn plan_cq_ext_append(mapped_file_size: i32, wrote_position: i32, unit_size:
     }
 }
 
-/// Scans the complete CQExt prefix and returns its byte length.
+/// Returns the number of bytes traversed using positive, in-bounds CQExt lengths.
+/// Stops when a length field is incomplete, nonpositive, or points past the end
+/// of the slice. The scan skips payload decoding and minimum unit size checks.
 pub fn scan_cq_ext_recovery(bytes: &[u8]) -> usize {
     let mut offset = 0;
     while offset + 2 <= bytes.len() {

@@ -204,64 +204,23 @@ impl AssignmentRegistry {
         true
     }
 
-    pub(super) async fn reconcile_topic(&self, topic: &str, assigned: &HashSet<MessageQueue>) -> Vec<MessageQueue> {
-        let removed = {
-            let mut entries = self.entries.write().await;
-            let queues = entries
-                .keys()
-                .filter(|queue| queue.topic() == topic && !assigned.contains(*queue))
-                .cloned()
-                .collect::<Vec<_>>();
-            queues
-                .into_iter()
-                .filter_map(|queue| entries.remove(&queue).map(|entry| (queue, entry)))
-                .collect::<Vec<_>>()
-        };
-        for (_, entry) in &removed {
-            entry.retire();
-        }
-        shutdown_together(removed, ASSIGNMENT_TASK_SHUTDOWN_TIMEOUT)
-            .await
-            .into_iter()
-            .map(|(queue, _)| queue)
-            .collect()
+    pub(super) async fn reconcile_topic(&self, topic: &str, assigned: &HashSet<MessageQueue>) {
+        self.remove_matching(|queue| queue.topic() == topic && !assigned.contains(queue))
+            .await;
     }
 
-    pub(super) async fn reconcile_all(&self, assigned: &HashSet<MessageQueue>) -> Vec<MessageQueue> {
-        let removed = {
-            let mut entries = self.entries.write().await;
-            let queues = entries
-                .keys()
-                .filter(|queue| !assigned.contains(*queue))
-                .cloned()
-                .collect::<Vec<_>>();
-            queues
-                .into_iter()
-                .filter_map(|queue| entries.remove(&queue).map(|entry| (queue, entry)))
-                .collect::<Vec<_>>()
-        };
-        for (_, entry) in &removed {
-            entry.retire();
-        }
-        shutdown_together(removed, ASSIGNMENT_TASK_SHUTDOWN_TIMEOUT)
-            .await
-            .into_iter()
-            .map(|(queue, _)| queue)
-            .collect()
+    pub(super) async fn reconcile_all(&self, assigned: &HashSet<MessageQueue>) {
+        self.remove_matching(|queue| !assigned.contains(queue)).await;
     }
 
     pub(super) async fn remove_topic(&self, topic: &str) {
+        self.remove_matching(|queue| queue.topic() == topic).await;
+    }
+
+    async fn remove_matching(&self, matches: impl Fn(&MessageQueue) -> bool) {
         let removed = {
             let mut entries = self.entries.write().await;
-            let queues = entries
-                .keys()
-                .filter(|queue| queue.topic() == topic)
-                .cloned()
-                .collect::<Vec<_>>();
-            queues
-                .into_iter()
-                .filter_map(|queue| entries.remove(&queue).map(|entry| (queue, entry)))
-                .collect::<Vec<_>>()
+            entries.extract_if(|queue, _| matches(queue)).collect::<Vec<_>>()
         };
         for (_, entry) in &removed {
             entry.retire();

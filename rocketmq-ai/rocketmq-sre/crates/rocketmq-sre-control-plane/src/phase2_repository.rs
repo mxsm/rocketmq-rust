@@ -65,9 +65,36 @@ pub trait Phase2Repository: Clone + Send + Sync + 'static {
     async fn upsert_action_item(&self, item: &ActionItem) -> Result<(), ControlPlaneRequestFailure>;
 }
 
-impl Phase2Repository for PostgresRepository {
-    async fn store_alert(&self, event: &AlertEvent) -> Result<Uuid, ControlPlaneRequestFailure> {
-        let mut transaction = self.pool.begin().await?;
+// The occurrence writer has already compared the stream head. Keep the
+// legacy high-water mark available without using it as the v2 comparator.
+impl PostgresRepository {
+    pub(crate) async fn lock_alert_source(
+        transaction: &mut Transaction<'_, Postgres>,
+        event: &AlertEvent,
+    ) -> Result<(), ControlPlaneRequestFailure> {
+        let source = enum_value(&event.source)?;
+        // A concurrent first insert can hit the deterministic UUID primary
+        // key before PostgreSQL handles the scoped ON CONFLICT index. Lock
+        // the source identity even when there is no aggregate row to lock.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!(
+                "alert-source:{}:{}:{}:{}",
+                event.tenant_id, event.cluster_id, source, event.source_event_id
+            ))
+            .execute(&mut **transaction)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn store_alert_in(
+        transaction: &mut Transaction<'_, Postgres>,
+        event: &AlertEvent,
+        observation: Option<Uuid>,
+    ) -> Result<(Uuid, Option<i64>), ControlPlaneRequestFailure> {
+        let source = enum_value(&event.source)?;
+        if observation.is_none() {
+            Self::lock_alert_source(transaction, event).await?;
+        }
         let alert_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO alert_events (
                 id, tenant_id, cluster_id, source, source_event_id, fingerprint,
@@ -81,41 +108,48 @@ impl Phase2Repository for PostgresRepository {
              ON CONFLICT (tenant_id, cluster_id, source, source_event_id)
              DO UPDATE SET
                 fingerprint = CASE
-                    WHEN alert_events.last_sequence <= EXCLUDED.last_sequence
+                    WHEN $18 OR alert_events.last_sequence <= EXCLUDED.last_sequence
                     THEN EXCLUDED.fingerprint ELSE alert_events.fingerprint END,
                 correlation_key = CASE
-                    WHEN alert_events.last_sequence <= EXCLUDED.last_sequence
+                    WHEN $18 OR alert_events.last_sequence <= EXCLUDED.last_sequence
                     THEN EXCLUDED.correlation_key ELSE alert_events.correlation_key END,
                 affected_resource = CASE
-                    WHEN alert_events.last_sequence <= EXCLUDED.last_sequence
+                    WHEN $18 OR alert_events.last_sequence <= EXCLUDED.last_sequence
                     THEN EXCLUDED.affected_resource ELSE alert_events.affected_resource END,
                 symptom_family = CASE
-                    WHEN alert_events.last_sequence <= EXCLUDED.last_sequence
+                    WHEN $18 OR alert_events.last_sequence <= EXCLUDED.last_sequence
                     THEN EXCLUDED.symptom_family ELSE alert_events.symptom_family END,
                 severity = CASE
-                    WHEN alert_events.last_sequence <= EXCLUDED.last_sequence
+                    WHEN $18 OR alert_events.last_sequence <= EXCLUDED.last_sequence
                     THEN EXCLUDED.severity ELSE alert_events.severity END,
                 status = CASE
-                    WHEN alert_events.last_sequence <= EXCLUDED.last_sequence
+                    WHEN $18 OR alert_events.last_sequence <= EXCLUDED.last_sequence
                     THEN EXCLUDED.status ELSE alert_events.status END,
                 summary = CASE
-                    WHEN alert_events.last_sequence <= EXCLUDED.last_sequence
+                    WHEN $18 OR alert_events.last_sequence <= EXCLUDED.last_sequence
                     THEN EXCLUDED.summary ELSE alert_events.summary END,
                 labels = CASE
-                    WHEN alert_events.last_sequence <= EXCLUDED.last_sequence
+                    WHEN $18 OR alert_events.last_sequence <= EXCLUDED.last_sequence
                     THEN EXCLUDED.labels ELSE alert_events.labels END,
                 evidence_ids = CASE
-                    WHEN alert_events.last_sequence <= EXCLUDED.last_sequence
+                    WHEN $18 OR alert_events.last_sequence <= EXCLUDED.last_sequence
                     THEN EXCLUDED.evidence_ids ELSE alert_events.evidence_ids END,
                 last_sequence = GREATEST(alert_events.last_sequence, EXCLUDED.last_sequence),
                 last_occurred_at = GREATEST(alert_events.last_occurred_at, EXCLUDED.last_occurred_at),
                 received_at = GREATEST(alert_events.received_at, EXCLUDED.received_at)
+             WHERE NOT (
+                 (alert_events.affected_resource->>'kind' = 'consumer_group'
+                     AND position('/' in alert_events.affected_resource->>'key') > 0)
+                 OR (EXCLUDED.affected_resource->>'kind' = 'consumer_group'
+                     AND position('/' in EXCLUDED.affected_resource->>'key') > 0)
+             ) OR (alert_events.affected_resource->>'kind' = EXCLUDED.affected_resource->>'kind'
+                AND alert_events.affected_resource->>'key' = EXCLUDED.affected_resource->>'key')
              RETURNING id",
         )
         .bind(event.id.as_uuid())
         .bind(event.tenant_id.as_uuid())
         .bind(event.cluster_id.as_uuid())
-        .bind(enum_value(&event.source)?)
+        .bind(source)
         .bind(&event.source_event_id)
         .bind(&event.fingerprint)
         .bind(json_value(&event.correlation_key)?)
@@ -131,16 +165,36 @@ impl Phase2Repository for PostgresRepository {
         })?)
         .bind(event.occurred_at)
         .bind(event.received_at)
-        .fetch_one(&mut *transaction)
-        .await?;
+        .bind(observation.is_some())
+        .fetch_optional(&mut **transaction)
+        .await?
+        .ok_or_else(|| {
+            ControlPlaneRequestFailure::validation(
+                "conflicting_alert_target",
+                "the source event is already bound to a different resource",
+            )
+        })?;
 
-        let occurrence_id = format!("{}:{}", event.source_event_id, event.sequence);
-        let occurrence_inserted = sqlx::query(
+        let occurrence_id = match observation {
+            Some(id) => format!("occurrence:{id}"),
+            None => format!("{}:{}", event.source_event_id, event.sequence),
+        };
+        let sequence = Self::append_alert_occurrence(transaction, event, alert_id, occurrence_id).await?;
+        Ok((alert_id, sequence))
+    }
+
+    pub(crate) async fn append_alert_occurrence(
+        transaction: &mut Transaction<'_, Postgres>,
+        event: &AlertEvent,
+        alert_id: Uuid,
+        occurrence_id: String,
+    ) -> Result<Option<i64>, ControlPlaneRequestFailure> {
+        let sequence_id = sqlx::query_scalar::<_, i64>(
             "INSERT INTO alert_occurrences (
                 alert_id, source_occurrence_id, status, severity,
                 evidence_ids, occurred_at, received_at
              ) VALUES ($1, $2, $3, $4, $5, $6, $7)
-             ON CONFLICT (alert_id, source_occurrence_id) DO NOTHING",
+             ON CONFLICT (alert_id, source_occurrence_id) DO NOTHING RETURNING sequence_id",
         )
         .bind(alert_id)
         .bind(occurrence_id)
@@ -149,20 +203,26 @@ impl Phase2Repository for PostgresRepository {
         .bind(event.evidence_ids.iter().map(|id| id.as_uuid()).collect::<Vec<_>>())
         .bind(event.occurred_at)
         .bind(event.received_at)
-        .execute(&mut *transaction)
-        .await?
-        .rows_affected()
-            == 1;
-        if occurrence_inserted {
+        .fetch_optional(&mut **transaction)
+        .await?;
+        if sequence_id.is_some() {
             sqlx::query(
                 "UPDATE alert_events
                  SET occurrence_count = occurrence_count + 1
                  WHERE id = $1",
             )
             .bind(alert_id)
-            .execute(&mut *transaction)
+            .execute(&mut **transaction)
             .await?;
         }
+        Ok(sequence_id)
+    }
+}
+
+impl Phase2Repository for PostgresRepository {
+    async fn store_alert(&self, event: &AlertEvent) -> Result<Uuid, ControlPlaneRequestFailure> {
+        let mut transaction = self.pool.begin().await?;
+        let (alert_id, _) = Self::store_alert_in(&mut transaction, event, None).await?;
         transaction.commit().await?;
         Ok(alert_id)
     }

@@ -38,20 +38,27 @@ use super::model::AlertIngestionReceipt;
 use super::model::AlertmanagerAlert;
 use super::model::AlertmanagerWebhook;
 use super::model::ClusterIncidentHealth;
+use super::model::CorrelationResult;
 use super::model::IncidentNoteRequest;
 use super::model::IncidentTopologyView;
 use super::model::IntegrationEventRequest;
 use super::model::NotificationTestRequest;
 use super::model::NotificationTestResponse;
-use super::model::StoredAlert;
 use super::model::resource_kind_name;
+use super::repository::CorrelationOrigin;
 use crate::ControlPlaneError;
 use crate::ControlPlaneRequestFailure;
+#[cfg(test)]
 use crate::Phase2Repository;
 use crate::PostgresRepository;
 use crate::auth::AuthContext;
+use crate::workflow::AlertEntry;
+use crate::workflow::ExistingAlertEntry;
+use crate::workflow::UnifiedEventEntryResult;
 use crate::workflow::WorkflowService;
 use crate::workflow::WorkflowStreamEvent;
+
+mod target;
 
 const DEFAULT_PUBLIC_BASE_URL: &str = "http://localhost:3004";
 
@@ -100,9 +107,13 @@ impl AlertingService {
         }
         let received_at = Utc::now();
         let mut receipts = Vec::with_capacity(webhook.alerts.len());
+        let mut shadow = occurrence::shadow::Batch::default();
         for alert in &webhook.alerts {
             let event = normalize_alertmanager(auth, webhook, alert, received_at)?;
-            receipts.push(self.persist_and_correlate(auth, event, correlation_id).await?);
+            receipts.push(
+                self.persist_and_correlate(auth, event, correlation_id, Some((webhook, alert)), &mut shadow)
+                    .await?,
+            );
         }
         Ok(receipts)
     }
@@ -121,7 +132,14 @@ impl AlertingService {
             ));
         }
         let event = normalize_integration_event(auth, request)?;
-        self.persist_and_correlate(auth, event, correlation_id).await
+        self.persist_and_correlate(
+            auth,
+            event,
+            correlation_id,
+            None,
+            &mut occurrence::shadow::Batch::default(),
+        )
+        .await
     }
 
     pub(crate) async fn ingest_unified_alert_event(
@@ -129,16 +147,28 @@ impl AlertingService {
         auth: &AuthContext,
         request: &IntegrationEventRequest,
         correlation_id: CorrelationId,
-    ) -> Result<AlertIngestionReceipt, ControlPlaneRequestFailure> {
+        entry: &AlertEntry<'_>,
+    ) -> Result<UnifiedEventEntryResult, ControlPlaneRequestFailure> {
         request.validate_unified_alert()?;
-        if !auth.clusters.contains(&request.cluster_id) {
-            return Err(ControlPlaneRequestFailure::forbidden(
-                "cluster_not_allowed",
-                "unified alert cluster is outside the authenticated scope",
-            ));
-        }
         let event = normalize_integration_event(auth, request)?;
-        self.persist_and_correlate(auth, event, correlation_id).await
+        let mut tx = self.repository.pool.begin().await?;
+        occurrence::atomic::require_legacy(&mut tx, auth, &event).await?;
+        match entry.lock(&mut tx, auth).await? {
+            Some(ExistingAlertEntry::Legacy(result)) => {
+                tx.commit().await?;
+                return Ok(result);
+            }
+            Some(ExistingAlertEntry::Occurrence { .. }) => return Err(occurrence::atomic::incompatible()),
+            None => {}
+        }
+        let (alert_id, result) = self.legacy_in(&mut tx, auth, &event, correlation_id).await?;
+        let linked = entry.link(&mut tx, auth, result.incident_id, correlation_id).await?;
+        tx.commit().await?;
+        self.publish_link(&event, alert_id, &result, correlation_id);
+        occurrence::shadow::Batch::default()
+            .observe(&self.repository, &event, alert_id.as_uuid(), result.incident_id, None)
+            .await;
+        Ok(linked)
     }
 
     pub(crate) async fn timeline(
@@ -214,39 +244,44 @@ impl AlertingService {
         })
     }
 
-    async fn persist_and_correlate(
+    async fn legacy_in(
         &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         auth: &AuthContext,
-        event: AlertEvent,
+        event: &AlertEvent,
         correlation_id: CorrelationId,
-    ) -> Result<AlertIngestionReceipt, ControlPlaneRequestFailure> {
-        let alert_id = self.repository.store_alert(&event).await?;
-        let stored = StoredAlert {
+    ) -> Result<(AlertEventId, CorrelationResult), ControlPlaneRequestFailure> {
+        let (id, _) = PostgresRepository::store_alert_in(tx, event, None).await?;
+        let alert_id = AlertEventId::from_uuid(id);
+        let result = PostgresRepository::correlate_alert_in(
+            tx,
+            auth,
             event,
-            persisted_id: AlertEventId::from_uuid(alert_id),
-        };
-        let result = self
-            .repository
-            .correlate_alert(
-                auth,
-                &stored.event,
-                stored.persisted_id,
-                correlation_id,
-                &self.public_base_url,
-            )
-            .await?;
-        self.repository
-            .append_latest_health_to_incident(auth, stored.event.cluster_id, result.incident_id, correlation_id)
-            .await?;
+            alert_id,
+            correlation_id,
+            &self.public_base_url,
+            CorrelationOrigin::Legacy,
+        )
+        .await?;
+        Ok((alert_id, result))
+    }
+
+    fn publish_link(
+        &self,
+        event: &AlertEvent,
+        alert_id: AlertEventId,
+        result: &CorrelationResult,
+        correlation_id: CorrelationId,
+    ) {
         self.workflow.publish_external(WorkflowStreamEvent {
-            tenant_id: stored.event.tenant_id,
-            cluster_id: stored.event.cluster_id,
+            tenant_id: event.tenant_id,
+            cluster_id: event.cluster_id,
             aggregate_type: "incident",
             aggregate_id: result.incident_id.to_string(),
             event_type: "incident_alert_correlated",
             payload: json!({
                 "incident_id": result.incident_id,
-                "alert_id": stored.persisted_id,
+                "alert_id": alert_id,
                 "created": result.created,
                 "recurrence": result.recurrence,
                 "occurrence_count": result.occurrence_count,
@@ -254,12 +289,31 @@ impl AlertingService {
                 "severity": result.severity,
             }),
             correlation_id,
-            occurred_at: stored.event.received_at,
+            occurred_at: event.received_at,
         });
+    }
+
+    async fn persist_and_correlate(
+        &self,
+        auth: &AuthContext,
+        event: AlertEvent,
+        correlation_id: CorrelationId,
+        origin: Option<(&AlertmanagerWebhook, &AlertmanagerAlert)>,
+        shadow: &mut occurrence::shadow::Batch,
+    ) -> Result<AlertIngestionReceipt, ControlPlaneRequestFailure> {
+        let mut tx = self.repository.pool.begin().await?;
+        occurrence::atomic::require_legacy(&mut tx, auth, &event).await?;
+        let (alert_id, result) = self.legacy_in(&mut tx, auth, &event, correlation_id).await?;
+        tx.commit().await?;
+        self.publish_link(&event, alert_id, &result, correlation_id);
+        // Comparison failure cannot invalidate a committed legacy receipt.
+        shadow
+            .observe(&self.repository, &event, alert_id.as_uuid(), result.incident_id, origin)
+            .await;
         Ok(AlertIngestionReceipt {
             schema_version: "rocketmq-sre.alert-ingestion.v1",
             incident_id: result.incident_id,
-            alert_ids: vec![stored.persisted_id],
+            alert_ids: vec![alert_id],
             created: result.created,
             recurrence: result.recurrence,
             occurrence_count: result.occurrence_count,
@@ -271,7 +325,7 @@ impl AlertingService {
     }
 }
 
-fn normalize_alertmanager(
+pub(super) fn normalize_alertmanager(
     auth: &AuthContext,
     webhook: &AlertmanagerWebhook,
     alert: &AlertmanagerAlert,
@@ -282,24 +336,27 @@ fn normalize_alertmanager(
     let alert_name = labels
         .get("alertname")
         .ok_or_else(|| ControlPlaneRequestFailure::validation("invalid_alert_schema", "alertname is required"))?;
-    let resource_kind = labels
-        .get("rocketmq_resource_kind")
-        .or_else(|| labels.get("resource_kind"))
-        .map(|value| parse_resource_kind(value))
-        .transpose()?
-        .or_else(|| infer_resource_kind(&labels))
-        .unwrap_or(ResourceKind::Cluster);
-    let resource_key = labels
-        .get("rocketmq_resource_key")
-        .or_else(|| labels.get("resource_key"))
-        .or_else(|| inferred_resource_key(resource_kind, &labels))
-        .cloned()
-        .unwrap_or_else(|| webhook.cluster_id.to_string());
-    validate_identity("resource key", &resource_key, 512)?;
     let symptom_family = labels
         .get("symptom_family")
         .map_or_else(|| normalize_identifier(alert_name), |value| normalize_identifier(value));
     validate_identity("symptom family", &symptom_family, 128)?;
+    let (resource_kind, resource_key) = target::alertmanager(webhook, alert, &labels, &symptom_family)?;
+    validate_identity("resource key", &resource_key, 512)?;
+    let display_key = if resource_kind == ResourceKind::Cluster
+        && !labels.contains_key("rocketmq_resource_key")
+        && !labels.contains_key("resource_key")
+        && !labels.contains_key("cluster")
+    {
+        "cluster"
+    } else {
+        resource_key.as_str()
+    };
+    let summary = format!(
+        "{} on {}:{}",
+        normalize_display(alert_name),
+        resource_kind_name(resource_kind),
+        display_key
+    );
     let source_event_id = if alert.fingerprint.trim().is_empty() {
         format!(
             "sha256:{}",
@@ -338,16 +395,7 @@ fn normalize_alertmanager(
         symptom_family,
         parse_severity(labels.get("severity").map(String::as_str))?,
         status,
-        format!(
-            "{} on {}:{}",
-            normalize_display(alert_name),
-            resource_kind_name(resource_kind),
-            labels
-                .get("rocketmq_resource_key")
-                .or_else(|| labels.get("resource_key"))
-                .or_else(|| inferred_resource_key(resource_kind, &labels))
-                .map_or("cluster", String::as_str)
-        ),
+        summary,
         event_labels,
         Vec::new(),
         sequence,
@@ -360,6 +408,8 @@ fn normalize_integration_event(
     auth: &AuthContext,
     request: &IntegrationEventRequest,
 ) -> Result<AlertEvent, ControlPlaneRequestFailure> {
+    let symptom = normalize_identifier(&request.symptom_family);
+    target::validate_integration(request, &symptom)?;
     let summary = if safe_summary(&request.summary) {
         request.summary.trim().to_owned()
     } else {
@@ -378,7 +428,7 @@ fn normalize_integration_event(
         request.resource_kind,
         request.resource_key.clone(),
         request.display_name.clone(),
-        normalize_identifier(&request.symptom_family),
+        symptom,
         request.severity,
         request.status,
         summary,
@@ -678,6 +728,8 @@ const fn alert_status_name(status: AlertStatus) -> &'static str {
     }
 }
 
+mod occurrence;
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -718,6 +770,7 @@ mod tests {
                 summary: "broker unavailable".into(),
                 labels: BTreeMap::new(),
                 evidence_ids: Vec::new(),
+                starts_at: None,
                 sequence: 1,
                 occurred_at: Utc::now(),
             };

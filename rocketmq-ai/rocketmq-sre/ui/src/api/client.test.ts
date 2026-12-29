@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import receipts from "../../../tests/fixtures/diagnosis/receipts.v1.json";
 
 import {
   ConversationSseDecoder,
@@ -9,6 +10,174 @@ import {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+it("reads regional fleet quality with the caller's abort signal", async () => {
+  const send = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ clusters: [] }));
+  const signal = new AbortController().signal;
+  await createHttpSreApi().getFleetHealthQuality("cn/shanghai", signal);
+  expect(send).toHaveBeenCalledWith(
+    "/v1/fleet/health/quality?region=cn%2Fshanghai",
+    expect.objectContaining({ method: "GET", signal }),
+  );
+});
+
+describe("incident diagnosis receipts", () => {
+  const { synchronous, queued, unknownVersion, inconclusive, partial } = receipts;
+  const { incident_id: id, revision } = synchronous;
+
+  it.each([synchronous, queued, inconclusive, partial])(
+    "recognizes $schema_version through the scoped POST",
+    async (receipt) => {
+      const send = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(receipt));
+      const signal = new AbortController().signal;
+      await expect(createHttpSreApi().diagnoseIncident(id, signal)).resolves.toEqual(receipt);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(
+        `/v1/incidents/${id}/diagnose`,
+        expect.objectContaining({ method: "POST", body: "{}", signal }),
+      );
+    },
+  );
+
+  it.each([
+    ["unknown version", unknownVersion],
+    ["wrong incident", { ...synchronous, incident_id: revision.id }],
+    ["other revision owner", { ...synchronous, revision: { ...revision, incident_id: revision.id } }],
+    ["other queued incident", { ...queued, incident_id: revision.id }],
+    ["missing budget field", { ...synchronous, budget: { ...synchronous.budget, tool_calls_used: undefined } }],
+    ["absent revision id", { ...synchronous, revision: { ...revision, id: undefined } }],
+    ["invalid revision", { ...synchronous, revision: { ...revision, revision: 0 } }],
+    ["invalid time", { ...synchronous, revision: { ...revision, created_at: "2026" } }],
+    ["extra field", { ...queued, extra: true }],
+    ["unknown mode", { ...synchronous, mode: "unknown" }],
+    ["ambiguous completion", { ...synchronous, status: "queued" }],
+    ["ambiguous dispatch", { ...queued, revision }],
+    ["invalid dispatch", { ...queued, status: "completed" }],
+    ["missing correlation", { ...queued, correlation_id: null }],
+    ["executable response", { ...synchronous, execution_eligible: true }],
+    ["empty response", null],
+  ])("rejects %s without replaying the POST", async (_, receipt) => {
+    const send = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(receipt));
+    await expect(createHttpSreApi().diagnoseIncident(id)).rejects.toMatchObject({
+      status: 502, code: "invalid_diagnosis_receipt",
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry a lost response or conceal an authorization failure", async () => {
+    const send = vi.spyOn(globalThis, "fetch")
+      .mockRejectedValueOnce(new TypeError("network interrupted"))
+      .mockResolvedValueOnce(Response.json(receipts.forbidden, { status: 403 }));
+    const api = createHttpSreApi();
+    await expect(api.diagnoseIncident(id)).rejects.toThrow("network interrupted");
+    expect(send).toHaveBeenCalledTimes(1);
+    await expect(api.diagnoseIncident(id)).rejects.toMatchObject({ status: 403 });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("incident pagination", () => {
+  it("keeps duty scope, time and cursor protocol separate from the legacy lists", async () => {
+    const request = {
+      cluster_id: "10000000-0000-4000-8000-000000000001", mode: "absolute", history: true, view: "incidents",
+      owner: "ops/team+1", status: "resolved", resource: "topic/a+b", severity: "critical",
+      from: "2026-12-26T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z",
+      cursor: "dq1.20000000-0000-4000-8000-000000000001",
+    } as const;
+    const response = {
+      schema_version: "rocketmq-sre.duty-queue.v1", mode: request.mode, view: request.view, history: true,
+      cluster_id: request.cluster_id, window_start: request.from, window_end: request.to, observed_at: request.to,
+      expires_at: "2026-12-27T00:02:00.000Z", partial: false, warnings: [], counts: [], items: [],
+      first_cursor: request.cursor, incidents_cursor: request.cursor, next_cursor: null,
+    };
+    const http = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(response));
+    const read = createHttpSreApi().listDutyQueue!;
+    const signal = new AbortController().signal;
+    const extra = { ...request, tenant_id: "untrusted", subject: "untrusted" };
+    await expect(read(extra, signal)).resolves.toEqual(response);
+    const url = new URL(String(http.mock.calls[0][0]), "http://localhost");
+    expect(url.pathname).toBe("/v1/operations/duty-queue");
+    expect(Object.fromEntries(url.searchParams)).toEqual({ ...request, history: "true" });
+    expect(http.mock.calls[0][1]?.signal).toBe(signal);
+    for (const invalid of [{ cursor: "duty.page" }, { limit: 201 }, { from: undefined }, { compare: true }]) {
+      await expect(read({ ...request, ...invalid })).rejects.toMatchObject({ status: 400 });
+    }
+    expect(http).toHaveBeenCalledTimes(1);
+    const probe = { ...request, mode: "follow" as const, from: undefined, to: undefined, compare: true };
+    await expect(read({ ...probe, cursor: undefined })).rejects.toMatchObject({ status: 400 });
+    http.mockResolvedValueOnce(Response.json({ ...response, mode: "follow", has_updates: false }));
+    await expect(read(probe)).resolves.toMatchObject({ has_updates: false });
+    const parameters = new URL(String(http.mock.calls[1][0]), "http://localhost").searchParams;
+    expect(parameters.get("cursor")).toBe(request.cursor);
+    expect(parameters.get("compare")).toBe("true");
+    const live = {
+      ...probe, status: undefined, history: false, compare: false, cursor: undefined, preserve_cursor: request.cursor,
+    };
+    for (const invalid of [{ cursor: request.cursor }, { history: true }, { compare: true }, { preserve_cursor: "bad" }]) {
+      await expect(read({ ...live, ...invalid })).rejects.toMatchObject({ status: 400 });
+    }
+    http.mockResolvedValueOnce(Response.json({ ...response, mode: "follow", history: false }));
+    await read(live);
+    const tool = new URL(String(http.mock.lastCall?.[0]), "http://localhost").searchParams;
+    expect(tool.get("preserve_cursor")).toBe(request.cursor);
+    expect(tool.has("cursor")).toBe(false);
+    for (const change of [{ cluster_id: "other" }, { mode: "all" }, { next_cursor: "legacy" }, { counts: null }, { has_updates: "yes" }]) {
+      http.mockResolvedValueOnce(Response.json({ ...response, ...change }));
+      await expect(read(request)).rejects.toMatchObject({ status: 502 });
+    }
+  });
+
+  it("reads scoped duty pages with opaque cursors and rejects mixed protocols", async () => {
+    const cursor = "duty.opaque+/=";
+    const page = {
+      schema_version: "rocketmq-sre.duty-incidents.v1",
+      items: [], first_cursor: "duty.start", next_cursor: cursor, partial: false, warnings: [],
+      observed_at: "2026-12-01T10:00:00Z", expires_at: "2026-12-01T10:05:00Z",
+    };
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify(page)),
+    );
+    const read = createHttpSreApi().listDutyIncidents!;
+    const { signal } = new AbortController();
+    expect(await read("cluster/id", signal)).toEqual(page);
+    await read("cluster/id", signal, { cursor, limit: 200 });
+    for (const options of [{ limit: 0 }, { limit: 201 }, { cursor: "legacy" }]) {
+      await expect(read("cluster/id", signal, options)).rejects.toMatchObject({ status: 400 });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const url = new URL(String(fetchMock.mock.calls[1][0]), "http://localhost");
+    expect(url.pathname).toBe("/v1/operations/duty-queue/incidents");
+    expect(Object.fromEntries(url.searchParams)).toEqual({ cluster_id: "cluster/id", cursor, limit: "200" });
+    expect(fetchMock.mock.calls[1][1]?.signal).toBe(signal);
+    page.next_cursor = "legacy";
+    await expect(read("cluster/id", signal)).rejects.toMatchObject({ status: 502 });
+    page.next_cursor = cursor;
+    page.first_cursor = "legacy";
+    await expect(read("cluster/id", signal)).rejects.toMatchObject({ status: 502 });
+    page.first_cursor = "duty.start";
+    page.schema_version = "invalid";
+    await expect(read("cluster/id", signal)).rejects.toMatchObject({ status: 502 });
+  });
+
+  it("keeps the legacy query and forwards only explicit page options", async () => {
+    const cursor = "67fda870-8e3f-45e5-9a7d-05b17f92e061";
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify({
+        items: [], next_cursor: cursor, partial: true, warnings: [], observed_at: "2026-12-01T10:00:00Z",
+      })),
+    );
+    const api = createHttpSreApi();
+    const { signal } = new AbortController();
+    const first = await api.listIncidents("cluster/id", signal);
+    expect(first).toMatchObject({ next_cursor: cursor, partial: true });
+    await api.listIncidents("cluster/id", signal, { cursor, limit: 50 });
+    const urls = fetchMock.mock.calls.map(([input]) => new URL(String(input), "http://localhost"));
+    expect(urls[0].pathname).toBe("/v1/incidents");
+    expect(Object.fromEntries(urls[0].searchParams)).toEqual({ cluster_id: "cluster/id" });
+    expect(Object.fromEntries(urls[1].searchParams)).toEqual({ cluster_id: "cluster/id", cursor, limit: "50" });
+    expect(fetchMock.mock.calls.every(([, init]) => init?.signal === signal)).toBe(true);
+  });
 });
 
 describe("stateLabel", () => {

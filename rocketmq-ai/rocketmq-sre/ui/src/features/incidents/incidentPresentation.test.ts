@@ -8,10 +8,9 @@ import type {
 import {
   diagnosisAttribution,
   filterAndSortIncidents,
-  incidentIsStale,
   incidentOwnerOptions,
-  latestDiagnosisIsPartial,
 } from "./incidentPresentation";
+import { incidentQuality, summaryQuality } from "./incidentQuality";
 
 describe("incident presentation", () => {
   it("filters inbox fields and sorts the highest severity first", () => {
@@ -32,7 +31,7 @@ describe("incident presentation", () => {
     expect(incidentOwnerOptions(incidents)).toEqual(["team-a"]);
   });
 
-  it("marks stale and partial incidents explicitly", () => {
+  it("keeps real diagnosis flags but never infers freshness from the event or alert", () => {
     const view = incident(
       "warning",
       "team-a",
@@ -40,10 +39,32 @@ describe("incident presentation", () => {
       true,
     );
 
-    expect(
-      incidentIsStale(view, new Date("2026-07-27T09:00:01Z")),
-    ).toBe(true);
-    expect(latestDiagnosisIsPartial(view)).toBe(true);
+    view.incident.last_alert_at = "2026-07-27T09:00:00Z";
+    const now = Date.parse("2026-07-27T09:00:01Z");
+    expect(incidentQuality(view, now)).toMatchObject({
+      revisions: null, partial: true, stale: null, coveragePartial: null,
+    });
+    expect(incidentQuality({ ...view, diagnosis_revisions: [] }, now)).toMatchObject({
+      revisions: null, partial: null, stale: null, gaps: ["summary_missing"],
+    });
+  });
+
+  it("separates coverage, revision count and diagnosis flags through the inclusive evidence deadline", () => {
+    const summary = {
+      revision_count: 2, latest_diagnosis_partial: false, source_gaps: ["incomplete_evidence"],
+      observed_at: "2026-07-27T09:00:00Z", valid_until: "2026-07-27T09:05:00Z",
+    };
+    const end = Date.parse(summary.valid_until);
+    expect(summaryQuality(summary, end)).toMatchObject({
+      revisions: 2, partial: false, stale: false, coveragePartial: true,
+    });
+    expect(summaryQuality(summary, end + 1)).toMatchObject({
+      revisions: null, partial: null, stale: true, coveragePartial: true,
+    });
+    expect(summaryQuality({ ...summary, observed_at: null }, end).stale).toBeNull();
+    expect(summaryQuality({ ...summary, valid_until: null }, end).stale).toBeNull();
+    expect(summaryQuality({ ...summary, revision_count: -1 }, end).revisions).toBeNull();
+    expect(summaryQuality(summary, Date.parse(summary.observed_at) - 1).stale).toBeNull();
   });
 
   it("extracts pack, model/provider and missing evidence safely", () => {

@@ -835,9 +835,26 @@ pub(crate) fn capability_verification_test_state(
     repository: PostgresRepository,
 ) -> Result<AppState, ControlPlaneRequestFailure> {
     let token: Arc<str> = Arc::from("capability-verification-test-signing-key-at-least-32-bytes");
+    Ok(test_routers(repository, token)?.state)
+}
+
+/// Exercise the public routes without requiring an external development blob store.
+#[cfg(test)]
+pub(crate) fn public_test_router(
+    repository: PostgresRepository,
+    token: Arc<str>,
+) -> Result<Router, ControlPlaneRequestFailure> {
+    Ok(test_routers(repository, token)?.public)
+}
+
+#[cfg(test)]
+fn test_routers(
+    repository: PostgresRepository,
+    token: Arc<str>,
+) -> Result<ControlPlaneRouters, ControlPlaneRequestFailure> {
     let workflow = WorkflowService::new(repository.clone(), WorkflowEventBus::new(1024));
     let model = ModelGatewayService::disabled(repository.clone());
-    Ok(build_routers_with_auth(
+    build_routers_with_auth(
         repository,
         CapabilityDocuments::embedded()?,
         token.clone(),
@@ -850,8 +867,7 @@ pub(crate) fn capability_verification_test_state(
         model,
         workflow,
         None,
-    )?
-    .state)
+    )
 }
 
 /// Connects the production repository, binds the HTTP endpoint, and drains on
@@ -954,18 +970,41 @@ pub async fn run(
         )
         .map_err(ControlPlaneError::configuration_source)?;
     let workflow = WorkflowService::new(repository.clone(), WorkflowEventBus::new(1_024));
-    let notification_worker = NotificationOutboxWorker::new(repository.clone())?;
+    let duty_repository = repository.clone();
+    let mut expiry =
+        ScheduledTaskConfig::fixed_rate_no_overlap("duty-snapshot-expiry", std::time::Duration::from_secs(30));
+    expiry.initial_delay = std::time::Duration::from_secs(30);
+    expiry.max_run_time = Some(std::time::Duration::from_secs(10));
+    service_context
+        .scheduled_tasks("duty-snapshot-expiry")
+        .schedule(expiry, ScheduledExecutionPolicy::default(), move || {
+            let repo = duty_repository.clone();
+            async move {
+                if crate::workflow::duty::queue::sweep(&repo).await.is_err() {
+                    tracing::warn!(error_class = "source_unavailable", "duty snapshot sweep failed");
+                }
+            }
+        })
+        .map_err(ControlPlaneError::configuration_source)?;
+    let notification_worker =
+        NotificationOutboxWorker::new(repository.clone())?.with_concurrency(config.notification_concurrency());
+    // Stop admission as soon as public shutdown starts, even while Axum
+    // drains requests. The parent waits for any active deliveries to settle.
+    let stop_notifications = service_context.task_group().cancellation_token().child_token();
+    let notification_shutdown = stop_notifications.clone();
     let integration_worker = IntegrationOutboxWorker::new(repository.clone())?;
     let notification_tasks = service_context.scheduled_tasks("notification-outbox");
     let mut notification_schedule =
         ScheduledTaskConfig::fixed_rate_no_overlap("phase2-notification-outbox", std::time::Duration::from_secs(5));
     notification_schedule.initial_delay = std::time::Duration::from_secs(2);
-    notification_schedule.max_run_time = Some(std::time::Duration::from_secs(20));
+    notification_schedule.max_run_time = Some(NotificationOutboxWorker::ROUND_TIMEOUT);
     notification_tasks
         .schedule(notification_schedule, ScheduledExecutionPolicy::default(), move || {
+            let deadline = tokio::time::Instant::now() + NotificationOutboxWorker::ROUND_TIMEOUT;
             let worker = notification_worker.clone();
+            let shutdown = notification_shutdown.clone();
             async move {
-                worker.run_due().await;
+                worker.run_until_stopped(deadline, || shutdown.is_cancelled()).await;
             }
         })
         .map_err(ControlPlaneError::configuration_source)?;
@@ -1174,6 +1213,7 @@ pub async fn run(
                     }
                 }
             }
+            stop_notifications.cancel();
         })
         .await;
     service_context.task_group().cancel();

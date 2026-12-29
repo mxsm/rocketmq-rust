@@ -18,6 +18,7 @@ use rocketmq_sre_contracts::CorrelationId;
 use rocketmq_sre_contracts::DiagnosisRevision;
 use rocketmq_sre_contracts::DiagnosisRevisionId;
 use rocketmq_sre_contracts::EvidenceId;
+use rocketmq_sre_contracts::Incident;
 use rocketmq_sre_contracts::IncidentId;
 use rocketmq_sre_contracts::IncidentStatus;
 use rocketmq_sre_contracts::InspectionRunId;
@@ -52,13 +53,18 @@ use crate::auth::AuthContext;
 /// Persistent, read-only product workflow facade.
 #[derive(Clone)]
 pub(crate) struct WorkflowService {
+    pub(crate) duty: super::duty::DutyIncidents,
     repository: PostgresRepository,
     events: WorkflowEventBus,
 }
 
 impl WorkflowService {
     pub(crate) fn new(repository: PostgresRepository, events: WorkflowEventBus) -> Self {
-        Self { repository, events }
+        Self {
+            duty: super::duty::DutyIncidents::new(repository.clone()),
+            repository,
+            events,
+        }
     }
 
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<WorkflowStreamEvent> {
@@ -259,7 +265,7 @@ impl WorkflowService {
     pub(crate) async fn transition_incident(
         &self,
         auth: &AuthContext,
-        id: IncidentId,
+        expected: &Incident,
         next: IncidentStatus,
         reason: &str,
         correlation_id: CorrelationId,
@@ -267,19 +273,54 @@ impl WorkflowService {
         authorize_operator(auth)?;
         let view = self
             .repository
-            .transition_incident(auth, id, next, reason, correlation_id)
+            .transition_incident(auth, expected, next, reason, correlation_id)
             .await?;
         self.events.publish(WorkflowStreamEvent {
             tenant_id: auth.tenant_id,
             cluster_id: view.incident.cluster_id,
             aggregate_type: "incident",
-            aggregate_id: id.to_string(),
+            aggregate_id: expected.id.to_string(),
             event_type: "incident_status_changed",
             payload: json!({"status": next, "reason": reason}),
             correlation_id,
             occurred_at: Utc::now(),
         });
         Ok(view)
+    }
+
+    /// Reserve a bounded attempt without publishing a transient incident state.
+    /// A dropped request leaves the previous readable state and a short fence
+    /// against duplicate delivery. No SQL transaction spans a connector call.
+    pub(crate) async fn reserve_diagnosis(
+        &self,
+        auth: &AuthContext,
+        expected: &Incident,
+    ) -> Result<uuid::Uuid, ControlPlaneRequestFailure> {
+        authorize_operator(auth)?;
+        authorize_cluster(auth, expected.cluster_id)?;
+        let token = uuid::Uuid::new_v4();
+        let update = sqlx::query(
+            "UPDATE sre_incidents SET workflow_checkpoint = workflow_checkpoint || jsonb_build_object(
+                'diagnosis_token', $1::uuid, 'diagnosis_until', NOW() + INTERVAL '90 seconds',
+                'diagnosis_version', updated_at)
+             WHERE id=$2 AND tenant_id=$3 AND cluster_id=$4 AND updated_at=$5
+               AND status NOT IN ('resolved','escalated')
+               AND COALESCE((workflow_checkpoint->>'diagnosis_until')::timestamptz, '-infinity') <= NOW()",
+        )
+        .bind(token)
+        .bind(expected.id.as_uuid())
+        .bind(auth.tenant_id.as_uuid())
+        .bind(expected.cluster_id.as_uuid())
+        .bind(expected.updated_at)
+        .execute(&self.repository.pool)
+        .await?;
+        if update.rows_affected() != 1 {
+            return Err(ControlPlaneRequestFailure::conflict_code(
+                "capability_mismatch",
+                "incident has changed or diagnosis is already in progress",
+            ));
+        }
+        Ok(token)
     }
 
     #[allow(
@@ -290,6 +331,7 @@ impl WorkflowService {
         &self,
         auth: &AuthContext,
         incident_id: IncidentId,
+        token: uuid::Uuid,
         status: IncidentStatus,
         rule_result: Value,
         hypotheses: Value,
@@ -305,6 +347,7 @@ impl WorkflowService {
             .persist_diagnosis_revision(
                 auth,
                 incident_id,
+                Some(token),
                 status,
                 rule_result,
                 hypotheses,

@@ -19,6 +19,7 @@ mod conversation_repository;
 #[cfg(test)]
 mod conversation_repository_tests;
 mod diagnosis_confirmation;
+pub(crate) mod duty;
 mod event_entry_model;
 mod event_entry_repository;
 #[cfg(test)]
@@ -44,6 +45,8 @@ use event_entry_model::EventEntryWorkflowTarget;
 pub(crate) use event_entry_model::UnifiedEventEntryRequest;
 pub(crate) use event_entry_model::UnifiedEventEntryResult;
 use event_entry_model::UnifiedEventPayload;
+pub(crate) use event_entry_repository::AlertEntry;
+pub(crate) use event_entry_repository::ExistingAlertEntry;
 pub(crate) use event_entry_service::UnifiedEventEntryService;
 pub(crate) use events::WorkflowEventBus;
 pub(crate) use events::WorkflowStreamEvent;

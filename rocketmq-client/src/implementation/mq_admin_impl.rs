@@ -344,6 +344,26 @@ impl MQAdminImpl {
         )))
     }
 
+    async fn resolve_queue_broker(
+        client: &MQClientInstance,
+        mq: &MessageQueue,
+    ) -> crate::ClientResult<(Arc<MQClientAPIImpl>, CheetahString)> {
+        let broker_name = client.get_broker_name_from_message_queue(mq).await;
+        let mut broker_addr = client.find_broker_address_in_publish(broker_name.as_ref());
+        if broker_addr.is_none() {
+            client.update_topic_route_info_from_name_server_topic(mq.topic()).await;
+            let broker_name = client.get_broker_name_from_message_queue(mq).await;
+            broker_addr = client.find_broker_address_in_publish(broker_name.as_ref());
+        }
+        let broker_addr =
+            broker_addr.ok_or_else(|| mq_client_err!(format!("The broker[{}] not exist", mq.broker_name())))?;
+        let api = client
+            .mq_client_api_impl
+            .load_full()
+            .ok_or_else(|| ClientError::not_initialized("MQClientAPIImpl"))?;
+        Ok((api, broker_addr))
+    }
+
     /// Queries the maximum offset of the given message queue from the broker.
     ///
     /// Retries the broker address lookup via the name server when it is not cached locally.
@@ -353,22 +373,8 @@ impl MQAdminImpl {
     /// Returns an error if the broker address cannot be resolved or the remote call fails.
     pub async fn max_offset(&self, mq: &MessageQueue) -> crate::ClientResult<i64> {
         let client = self.client()?;
-        let broker_name = client.get_broker_name_from_message_queue(mq).await;
-        let mut broker_addr = client.find_broker_address_in_publish(broker_name.as_ref());
-        if broker_addr.is_none() {
-            client.update_topic_route_info_from_name_server_topic(mq.topic()).await;
-            let broker_name = client.get_broker_name_from_message_queue(mq).await;
-            broker_addr = client.find_broker_address_in_publish(broker_name.as_ref());
-        }
-        if let Some(ref broker_addr) = broker_addr {
-            return client
-                .mq_client_api_impl
-                .load_full()
-                .ok_or_else(|| ClientError::not_initialized("MQClientAPIImpl"))?
-                .get_max_offset(broker_addr, mq, self.timeout_millis)
-                .await;
-        }
-        Err(mq_client_err!(format!("The broker[{}] not exist", mq.broker_name())))
+        let (api, broker_addr) = Self::resolve_queue_broker(&client, mq).await?;
+        api.get_max_offset(&broker_addr, mq, self.timeout_millis).await
     }
 
     /// Searches for the queue offset whose store timestamp is closest to `timestamp`.
@@ -383,62 +389,22 @@ impl MQAdminImpl {
     pub async fn search_offset(&self, mq: &MessageQueue, timestamp: u64) -> crate::ClientResult<i64> {
         let timestamp = timestamp_to_java_long("searchOffset", timestamp)?;
         let client = self.client()?;
-        let broker_name = client.get_broker_name_from_message_queue(mq).await;
-        let mut broker_addr = client.find_broker_address_in_publish(broker_name.as_ref());
-        if broker_addr.is_none() {
-            client.update_topic_route_info_from_name_server_topic(mq.topic()).await;
-            let broker_name = client.get_broker_name_from_message_queue(mq).await;
-            broker_addr = client.find_broker_address_in_publish(broker_name.as_ref());
-        }
-        if let Some(ref broker_addr) = broker_addr {
-            return client
-                .mq_client_api_impl
-                .load_full()
-                .ok_or_else(|| ClientError::not_initialized("MQClientAPIImpl"))?
-                .search_offset_by_timestamp(broker_addr, mq, timestamp, BoundaryType::Lower, self.timeout_millis)
-                .await;
-        }
-        Err(mq_client_err!(format!("The broker[{}] not exist", mq.broker_name())))
+        let (api, broker_addr) = Self::resolve_queue_broker(&client, mq).await?;
+        api.search_offset_by_timestamp(&broker_addr, mq, timestamp, BoundaryType::Lower, self.timeout_millis)
+            .await
     }
 
     pub async fn min_offset(&self, mq: &MessageQueue) -> crate::ClientResult<i64> {
         let client = self.client()?;
-        let broker_name = client.get_broker_name_from_message_queue(mq).await;
-        let mut broker_addr = client.find_broker_address_in_publish(broker_name.as_ref());
-        if broker_addr.is_none() {
-            client.update_topic_route_info_from_name_server_topic(mq.topic()).await;
-            let broker_name = client.get_broker_name_from_message_queue(mq).await;
-            broker_addr = client.find_broker_address_in_publish(broker_name.as_ref());
-        }
-        if let Some(ref broker_addr) = broker_addr {
-            return client
-                .mq_client_api_impl
-                .load_full()
-                .ok_or_else(|| ClientError::not_initialized("MQClientAPIImpl"))?
-                .get_min_offset(broker_addr, mq, self.timeout_millis)
-                .await;
-        }
-        Err(mq_client_err!(format!("The broker[{}] not exist", mq.broker_name())))
+        let (api, broker_addr) = Self::resolve_queue_broker(&client, mq).await?;
+        api.get_min_offset(&broker_addr, mq, self.timeout_millis).await
     }
 
     pub async fn earliest_msg_store_time(&self, mq: &MessageQueue) -> crate::ClientResult<i64> {
         let client = self.client()?;
-        let broker_name = client.get_broker_name_from_message_queue(mq).await;
-        let mut broker_addr = client.find_broker_address_in_publish(broker_name.as_ref());
-        if broker_addr.is_none() {
-            client.update_topic_route_info_from_name_server_topic(mq.topic()).await;
-            let broker_name = client.get_broker_name_from_message_queue(mq).await;
-            broker_addr = client.find_broker_address_in_publish(broker_name.as_ref());
-        }
-        if let Some(ref broker_addr) = broker_addr {
-            return client
-                .mq_client_api_impl
-                .load_full()
-                .ok_or_else(|| ClientError::not_initialized("MQClientAPIImpl"))?
-                .get_earliest_msg_store_time(broker_addr, mq, self.timeout_millis)
-                .await;
-        }
-        Err(mq_client_err!(format!("The broker[{}] not exist", mq.broker_name())))
+        let (api, broker_addr) = Self::resolve_queue_broker(&client, mq).await?;
+        api.get_earliest_msg_store_time(&broker_addr, mq, self.timeout_millis)
+            .await
     }
 
     pub async fn view_message(&self, topic: &str, msg_id: &str) -> crate::ClientResult<StoredMessage> {

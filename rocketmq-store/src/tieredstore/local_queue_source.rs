@@ -12,18 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use bytes::Bytes;
+use bytes::BytesMut;
 use rocketmq_model::common::boundary_type::BoundaryType;
+use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::message::Properties;
+use rocketmq_protocol::message::frame::parse_frame;
 use rocketmq_store_local::consume_queue::root::clamp_consume_queue_offset;
 use rocketmq_tieredstore::dispatcher::local_source::LocalCqUnit;
 use rocketmq_tieredstore::dispatcher::local_source::LocalMessage;
 use rocketmq_tieredstore::dispatcher::local_source::LocalQueueRange;
 use rocketmq_tieredstore::dispatcher::local_source::LocalQueueSource;
+use rocketmq_tieredstore::dispatcher::local_source::LocalRecordReader;
 
-use crate::config::message_store_config::MessageStoreConfig;
-use crate::log_file::commit_log::check_message_and_return_size;
+use crate::base::select_result::SelectMappedBufferResult;
 use crate::log_file::commit_log::CommitLogReadHandle;
 use crate::queue::consume_queue_store::ConsumeQueueStoreTrait;
 use crate::queue::local_file_consume_queue_store::ConsumeQueueStore;
@@ -38,55 +42,13 @@ use crate::store_error::StoreOperation;
 pub(crate) struct StoreLocalQueueSource {
     queues: Arc<ConsumeQueueTable>,
     log: CommitLogReadHandle,
-    config: Arc<MessageStoreConfig>,
-    max_delay_level: i32,
-    delay_levels: Arc<BTreeMap<i32, i64>>,
 }
 
 impl StoreLocalQueueSource {
-    fn parse_index_message(
-        &self,
-        unit: &LocalCqUnit,
-        bytes: bytes::Bytes,
-        expected: Option<i64>,
-    ) -> Result<Option<LocalMessage>, StoreError> {
-        let request = check_message_and_return_size(
-            &mut bytes.clone(),
-            false,
-            false,
-            false,
-            &self.config,
-            self.max_delay_level,
-            &self.delay_levels,
-        );
-        if !request.success
-            || request.msg_size != unit.size
-            || expected.is_some_and(|offset| offset != request.commit_log_offset)
-        {
-            return Err(corrupt_record());
-        }
-        Ok(Some(LocalMessage {
-            unit: *unit,
-            store_timestamp: request.store_timestamp,
-            keys: (!request.keys.is_empty()).then(|| request.keys.to_string()),
-            uniq_key: request.uniq_key.map(|key| key.to_string()),
-            bytes,
-        }))
-    }
-
-    pub(crate) fn new(
-        queues: &ConsumeQueueStore,
-        log: CommitLogReadHandle,
-        config: Arc<MessageStoreConfig>,
-        max_delay_level: i32,
-        delay_levels: Arc<BTreeMap<i32, i64>>,
-    ) -> Self {
+    pub(crate) fn new(queues: &ConsumeQueueStore, log: CommitLogReadHandle) -> Self {
         Self {
             queues: queues.get_consume_queue_table(),
             log,
-            config,
-            max_delay_level,
-            delay_levels,
         }
     }
 
@@ -99,6 +61,103 @@ impl StoreLocalQueueSource {
 fn corrupt_record() -> StoreError {
     StoreError::new(&rocketmq_error::STORAGE_STATE_CORRUPTED, StoreOperation::Read)
         .in_component(StoreComponent::TieredStore)
+}
+
+/// Reads the index fields from a record. The dispatcher indexes no other
+/// property, so this skips the work of a full dispatch request.
+fn index_fields(unit: &LocalCqUnit, record: &[u8], expected: Option<i64>) -> Result<LocalMessage, StoreError> {
+    let (layout, meta) = parse_frame(record).map_err(|error| corrupt_record().with_source(error))?;
+    if meta.store_size != unit.size || expected.is_some_and(|offset| offset != meta.commit_log_offset) {
+        return Err(corrupt_record());
+    }
+    let properties = String::from_utf8_lossy(&record[layout.properties]);
+    let [keys, uniq_key] = Properties::get_all_from_text(
+        &properties,
+        [
+            MessageConst::PROPERTY_KEYS,
+            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
+        ],
+    )
+    .map(|value| value.map(str::to_owned));
+    Ok(LocalMessage {
+        unit: *unit,
+        store_timestamp: meta.store_timestamp,
+        keys,
+        uniq_key,
+        bytes: Bytes::new(),
+    })
+}
+
+/// How much of a mapped CommitLog file one view covers. Records of other queues lie in between.
+const VIEW_BYTES: usize = 1024 * 1024;
+
+/// Copies records out of one view of a CommitLog file at a time.
+struct ViewReader<'a> {
+    log: &'a CommitLogReadHandle,
+    end: i64,
+    view: Option<SelectMappedBufferResult>,
+    /// The last view borrowed a mapped file. Other views copy or read their whole range.
+    mapped: bool,
+}
+
+impl ViewReader<'_> {
+    /// Returns the position of the range in the current view.
+    fn position(&self, offset: i64, size: usize) -> Option<usize> {
+        let view = self.view.as_ref()?;
+        let position = usize::try_from((offset as u64).checked_sub(view.start_offset())?).ok()?;
+        (position.checked_add(size)? <= view.size() as usize).then_some(position)
+    }
+
+    fn move_to(&mut self, offset: i64, size: usize) -> Option<usize> {
+        // Release the previous file first.
+        self.view = None;
+        let page = usize::try_from(self.end.saturating_sub(offset)).unwrap_or_default();
+        let wanted = if self.mapped {
+            page.min(VIEW_BYTES).max(size)
+        } else {
+            size
+        };
+        // Reput's bounded selection reads the committed prefix without a
+        // page-residency probe. It may return a short tail, or redirect zero
+        // to the new first file after retirement. Neither belongs to this unit.
+        let view = self.log.get_data_bounded(offset, wanted)?;
+        if view.start_offset() != offset as u64 || (view.size() as usize) < size {
+            return None;
+        }
+        self.mapped = view.is_range_backed() && view.file_range().is_none();
+        self.view = Some(view);
+        Some(0)
+    }
+}
+
+impl LocalRecordReader for ViewReader<'_> {
+    fn append(&mut self, unit: &LocalCqUnit, log: &mut BytesMut) -> Result<Option<LocalMessage>, StoreError> {
+        let offset = unit.commit_log_offset;
+        if offset < 0 || unit.size <= 0 {
+            return Err(corrupt_record());
+        }
+        let end = offset.checked_add(i64::from(unit.size)).ok_or_else(corrupt_record)?;
+        let size = unit.size as usize;
+        let Some(position) = self.position(offset, size).or_else(|| self.move_to(offset, size)) else {
+            return Ok(None);
+        };
+        let Some(view) = &self.view else {
+            return Ok(None);
+        };
+        let start = log.len();
+        let bytes = view.try_get_buffer().map_err(|error| {
+            StoreError::new(&rocketmq_error::STORAGE_INTERNAL_FAILURE, StoreOperation::Read)
+                .in_component(StoreComponent::TieredStore)
+                .with_source(error)
+        })?;
+        log.extend_from_slice(bytes.get(position..position + size).ok_or_else(corrupt_record)?);
+        // Upload can wait for a group deadline or provider retry. Keeping
+        // this borrowed range alive would block a local rewrite or retirement.
+        if end >= self.end {
+            self.view = None;
+        }
+        index_fields(unit, &log[start..], Some(offset)).map(Some)
+    }
 }
 
 impl LocalQueueSource for StoreLocalQueueSource {
@@ -150,43 +209,28 @@ impl LocalQueueSource for StoreLocalQueueSource {
     }
 
     fn read_message(&self, unit: &LocalCqUnit) -> Result<Option<LocalMessage>, StoreError> {
-        let offset = unit.commit_log_offset;
-        if offset < 0 || unit.size <= 0 {
-            return Err(corrupt_record());
-        }
-        offset.checked_add(i64::from(unit.size)).ok_or_else(corrupt_record)?;
-        // Reput's bounded selection reads the committed prefix without a
-        // page-residency probe. It may return a short tail, or redirect zero
-        // to the new first file after retirement. Neither belongs to this unit.
-        let Some(selection) = self.log.get_data_bounded(offset, unit.size as usize) else {
-            return Ok(None);
-        };
-        if selection.start_offset() != offset as u64 || selection.size() != unit.size {
-            return Ok(None);
-        }
-        // Upload can wait for a group deadline or provider retry. Keeping
-        // this borrowed range alive would block a local rewrite or retirement.
-        let bytes = selection
-            .try_get_buffer()
-            .map(bytes::Bytes::copy_from_slice)
-            .map_err(|error| {
-                StoreError::new(&rocketmq_error::STORAGE_INTERNAL_FAILURE, StoreOperation::Read)
-                    .in_component(StoreComponent::TieredStore)
-                    .with_source(error)
-            })?;
-        drop(selection);
-        self.parse_index_message(unit, bytes, Some(offset))
+        let mut record = BytesMut::new();
+        let mut reader = self.open_reader(0);
+        Ok(reader.append(unit, &mut record)?.map(|message| LocalMessage {
+            bytes: record.freeze(),
+            ..message
+        }))
+    }
+
+    fn open_reader(&self, end: i64) -> Box<dyn LocalRecordReader + '_> {
+        Box::new(ViewReader {
+            log: &self.log,
+            end,
+            view: None,
+            mapped: false,
+        })
     }
 
     fn upload_limit(&self) -> i64 {
         self.log.get_flushed_where().min(self.log.get_confirm_offset())
     }
 
-    fn decode_index_message(
-        &self,
-        unit: &LocalCqUnit,
-        bytes: bytes::Bytes,
-    ) -> Result<Option<LocalMessage>, StoreError> {
+    fn decode_index_message(&self, unit: &LocalCqUnit, bytes: Bytes) -> Result<Option<LocalMessage>, StoreError> {
         // Earlier direct writers could store opaque history without index
         // fields. Only broker frames are input to the CommitLog parser.
         let magic = bytes
@@ -197,7 +241,8 @@ impl LocalQueueSource for StoreLocalQueueSource {
         {
             return Ok(None);
         }
-        self.parse_index_message(unit, bytes, None)
+        let message = index_fields(unit, &bytes, None)?;
+        Ok(Some(LocalMessage { bytes, ..message }))
     }
 
     fn offset_by_time(&self, topic: &str, queue_id: i32, timestamp_millis: i64) -> i64 {
@@ -217,10 +262,10 @@ impl LocalQueueSource for StoreLocalQueueSource {
 mod tests {
     use std::time::Duration;
 
-    use bytes::Bytes;
     use dashmap::DashMap;
     use parking_lot::Mutex;
     use rocketmq_store_local::commit_log::append::micro_batch::MicroBatchPolicy;
+    use rocketmq_store_local::mapped_file::MappedFile;
     use tempfile::TempDir;
     use tokio::sync::Notify;
 
@@ -230,6 +275,7 @@ mod tests {
     use crate::base::message_status_enum::PutMessageStatus;
     use crate::base::message_store_engine::MessageStoreEngine;
     use crate::config::flush_disk_type::FlushDiskType;
+    use crate::config::message_store_config::MessageStoreConfig;
     use crate::config::store_runtime_config::StoreRuntimeConfig;
     use crate::LocalFileMessageStore;
 
@@ -282,9 +328,7 @@ mod tests {
         store.add_dispatcher(capture.clone());
         store.start().await.unwrap();
         let log = store.get_commit_log().read_handle();
-        let max_delay = store.max_delay_level();
-        let levels = store.delay_level_table().clone();
-        let source = StoreLocalQueueSource::new(store.consume_queue_store_mut(), log, config, max_delay, levels);
+        let source = StoreLocalQueueSource::new(store.consume_queue_store_mut(), log);
         assert_eq!(source.queue_range(TOPIC, 0), None);
 
         for index in 0..count {
@@ -354,6 +398,13 @@ mod tests {
         assert_eq!(units.len(), 32);
         assert_eq!(requests.len(), units.len());
         assert!(units.last().unwrap().commit_log_offset >= i64::from(FILE_SIZE));
+        let mut group = BytesMut::from(&b"head"[..]);
+        let mut expected = group.to_vec();
+        let page_end = units
+            .last()
+            .map(|unit| unit.commit_log_offset + i64::from(unit.size))
+            .unwrap();
+        let mut reader = source.open_reader(page_end);
         for (index, (unit, request)) in units.iter().zip(requests).enumerate() {
             let message = source.read_message(unit).unwrap().unwrap();
             assert_eq!(message.unit.queue_offset, request.consume_queue_offset);
@@ -371,7 +422,78 @@ mod tests {
                 .get_message(request.commit_log_offset, request.msg_size)
                 .unwrap();
             assert_eq!(message.bytes.as_ref(), stored.get_buffer());
+            // A group takes the same records and fields without a buffer per record.
+            let appended = reader.append(unit, &mut group).unwrap().unwrap();
+            expected.extend_from_slice(stored.get_buffer());
+            assert!(appended.bytes.is_empty());
+            assert_eq!(
+                LocalMessage {
+                    bytes: message.bytes.clone(),
+                    ..appended
+                },
+                message
+            );
         }
+        assert_eq!(group, expected);
+        drop(reader);
+        store.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reader_holds_one_view_until_the_last_record_of_its_page() {
+        let root = TempDir::new().unwrap();
+        let (mut store, source, _) = populate(&root, 12).await;
+        let file = store.get_commit_log().last_mapped_file_for_testing().unwrap();
+        let leases = || file.lifecycle_snapshot().active_leases;
+        let idle = leases();
+        let units = source.read_units(TOPIC, 0, 0, 12).unwrap();
+        let end = |unit: &LocalCqUnit| unit.commit_log_offset + i64::from(unit.size);
+        let mut log = BytesMut::new();
+
+        let views = || file.get_mapped_byte_buffer_access_count_since_last_swap();
+        let before = views();
+        let mut held = Vec::new();
+        let mut reader = source.open_reader(end(&units[7]));
+        for unit in &units[..8] {
+            assert!(reader.append(unit, &mut log).unwrap().is_some());
+            held.push(leases() - idle);
+        }
+        drop(reader);
+        // The first view shows that the file is mapped, the second one covers the rest of the page.
+        assert_eq!(views() - before, 2);
+        let one = held[0];
+        assert!(one > 0);
+        assert_eq!(held, [one, one, one, one, one, one, one, 0]);
+
+        // A dropped reader releases a page that it did not finish.
+        let mut reader = source.open_reader(end(&units[7]));
+        assert!(reader.append(&units[0], &mut log).unwrap().is_some());
+        assert_eq!(leases() - idle, one);
+        drop(reader);
+        assert_eq!(leases(), idle);
+
+        // A caller that uses the source between two records passes zero.
+        let mut reader = source.open_reader(0);
+        for unit in &units[..3] {
+            assert!(reader.append(unit, &mut log).unwrap().is_some());
+            assert_eq!(leases(), idle);
+        }
+
+        // A view of the page does not vouch for units outside of it, before it, or cut short.
+        let mut reader = source.open_reader(end(&units[7]));
+        for index in [3, 4, 9, 2] {
+            let start = log.len();
+            let message = reader.append(&units[index], &mut log).unwrap().unwrap();
+            let expected = source.read_message(&units[index]).unwrap().unwrap();
+            assert_eq!(&log[start..], expected.bytes);
+            assert_eq!(message.keys, expected.keys);
+        }
+        let mut wrong = units[4];
+        wrong.size -= 1;
+        assert!(reader.append(&wrong, &mut log).is_err());
+        wrong.size = i32::try_from(source.log.get_max_offset()).unwrap();
+        assert!(reader.append(&wrong, &mut log).unwrap().is_none());
+        drop(reader);
         store.shutdown().await;
     }
 

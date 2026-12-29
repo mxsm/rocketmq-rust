@@ -722,11 +722,11 @@ impl BlockingExecutor {
 
     /// Queues one call for the resident listener threads and waits for its result.
     ///
-    /// Admission follows the shared lanes: the scope must be open, the queue
-    /// has `max_queue_depth` places, and a call still queued after
-    /// `queue_timeout` is failed when a thread takes it. The caller waits at
-    /// most `queue_timeout + task_timeout` from submission, or until its own
-    /// deadline; the listener runs to completion either way.
+    /// Ordinary admission requires an open scope and space in the bounded queue. The caller
+    /// waits until the effective admission deadline, or for `queue_timeout + task_timeout`
+    /// from submission if no deadline applies. A worker skips a queued call if its
+    /// queue deadline has passed or the result receiver is already closed. A caller
+    /// timeout cannot interrupt a listener that has started running.
     async fn run_listener<R>(
         &self,
         pool: &ListenerPool,

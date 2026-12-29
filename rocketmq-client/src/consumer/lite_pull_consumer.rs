@@ -307,8 +307,8 @@ pub trait AssignmentControl: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if the expression is blank, the consumer has already started, or
-    /// the subscription cannot be switched to manual assignment mode.
+    /// Returns an error if the tag expression is blank or invalid, the consumer has already
+    /// started, or the subscription cannot be switched to manual assignment mode.
     async fn set_sub_expression_for_assign(&self, topic: &str, sub_expression: &str) -> crate::ClientResult<()>;
 
     /// Seeks the fetch position of the specified [`MessageQueue`] to the given offset.
@@ -521,10 +521,10 @@ pub trait MessagePoll: Send + Sync {
     /// and applies the value directly.
     async fn set_consumer_timeout_millis_when_suspend(&self, timeout_millis: u64);
 
-    /// Returns the RPC timeout used by lite pull requests in milliseconds.
+    /// Returns the RPC timeout in milliseconds for pulls without the suspend flag.
     async fn consumer_pull_timeout_millis(&self) -> u64;
 
-    /// Sets the RPC timeout used by lite pull requests in milliseconds.
+    /// Sets the RPC timeout in milliseconds for pulls without the suspend flag.
     ///
     /// This follows Java `DefaultLitePullConsumer.setConsumerPullTimeoutMillis`
     /// and applies the value directly.
@@ -598,9 +598,10 @@ pub trait ConsumerOffsetControl: Send + Sync {
 
     /// Enables or disables automatic offset commit.
     ///
-    /// When auto-commit is enabled, offsets are committed periodically without explicit calls
-    /// to [`commit`] or [`commit_sync`]. When disabled, the caller is responsible for committing
-    /// offsets.
+    /// With auto-commit enabled, the default LitePull consumer checks the deadline
+    /// at the start of each poll and attempts to commit offsets when due. The interval
+    /// alone does not trigger a commit while polling is idle. With auto-commit
+    /// disabled, call [`commit`] or [`commit_sync`] explicitly.
     ///
     /// This function does not block the calling thread.
     ///
@@ -629,7 +630,9 @@ pub trait ConsumerOffsetControl: Send + Sync {
     /// * `interval_millis` - The new auto-commit interval in milliseconds.
     async fn set_auto_commit_interval_millis(&self, interval_millis: u64);
 
-    /// Queries the broker for all [`MessageQueue`]s belonging to the specified topic.
+    /// Resolves subscription queues from the topic route. The default client checks
+    /// the route cache before requesting an update from the NameServer.
+    /// Ordinary topics include only readable queues. Static topics use mapped queues.
     ///
     /// This function does not block the calling thread.
     ///
@@ -639,8 +642,7 @@ pub trait ConsumerOffsetControl: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if the topic does not exist, if the name server is unreachable,
-    /// or if the consumer is not in the running state.
+    /// Returns an error if the consumer is not running, its client is unavailable, or no subscription queues can be resolved.
     async fn fetch_message_queues(&self, topic: &str) -> crate::ClientResult<Vec<MessageQueue>>;
 
     /// Queries the broker for the offset corresponding to the given timestamp in a queue.

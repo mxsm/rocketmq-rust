@@ -23,12 +23,15 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Div, ElementId, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Stateful, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    Pixels, Stateful, Styled as _, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _, Icon, IconName, Sizable as _,
     input::{Input, InputState},
 };
+
+/// Fewest rows of a page.
+pub(crate) const MIN_ROWS: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Paging {
@@ -46,6 +49,12 @@ pub(crate) enum Paging {
 }
 
 impl Paging {
+    pub const EMPTY: Self = Self::Counted {
+        page: 1,
+        pages: 1,
+        matches: 0,
+    };
+
     fn label(self) -> String {
         match self {
             Self::Counted { page, pages, matches } => tr_format!(
@@ -232,6 +241,45 @@ pub(crate) fn option_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> 
         .cursor_pointer()
 }
 
+/// Height of a row and of the header in a resource table.
+const TABLE_ROW: Pixels = px(40.);
+
+/// Fills the area of a list and reports how many rows of `row` height fit below its `head`.
+/// `resize` runs after the frame, and only when that number differs from `current`.
+pub(crate) fn fitting_rows(
+    head: Pixels,
+    row: Pixels,
+    current: usize,
+    resize: impl FnOnce(usize, &mut App) + 'static,
+) -> impl IntoElement {
+    canvas(
+        move |bounds, _, cx| {
+            let rows = rows_in(bounds.size.height - head, row);
+            if rows != current {
+                cx.defer(move |cx| resize(rows, cx));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// The same for the rows of a resource table.
+pub(crate) fn fitting_table_rows(current: usize, resize: impl FnOnce(usize, &mut App) + 'static) -> impl IntoElement {
+    fitting_rows(TABLE_ROW, TABLE_ROW, current, resize)
+}
+
+/// A low window keeps the smallest page and scrolls it.
+fn rows_in(height: Pixels, row: Pixels) -> usize {
+    ((height / row).floor().max(0.) as usize).max(MIN_ROWS)
+}
+
+/// The page that shows the first row of `page` after the number of rows changed. Pages start at 1.
+pub(crate) fn page_after_resize(page: usize, before: usize, after: usize) -> usize {
+    page.saturating_sub(1) * before / after.max(1) + 1
+}
+
 /// The bordered surface that fills the remaining page height with scrolling rows.
 pub(crate) fn panel(toolbar: Option<Div>, body: impl IntoElement, pager: Option<Div>, cx: &App) -> Div {
     let body = div().flex_1().min_h_0().min_w_0().child(body);
@@ -279,6 +327,19 @@ pub(crate) fn surface(toolbar: Option<Div>, body: Div, pager: Option<Div>, cx: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_has_the_rows_that_fit_and_keeps_its_first_row() {
+        assert_eq!(rows_in(px(-40.), TABLE_ROW), MIN_ROWS);
+        assert_eq!(rows_in(px(439.), TABLE_ROW), MIN_ROWS);
+        assert_eq!(rows_in(px(440.), TABLE_ROW), 11);
+        assert_eq!(rows_in(px(999.), TABLE_ROW), 24);
+
+        assert_eq!(page_after_resize(1, 10, 24), 1);
+        assert_eq!(page_after_resize(3, 10, 24), 1);
+        assert_eq!(page_after_resize(4, 10, 24), 2);
+        assert_eq!(page_after_resize(2, 24, 10), 3);
+    }
 
     #[test]
     fn each_kind_of_paging_states_only_what_its_source_knows() {

@@ -50,6 +50,7 @@ import {
 import {
   demoClusterHealth,
   demoFleetHealth,
+  demoFleetHealthQuality,
 } from "./phase2HealthDemo";
 import {
   demoDrReadiness,
@@ -365,6 +366,10 @@ export function createMockSreApi(auth?: ApiRequestContext): SreApi {
     getFleetHealth: async (region, signal) => {
       await wait(signal);
       return clone(demoFleetHealth(auth?.clusterIds, region));
+    },
+    getFleetHealthQuality: async (region, signal) => {
+      await wait(signal);
+      return clone(demoFleetHealthQuality(auth?.clusterIds, region));
     },
     getClusterForecasts: async (clusterId, signal) => {
       await wait(signal);
@@ -1273,16 +1278,56 @@ export function createMockSreApi(auth?: ApiRequestContext): SreApi {
     },
     diagnoseIncident: async (id, signal) => {
       await wait(signal);
+      if (auth && !auth.roles.some((role) =>
+        ["diagnose", "operator", "sre-admin", "rocketmq:diagnose", "rocketmq:sre"].includes(role),
+      )) {
+        throw new ApiError(403, "unauthorized_scope", "Diagnosis permission required");
+      }
       const result =
-        incidents.find((item) => item.incident.id === id) ??
+        incidents.find(({ incident }) =>
+          incident.id === id && (!auth || incident.tenant_id === auth.tenantId),
+        ) ??
         unavailable("incident");
-      scope(result.incident.cluster_id);
-      return {
-        schema_version: "rocketmq-sre.diagnosis-dispatch.v1",
+      const { incident, diagnosis_revisions: revisions } = result;
+      scope(incident.cluster_id);
+      if (incident.status === "resolved" || incident.status === "escalated") {
+        throw new ApiError(409, "conflict", "Terminal incident");
+      }
+
+      // No fresh observations are collected by the demo. Persist a partial
+      // revision so a subsequent scoped GET can recover the same result.
+      const pack = incident.symptom_family === "controller_heartbeat"
+        ? "controller-ha.v1"
+        : mockDiagnosticPack(incident.resource ?? incident.title);
+      const revision = {
+        id: crypto.randomUUID(),
         incident_id: id,
-        status: "queued",
+        revision: revisions.reduce((max, item) => Math.max(max, item.revision), 0) + 1,
+        status: "needs_evidence" as const,
+        rule_result: { pack_id: pack, status: "inconclusive", findings: [] },
+        hypotheses: [],
+        evidence_ids: [],
+        execution_eligible: false as const,
+        partial: true,
+        created_at: new Date().toISOString(),
+      };
+      revisions.push(revision);
+      incident.status = revision.status;
+      incident.updated_at = revision.created_at;
+      return {
+        schema_version: "rocketmq-sre.diagnosis.v1",
+        incident_id: id,
+        revision: { ...clone(revision), primary_model_invocation_id: null },
+        pack_id: pack,
+        mode: "rules_only",
+        reason: "RulesOnlyDiagnosisNotExecutable",
+        budget: {
+          tool_calls_used: 0, tool_calls_limit: 12,
+          query_retries_used: 0, query_retries_limit: 2,
+          schema_repairs_used: 0, schema_repairs_limit: 1,
+          model_input_tokens: 0, model_output_tokens: 0,
+        },
         execution_eligible: false,
-        correlation_id: crypto.randomUUID(),
       };
     },
     listInspections: async (clusterId, signal) => {

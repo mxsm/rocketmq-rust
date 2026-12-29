@@ -75,6 +75,15 @@ describe("fleet cluster filters", () => {
       uniqueClusterValues(clusters, (item) => item.rocketmq_version),
     ).toEqual(["5.2.0", "5.3.0"]);
   });
+
+  it("does not call the fleet healthy when an authorized cluster is missing from the report", () => {
+    const report = fleet();
+    report.clusters = [report.clusters[0]];
+    expect(projectFleetHealth(report, clusters.slice(0, 2))).toMatchObject({
+      cluster_count: 2, status: "unknown", unknown_clusters: [clusters[1].id],
+      data_quality: "missing", score: null, worst_cluster_id: null,
+    });
+  });
 });
 
 function cluster(

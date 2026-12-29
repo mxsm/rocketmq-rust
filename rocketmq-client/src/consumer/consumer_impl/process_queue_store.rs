@@ -83,7 +83,7 @@ impl ProcessQueueMessageStore {
                 if messages.can_insert(offset) {
                     messages.insert_contiguous(offset, message)
                 } else {
-                    let mut fallback = messages.to_btree_map();
+                    let mut fallback = messages.take_btree_map();
                     let previous = fallback.insert(offset, message);
                     self.inner = PendingMessageStore::BTree(fallback);
                     previous
@@ -101,7 +101,7 @@ impl ProcessQueueMessageStore {
                 } else if messages.can_remove_without_hole(*offset) {
                     messages.remove_contiguous(*offset)
                 } else {
-                    let mut fallback = messages.to_btree_map();
+                    let mut fallback = messages.take_btree_map();
                     let previous = fallback.remove(offset);
                     self.inner = PendingMessageStore::BTree(fallback);
                     previous
@@ -117,11 +117,11 @@ impl ProcessQueueMessageStore {
         }
     }
 
-    pub(crate) fn first(&self) -> Option<(i64, Arc<StoredMessage>)> {
+    pub(crate) fn first(&self) -> Option<(i64, &Arc<StoredMessage>)> {
         match &self.inner {
-            PendingMessageStore::BTree(messages) => messages
-                .first_key_value()
-                .map(|(offset, message)| (*offset, message.clone())),
+            PendingMessageStore::BTree(messages) => {
+                messages.first_key_value().map(|(offset, message)| (*offset, message))
+            }
             PendingMessageStore::Contiguous(messages) => messages.first(),
         }
     }
@@ -250,9 +250,7 @@ impl ContiguousOffsetStore {
             .checked_sub(self.base_offset)
             .and_then(|distance| usize::try_from(distance).ok())
             .expect("contiguous replacement offset is in range");
-        let previous = self.messages[index].clone();
-        self.messages[index] = message;
-        Some(previous)
+        Some(std::mem::replace(&mut self.messages[index], message))
     }
 
     fn can_remove_without_hole(&self, offset: i64) -> bool {
@@ -284,8 +282,8 @@ impl ContiguousOffsetStore {
         Some((offset, message))
     }
 
-    fn first(&self) -> Option<(i64, Arc<StoredMessage>)> {
-        self.messages.front().map(|message| (self.base_offset, message.clone()))
+    fn first(&self) -> Option<(i64, &Arc<StoredMessage>)> {
+        self.messages.front().map(|message| (self.base_offset, message))
     }
 
     fn offset_span(&self) -> Option<(i64, i64)> {
@@ -299,16 +297,16 @@ impl ContiguousOffsetStore {
             .is_some_and(|index| index < self.messages.len())
     }
 
-    fn to_btree_map(&self) -> BTreeMap<i64, Arc<StoredMessage>> {
-        self.messages
-            .iter()
+    fn take_btree_map(&mut self) -> BTreeMap<i64, Arc<StoredMessage>> {
+        std::mem::take(&mut self.messages)
+            .into_iter()
             .enumerate()
             .map(|(index, message)| {
                 (
                     self.base_offset
                         .checked_add(index as i64)
                         .expect("contiguous offset stays within i64 range"),
-                    message.clone(),
+                    message,
                 )
             })
             .collect()

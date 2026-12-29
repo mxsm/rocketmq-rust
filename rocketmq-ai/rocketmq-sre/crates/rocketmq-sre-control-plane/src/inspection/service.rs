@@ -39,11 +39,16 @@ use crate::ControlPlaneError;
 use crate::ControlPlaneRequestFailure;
 use crate::PostgresRepository;
 use crate::auth::AuthContext;
-use crate::evidence::EvidenceListQuery;
 use crate::evidence::EvidenceService;
+use crate::evidence::diagnostic::ContentBudget;
+use crate::evidence::diagnostic::DiagnosticPage;
 use crate::workflow::InspectionCreateRequest;
 use crate::workflow::InspectionView;
 use crate::workflow::WorkflowService;
+
+mod targets;
+#[cfg(test)]
+use targets::inspection_inputs;
 
 const EVIDENCE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Downloadable inspection summary.
@@ -115,25 +120,65 @@ impl InspectionService {
         correlation_id: CorrelationId,
     ) -> Result<InspectionView, ControlPlaneRequestFailure> {
         self.workflow.ensure_operator(auth)?;
-        let run = self.repository.claim_inspection(auth, id).await?;
-        let query = EvidenceListQuery {
-            target: Default::default(),
-            cluster_id: run.cluster_id,
-            incident_id: None,
-            source: None,
-            limit: Some(200),
-            cursor: None,
+        let run = self.repository.inspection(auth, id).await?.run;
+        use rocketmq_sre_contracts::InspectionStatus;
+        if !(run.status == InspectionStatus::Scheduled
+            || (run.status == InspectionStatus::NeedsEvidence && run.schedule.is_none()))
+        {
+            return Err(ControlPlaneRequestFailure::conflict_code(
+                "capability_mismatch",
+                "inspection is not eligible to run",
+            ));
+        }
+        let started_at = Utc::now();
+        let deadline = tokio::time::Instant::now() + EVIDENCE_TIMEOUT;
+        let read = async {
+            let page = self.evidence.inspection_page(auth, run.cluster_id).await?;
+            let health = if run.template == InspectionTemplate::ClusterHealth {
+                self.repository.latest_health_snapshot(auth, run.cluster_id).await?
+            } else {
+                None
+            };
+            Ok::<_, ControlPlaneRequestFailure>((page, health))
         };
-        let page = tokio::time::timeout(EVIDENCE_TIMEOUT, self.evidence.list(auth, &query))
+        let result = tokio::time::timeout_at(deadline, read)
             .await
-            .map_err(ControlPlaneRequestFailure::unavailable_source)??;
-
+            .map_err(ControlPlaneRequestFailure::unavailable_source)
+            .and_then(|result| result);
+        let (mut page, health, unavailable) = match result {
+            Ok((page, health)) => (page, health, false),
+            Err(error)
+                if matches!(
+                    error.failure(),
+                    crate::ControlPlaneFailure::Unauthorized | crate::ControlPlaneFailure::Forbidden
+                ) =>
+            {
+                return Err(error);
+            }
+            Err(_) => (
+                DiagnosticPage {
+                    items: vec![],
+                    truncated: false,
+                },
+                None,
+                true,
+            ),
+        };
+        let pending = targets::pending_content(
+            &self.diagnostics,
+            run.template,
+            &page,
+            auth.tenant_id,
+            run.cluster_id,
+            Utc::now(),
+        );
+        self.evidence
+            .materialize_selected(auth, &mut ContentBudget::new(deadline), &mut page.items, &pending)
+            .await?;
         let mut pack_runs = Vec::new();
         let mut recommendations = Vec::new();
-        let mut partial = page.partial;
-        if run.template == InspectionTemplate::ClusterHealth
-            && let Some(health) = self.repository.latest_health_snapshot(auth, run.cluster_id).await?
-        {
+        let mut partial = page.truncated || unavailable;
+        if let Some(health) = health {
             let at = Utc::now();
             let health_partial = health.data_quality != HealthDataQuality::Complete;
             partial |= health_partial;
@@ -172,36 +217,33 @@ impl InspectionService {
                 completed_at: at,
             });
         }
+        let evaluated_at = Utc::now();
         for pack_id in template_packs(run.template) {
-            let started_at = Utc::now();
-            let inputs = inspection_inputs(pack_id, &page.items, started_at.timestamp_millis());
-            let report = self.diagnostics.evaluate(pack_id, &inputs).map_err(|source| {
-                ControlPlaneRequestFailure::contract(
-                    crate::ControlPlaneFailure::Validation,
-                    "diagnostic_evaluation_failed",
-                    source,
-                )
-            })?;
-            let completed_at = Utc::now();
-            let pack_partial = diagnostic_pack_is_partial(
-                page.partial,
-                !report.missing_required_evidence.is_empty(),
-                report.status,
-            );
-            partial |= pack_partial;
-            recommendations.extend(recommendations_from_report(&report));
-            pack_runs.push(InspectionPackRun {
-                pack_id: report.pack_id.clone(),
-                pack_version: report.pack_version.to_string(),
-                input_evidence_ids: inputs.iter().map(|snapshot| snapshot.evidence_id).collect(),
-                output: report_json(&report),
-                partial: pack_partial,
-                started_at,
-                completed_at,
-            });
+            let (mut pack_run, findings) = targets::inspect_pack(
+                &self.diagnostics,
+                pack_id,
+                &page,
+                auth.tenant_id,
+                run.cluster_id,
+                evaluated_at,
+            )?;
+            if unavailable {
+                pack_run.output["reason_code"] = json!("evidence_read_unavailable");
+            }
+            partial |= pack_run.partial;
+            recommendations.extend(findings);
+            pack_runs.push(pack_run);
         }
         self.repository
-            .complete_inspection(auth, id, pack_runs, recommendations, partial, correlation_id)
+            .complete_inspection(
+                auth,
+                &run,
+                started_at,
+                pack_runs,
+                recommendations,
+                partial,
+                correlation_id,
+            )
             .await
     }
 
@@ -241,37 +283,6 @@ const fn diagnostic_pack_is_partial(
     input_partial
         || missing_required_evidence
         || matches!(status, DiagnosticStatus::Inconclusive | DiagnosticStatus::Unsupported)
-}
-
-fn inspection_inputs<'a>(
-    pack_id: &str,
-    evidence: &'a [rocketmq_sre_contracts::EvidenceSnapshot],
-    as_of_unix_ms: i64,
-) -> std::borrow::Cow<'a, [rocketmq_sre_contracts::EvidenceSnapshot]> {
-    if !matches!(pack_id, "send-latency.v2" | "send-latency.v3" | "namesrv-route.v2") {
-        return std::borrow::Cow::Borrowed(evidence);
-    }
-    // This version's observed_at is capture time, and its source age describes
-    // actual used scrapes. A later inspection must not replay a stale local
-    // predicate as a current observation. Legacy pack interpretation is retained.
-    std::borrow::Cow::Owned(
-        evidence
-            .iter()
-            .filter(|snapshot| {
-                if pack_id == "namesrv-route.v2" {
-                    rocketmq_sre_core::diagnostics::packs::assess_namesrv_route_observation(snapshot, as_of_unix_ms)
-                        .is_ok()
-                } else if pack_id == "send-latency.v3" && snapshot.source == "tempo" {
-                    use rocketmq_sre_core::diagnostics::{DiagnosticPack, packs::SendLatencyV3};
-                    SendLatencyV3.accepts_partial_context("send-stages", snapshot, as_of_unix_ms)
-                } else {
-                    rocketmq_sre_core::diagnostics::packs::assess_send_latency_observation(snapshot, as_of_unix_ms)
-                        .is_ok()
-                }
-            })
-            .cloned()
-            .collect(),
-    )
 }
 
 fn template_packs(template: InspectionTemplate) -> &'static [&'static str] {

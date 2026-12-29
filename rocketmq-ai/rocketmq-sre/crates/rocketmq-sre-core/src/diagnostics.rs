@@ -16,6 +16,7 @@
 
 mod confidence;
 mod engine;
+mod evidence;
 mod investigation;
 pub mod packs;
 mod registry;
@@ -25,6 +26,9 @@ pub use confidence::ConfidenceInputs;
 pub use confidence::calculate_confidence;
 pub use engine::DiagnosticContext;
 pub use engine::DiagnosticEngine;
+pub use evidence::{
+    EvidenceAge, EvidenceCandidate, EvidenceDecision, EvidenceTarget, SourceGeneration, decide_evidence,
+};
 pub use investigation::{
     InvestigationAggregateDecision, InvestigationExplanationPolicy, InvestigationPlanDecision,
     InvestigationPlannedCollection, InvestigationPlannedEvaluation, InvestigationPlannedExplanation,

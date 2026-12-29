@@ -58,13 +58,35 @@ use crate::ControlPlaneRequestFailure;
 use crate::PostgresRepository;
 use crate::auth::AuthContext;
 
+mod leases;
+
 const MAX_TOPOLOGY_EDGES: i64 = 2_001;
 const MAX_TOPOLOGY_NODES: i64 = 1_001;
 const MAX_CHANGE_EVENTS: i64 = 64;
 const MAX_NOTIFICATION_TARGETS: i64 = 8;
 const NOTIFICATION_MAX_ATTEMPTS: u16 = 4;
 
+pub(super) enum CorrelationOrigin {
+    Legacy,
+    Occurrence {
+        id: Uuid,
+        cycle: String,
+        prior: Option<IncidentId>,
+        same_cycle: bool,
+    },
+}
+
+impl CorrelationOrigin {
+    fn recurrence_key(&self, event: &AlertEvent) -> String {
+        match self {
+            Self::Legacy => event.id.to_string(),
+            Self::Occurrence { cycle, .. } => format!("{}:{cycle}", event.id),
+        }
+    }
+}
+
 impl PostgresRepository {
+    #[cfg(test)]
     pub(super) async fn correlate_alert(
         &self,
         auth: &AuthContext,
@@ -73,9 +95,32 @@ impl PostgresRepository {
         correlation_id: CorrelationId,
         public_base_url: &str,
     ) -> Result<CorrelationResult, ControlPlaneRequestFailure> {
-        enforce_auth_scope(auth, event.tenant_id, event.cluster_id)?;
         let mut transaction = self.pool.begin().await?;
-        ensure_cluster_scope(&mut transaction, auth.tenant_id, event.cluster_id).await?;
+        let result = Self::correlate_alert_in(
+            &mut transaction,
+            auth,
+            event,
+            persisted_alert_id,
+            correlation_id,
+            public_base_url,
+            CorrelationOrigin::Legacy,
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(result)
+    }
+
+    pub(super) async fn correlate_alert_in(
+        transaction: &mut Transaction<'_, Postgres>,
+        auth: &AuthContext,
+        event: &AlertEvent,
+        persisted_alert_id: rocketmq_sre_contracts::AlertEventId,
+        correlation_id: CorrelationId,
+        public_base_url: &str,
+        origin: CorrelationOrigin,
+    ) -> Result<CorrelationResult, ControlPlaneRequestFailure> {
+        enforce_auth_scope(auth, event.tenant_id, event.cluster_id)?;
+        ensure_cluster_scope(transaction, auth.tenant_id, event.cluster_id).await?;
 
         let exact_key = correlation_key_digest(event);
         let lock_scope = format!(
@@ -87,33 +132,66 @@ impl PostgresRepository {
         );
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(lock_scope)
-            .execute(&mut *transaction)
+            .execute(&mut **transaction)
             .await?;
 
-        let latest_link = linked_incident(&mut transaction, event, persisted_alert_id).await?;
-        let exact_incident = exact_incident(&mut transaction, event, &exact_key).await?;
-        let mut recurrence_from = None;
-        let selected = match latest_link.or(exact_incident) {
-            Some(candidate) if candidate.terminal && event.status == AlertStatus::Firing => {
-                recurrence_from = Some(candidate.id);
-                None
-            }
-            Some(candidate) => Some(candidate),
-            None => topology_candidate(&mut transaction, event).await?,
+        // A promoted stream takes its predecessor from the verified ledger,
+        // never from the last arrival timestamp or a topic-only alias.
+        let linked = match &origin {
+            CorrelationOrigin::Legacy => linked_incident(transaction, event, persisted_alert_id)
+                .await?
+                .map(|c| c.id),
+            CorrelationOrigin::Occurrence { prior, .. } => *prior,
         };
-
-        let owner_resolution = resolve_owner(&mut transaction, event).await?;
+        let candidate = match linked {
+            Some(id) => Some(id),
+            None => match exact_incident(transaction, event, &exact_key).await? {
+                Some(c) => Some(c.id),
+                // A lag observation belongs only to its exact pair.
+                None if event.affected_resource.kind == rocketmq_sre_contracts::ResourceKind::ConsumerGroup
+                    && rocketmq_sre_contracts::ConsumerLagTarget::parse(&event.affected_resource.key).is_some() =>
+                {
+                    None
+                }
+                None => topology_candidate(transaction, event).await?.map(|c| c.id),
+            },
+        };
+        let mut recurrence_from = None;
+        let mut selected = None;
+        if let Some(id) = candidate {
+            // Re-read status under the incident lock after the source and
+            // correlation-scope locks. A concurrent human close wins here.
+            let row = sqlx::query(
+                "SELECT id, status FROM sre_incidents
+                 WHERE id = $1 AND tenant_id = $2 AND cluster_id = $3 FOR UPDATE",
+            )
+            .bind(id.as_uuid())
+            .bind(event.tenant_id.as_uuid())
+            .bind(event.cluster_id.as_uuid())
+            .fetch_one(&mut **transaction)
+            .await?;
+            let candidate = incident_candidate(&row)?;
+            if candidate.terminal
+                && event.status == AlertStatus::Firing
+                && !matches!(origin, CorrelationOrigin::Occurrence { same_cycle: true, .. })
+            {
+                recurrence_from = Some(id);
+            } else {
+                selected = Some(candidate);
+            }
+        }
+        let owner_resolution = resolve_owner(transaction, event).await?;
         let (incident_id, created) = match selected {
             Some(candidate) => (candidate.id, false),
             None => {
                 let id = IncidentId::new();
                 let correlation_key = if recurrence_from.is_some() {
-                    format!("{exact_key}:recurrence:{}", event.id)
+                    format!("{exact_key}:recurrence:{}", origin.recurrence_key(event))
                 } else {
                     exact_key.clone()
                 };
                 insert_correlated_incident(
-                    &mut transaction,
+                    transaction,
                     auth,
                     event,
                     id,
@@ -138,15 +216,18 @@ impl PostgresRepository {
         .bind(event.tenant_id.as_uuid())
         .bind(event.cluster_id.as_uuid())
         .bind(event.received_at)
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await?;
 
-        let timeline_id = deterministic_uuid(&format!(
-            "alert-occurrence:{}:{}:{}",
-            persisted_alert_id, event.sequence, incident_id
-        ));
+        let timeline_id = match origin {
+            CorrelationOrigin::Legacy => deterministic_uuid(&format!(
+                "alert-occurrence:{}:{}:{}",
+                persisted_alert_id, event.sequence, incident_id
+            )),
+            CorrelationOrigin::Occurrence { id, .. } => deterministic_uuid(&format!("occurrence:{id}:{incident_id}")),
+        };
         append_alert_timeline(
-            &mut transaction,
+            transaction,
             auth,
             event,
             incident_id,
@@ -155,11 +236,11 @@ impl PostgresRepository {
             correlation_id,
         )
         .await?;
-        append_recent_changes(&mut transaction, auth, event, incident_id, correlation_id).await?;
+        append_recent_changes(transaction, auth, event, incident_id, correlation_id).await?;
 
-        let occurrence_count = count_incident_occurrences(&mut transaction, incident_id).await?;
+        let occurrence_count = count_incident_occurrences(transaction, incident_id).await?;
         update_incident_aggregate(
-            &mut transaction,
+            transaction,
             event,
             incident_id,
             &owner_resolution.owner,
@@ -168,19 +249,19 @@ impl PostgresRepository {
         .await?;
 
         if let Some(previous) = recurrence_from {
-            insert_recurrence_relation(&mut transaction, event, previous, incident_id, auth, correlation_id).await?;
+            insert_recurrence_relation(transaction, event, previous, incident_id, auth, correlation_id).await?;
         }
 
         enqueue_incident_notifications(
-            &mut transaction,
+            transaction,
             event,
             incident_id,
             &owner_resolution.target_ids,
             public_base_url,
         )
         .await?;
-        transaction.commit().await?;
 
+        Self::append_health_in(transaction, auth, event.cluster_id, incident_id, correlation_id).await?;
         Ok(CorrelationResult {
             incident_id,
             created,
@@ -553,65 +634,57 @@ impl PostgresRepository {
         Ok((delivery_id, result.rows_affected() == 1, summary, deep_link))
     }
 
-    pub(super) async fn claim_notifications(&self, limit: u16) -> Result<Vec<NotificationClaim>, ControlPlaneError> {
+    pub(super) async fn claim_notification(
+        &self,
+        admit_commit: impl FnOnce() -> bool,
+    ) -> Result<Option<NotificationClaim>, ControlPlaneError> {
         let claim_token = Uuid::new_v4();
         let mut transaction = self.pool.begin().await?;
-        sqlx::query(
-            "UPDATE notification_outbox
-             SET status = 'retry_scheduled', claim_token = NULL, claimed_at = NULL,
-                 next_attempt_at = NOW()
-             WHERE status = 'delivering' AND claimed_at < NOW() - INTERVAL '2 minutes'",
-        )
-        .execute(&mut *transaction)
-        .await?;
-        let rows = sqlx::query(
-            "WITH candidates AS (
-                SELECT outbox.id, CASE WHEN target.channel='signed_webhook' THEN target.secret_reference END AS receipt_key
-                FROM notification_outbox outbox
-                JOIN notification_targets target ON target.id = outbox.target_id
-                WHERE outbox.status IN ('pending', 'retry_scheduled')
-                  AND target.enabled
-                  AND COALESCE(outbox.next_attempt_at, outbox.created_at) <= NOW()
-                ORDER BY outbox.created_at, outbox.id
-                FOR UPDATE SKIP LOCKED
-                LIMIT $1
-             )
-             UPDATE notification_outbox outbox
-             SET status = 'delivering', claim_token = $2, claimed_at = NOW(), receipt_secret_reference = candidates.receipt_key
-             FROM candidates
-             WHERE outbox.id = candidates.id
-             RETURNING outbox.id, outbox.target_id, outbox.sanitized_summary,
-                       outbox.deep_link, outbox.attempt_count, outbox.incident_id",
-        )
-        .bind(i64::from(limit.min(32)))
-        .bind(claim_token)
-        .fetch_all(&mut *transaction)
-        .await?;
-        let mut claims = Vec::with_capacity(rows.len());
-        for row in rows {
-            let target_id: Uuid = row.try_get("target_id")?;
-            let target = sqlx::query(
-                "SELECT channel, endpoint, secret_reference, enabled
-                 FROM notification_targets WHERE id = $1",
-            )
-            .bind(target_id)
-            .fetch_one(&mut *transaction)
-            .await?;
-            debug_assert!(target.try_get::<bool, _>("enabled")?);
-            claims.push(NotificationClaim {
+        let row = leases::claim(&mut transaction, claim_token).await?;
+        let claim = if let Some(row) = row {
+            Some(NotificationClaim {
+                target_id: NotificationTargetId::from_uuid(row.try_get("target_id")?),
+                previous_status: row.try_get("previous_status")?,
+                previous_receipt_key: row.try_get("previous_key")?,
                 delivery_id: NotificationDeliveryId::from_uuid(row.try_get("id")?),
                 claim_token,
-                channel: parse_channel(target.try_get("channel")?)?,
-                endpoint: target.try_get("endpoint")?,
-                secret_reference: target.try_get("secret_reference")?,
+                channel: parse_channel(row.try_get("channel")?)?,
+                endpoint: row.try_get("endpoint")?,
+                secret_reference: row.try_get("secret_reference")?,
                 sanitized_summary: row.try_get("sanitized_summary")?,
                 deep_link: row.try_get("deep_link")?,
                 attempt_count: to_u16(row.try_get("attempt_count")?, "notification attempt count")?,
                 incident_id: IncidentId::from_uuid(row.try_get("incident_id")?),
-            });
+            })
+        } else {
+            None
+        };
+        // If database work spent the dispatch budget, avoid publishing the
+        // lease at all. The worker checks again after COMMIT returns.
+        if claim.is_some() && !admit_commit() {
+            transaction.rollback().await?;
+            return Ok(None);
         }
         transaction.commit().await?;
-        Ok(claims)
+        Ok(claim)
+    }
+
+    /// Undo only this unspent claim. Preserve the prior retry deadline, attempts
+    /// and receipt authority. A replaced claim cannot release its successor.
+    pub(super) async fn release_notification(&self, claim: &NotificationClaim) -> Result<bool, ControlPlaneError> {
+        let update = sqlx::query(
+            "UPDATE notification_outbox
+             SET status = $3, target_lease = FALSE, claimed_at = NULL, claim_token = NULL, receipt_secret_reference = $4
+             WHERE id = $1 AND claim_token = $2 AND status = 'delivering' AND target_lease
+               AND claimed_at >= clock_timestamp() - INTERVAL '2 minutes'",
+        )
+        .bind(claim.delivery_id.as_uuid())
+        .bind(claim.claim_token)
+        .bind(&claim.previous_status)
+        .bind(&claim.previous_receipt_key)
+        .execute(&self.pool)
+        .await?;
+        Ok(update.rows_affected() == 1)
     }
 
     pub(super) async fn finish_notification(
@@ -620,7 +693,27 @@ impl PostgresRepository {
         result: Result<reqwest::StatusCode, NotificationDeliveryFailure>,
     ) -> Result<(), ControlPlaneError> {
         let mut transaction = self.pool.begin().await?;
-        let next_attempt = claim.attempt_count.saturating_add(1);
+        use NotificationDeliveryFailure::{NotReady, NotSent, Permanent, Retryable, TransportUnknown};
+
+        let sent = !matches!(result, Err(NotReady(_) | NotSent(_)));
+        let next_attempt = claim.attempt_count.saturating_add(u16::from(sent));
+        // Missing configuration may recover. Bound these retries separately
+        // using the existing timeline so restarts cannot reset the budget and
+        // the remote attempt counter never includes an unsent request.
+        let local_attempt = if matches!(result, Err(NotReady(_))) {
+            let keys = (1..=NOTIFICATION_MAX_ATTEMPTS)
+                .map(|n| local_retry_id(claim.delivery_id, n))
+                .collect::<Vec<_>>();
+            let previous: i32 =
+                sqlx::query_scalar("SELECT count(*)::int FROM incident_timeline WHERE event_id = ANY($1)")
+                    .bind(keys)
+                    .fetch_one(&mut *transaction)
+                    .await?;
+            to_u16(previous, "local retry count")?.saturating_add(1)
+        } else {
+            0
+        };
+        let retry_number = next_attempt.saturating_add(local_attempt);
         let http_status = result.as_ref().ok().map(reqwest::StatusCode::as_u16);
         let (status, summary, next_attempt_at, error_code, delivered_at) = match result {
             Ok(_) => (
@@ -630,8 +723,10 @@ impl PostgresRepository {
                 None,
                 Some(Utc::now()),
             ),
-            Err(NotificationDeliveryFailure::Retryable(code)) if next_attempt < NOTIFICATION_MAX_ATTEMPTS => {
-                let delay_seconds = 30_i64.saturating_mul(1_i64 << next_attempt.min(5));
+            Err(Retryable(code) | TransportUnknown(code) | NotReady(code))
+                if retry_number < NOTIFICATION_MAX_ATTEMPTS =>
+            {
+                let delay_seconds = 30_i64.saturating_mul(1_i64 << retry_number.min(5));
                 (
                     "retry_scheduled",
                     "Notification delivery deferred",
@@ -640,7 +735,7 @@ impl PostgresRepository {
                     None,
                 )
             }
-            Err(NotificationDeliveryFailure::Permanent(code) | NotificationDeliveryFailure::Retryable(code)) => {
+            Err(Permanent(code) | Retryable(code) | TransportUnknown(code) | NotReady(code) | NotSent(code)) => {
                 ("failed", "Notification delivery failed", None, Some(code), None)
             }
         };
@@ -648,8 +743,10 @@ impl PostgresRepository {
             "UPDATE notification_outbox
              SET status = $3, attempt_count = $4, next_attempt_at = $5,
                  last_error_code = $6, delivered_at = $7,
-                 claim_token = NULL, claimed_at = NULL
-             WHERE id = $1 AND claim_token = $2 AND status = 'delivering'",
+                 receipt_secret_reference = CASE WHEN $8 THEN receipt_secret_reference ELSE $9 END,
+                 target_lease = FALSE, claim_token = NULL, claimed_at = NULL
+             WHERE id = $1 AND claim_token = $2 AND status = 'delivering' AND target_lease
+               AND claimed_at >= clock_timestamp() - INTERVAL '2 minutes'",
         )
         .bind(claim.delivery_id.as_uuid())
         .bind(claim.claim_token)
@@ -658,10 +755,22 @@ impl PostgresRepository {
         .bind(next_attempt_at)
         .bind(error_code)
         .bind(delivered_at)
+        .bind(sent)
+        .bind(&claim.previous_receipt_key)
         .execute(&mut *transaction)
         .await?;
         if updated.rows_affected() == 1 {
-            let event_id = deterministic_uuid(&format!("notification:{}:{}", claim.delivery_id, next_attempt));
+            let event_id = if sent {
+                deterministic_uuid(&format!("notification:{}:{}", claim.delivery_id, next_attempt))
+            } else if local_attempt > 0 {
+                local_retry_id(claim.delivery_id, local_attempt)
+            } else {
+                // A local refusal can share the last remote attempt count.
+                deterministic_uuid(&format!(
+                    "notification:{}:local:{status}:{next_attempt}",
+                    claim.delivery_id
+                ))
+            };
             sqlx::query(
                 "INSERT INTO incident_timeline (
                     event_id, tenant_id, cluster_id, incident_id, event_type,
@@ -1359,7 +1468,7 @@ async fn append_workflow_event(
     Ok(())
 }
 
-async fn ensure_cluster_scope(
+pub(super) async fn ensure_cluster_scope(
     transaction: &mut Transaction<'_, Postgres>,
     tenant_id: TenantId,
     cluster_id: ClusterId,
@@ -1450,6 +1559,10 @@ fn correlation_key_digest(event: &AlertEvent) -> String {
     )
 }
 
+fn local_retry_id(delivery: NotificationDeliveryId, attempt: u16) -> Uuid {
+    deterministic_uuid(&format!("notification:{delivery}:preflight:{attempt}"))
+}
+
 fn deterministic_uuid(material: &str) -> Uuid {
     let digest = Sha256::digest(material.as_bytes());
     let mut bytes = [0_u8; 16];
@@ -1500,6 +1613,7 @@ fn to_u16(value: i32, _field: &'static str) -> Result<u16, ControlPlaneError> {
 
 #[cfg(test)]
 mod tests {
+    mod lag;
     mod worker;
 
     use std::collections::BTreeSet;
@@ -1521,6 +1635,10 @@ mod tests {
 
     impl OutboxFixture {
         async fn new() -> Self {
+            Self::migrated_through(None).await
+        }
+
+        async fn migrated_through(version: Option<i64>) -> Self {
             let url = std::env::var("ROCKETMQ_SRE_TEST_DATABASE_URL").expect("explicit test database");
             let admin = sqlx::postgres::PgPoolOptions::new()
                 .max_connections(1)
@@ -1543,7 +1661,11 @@ mod tests {
                 .connect_with(options)
                 .await
                 .unwrap();
-            sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+            let migrator = sqlx::migrate!("../../migrations");
+            match version {
+                Some(version) => migrator.run_to(version, &pool).await.unwrap(),
+                None => migrator.run(&pool).await.unwrap(),
+            }
             Self {
                 admin,
                 repository: PostgresRepository::from_pool(pool),
@@ -1553,10 +1675,7 @@ mod tests {
 
         async fn close(self) {
             self.repository.pool.close().await;
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {} CASCADE", self.schema)))
-                .execute(&self.admin)
-                .await
-                .unwrap();
+            crate::test_support::drop_schema(&self.admin, &self.schema).await;
         }
     }
 
@@ -1871,17 +1990,13 @@ mod tests {
         assert!(repository.enqueue_notification(&delivery).await.expect("first enqueue"));
         assert!(!repository.enqueue_notification(&delivery).await.expect("retry enqueue"));
 
-        let claim = repository
-            .claim_notifications(8)
-            .await
-            .expect("claim delivery")
-            .into_iter()
-            .find(|claim| claim.delivery_id == delivery.id)
-            .expect("delivery claim");
+        let claim = repository.claim_notification(|| true).await.unwrap().unwrap();
+        assert_eq!(claim.delivery_id, delivery.id);
+        assert_eq!(claim.target_id, target_id);
         repository
             .finish_notification(
                 &claim,
-                Err(NotificationDeliveryFailure::Retryable("transport_unavailable")),
+                Err(NotificationDeliveryFailure::TransportUnknown("transport_unavailable")),
             )
             .await
             .expect("schedule retry");
@@ -1898,13 +2013,9 @@ mod tests {
             .execute(&repository.pool)
             .await
             .unwrap();
-        let next_claim = repository
-            .claim_notifications(8)
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|candidate| candidate.delivery_id == delivery.id)
-            .unwrap();
+        let next_claim = repository.claim_notification(|| true).await.unwrap().unwrap();
+        assert_eq!(next_claim.delivery_id, delivery.id);
+        assert!(!repository.release_notification(&claim).await.unwrap());
         assert_ne!(claim.claim_token, next_claim.claim_token);
         repository
             .finish_notification(&claim, Ok(reqwest::StatusCode::NO_CONTENT))
@@ -1919,7 +2030,7 @@ mod tests {
         repository
             .finish_notification(
                 &next_claim,
-                Err(NotificationDeliveryFailure::Permanent("channel_transport_unavailable")),
+                Err(NotificationDeliveryFailure::NotSent("channel_transport_unavailable")),
             )
             .await
             .unwrap();
@@ -1935,6 +2046,41 @@ mod tests {
             .await
             .expect("single outbox row");
         assert_eq!(outbox_count, 1);
+
+        // The regular incident path deduplicates across observations, independently
+        // of both the source sequence and the worker claim token.
+        let mut event = fixture_event(tenant_id, cluster_id, Utc::now());
+        let mut transaction = repository.pool.begin().await.unwrap();
+        for (sequence, status) in [
+            (1, AlertStatus::Firing),
+            (2, AlertStatus::Firing),
+            (3, AlertStatus::Resolved),
+        ] {
+            event.sequence = sequence;
+            event.status = status;
+            enqueue_incident_notifications(
+                &mut transaction,
+                &event,
+                incident_id,
+                &[target_id],
+                "http://localhost:3004",
+            )
+            .await
+            .unwrap();
+        }
+        let keys: Vec<String> = sqlx::query_scalar(
+            "SELECT delivery_key FROM notification_outbox WHERE tenant_id = $1 AND incident_id = $2
+             AND id <> $3 ORDER BY delivery_key",
+        )
+        .bind(tenant_id.as_uuid())
+        .bind(incident_id.as_uuid())
+        .bind(delivery.id.as_uuid())
+        .fetch_all(&mut *transaction)
+        .await
+        .unwrap();
+        let prefix = format!("incident:{incident_id}:target:{target_id}:severity:critical:status");
+        assert_eq!(keys, [format!("{prefix}:firing"), format!("{prefix}:resolved")]);
+        transaction.rollback().await.unwrap();
         fixture.close().await;
     }
 
@@ -2014,6 +2160,8 @@ mod tests {
             ("broker:broker-a", "controller:controller-a", "controlled_by", 3),
             ("controller:controller-a", "node:node-a", "runs_on", 4),
             ("node:node-a", "pod:broker-a-0", "runs_on", 5),
+            ("consumer_group:billing/orders", "topic:orders", "consumes", 6),
+            ("consumer_group:search/orders", "topic:orders", "consumes", 7),
         ] {
             sqlx::query(
                 "INSERT INTO topology_edges (

@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use parking_lot::Mutex;
+use rocketmq_runtime::TaskGroup;
 use rocketmq_store_api::{StoreError, StoreOperation};
 use tokio::sync::Notify;
 use tokio::time::Instant;
@@ -132,8 +133,7 @@ impl Drop for Ticket<'_> {
     }
 }
 
-struct Shared<P> {
-    inner: P,
+struct Limits {
     upload: Bucket,
     download: Bucket,
 }
@@ -142,19 +142,28 @@ struct Shared<P> {
 /// segments share a FIFO per direction. Zero leaves that direction unlimited.
 /// An idle bucket saves at most one second of credit and starts empty.
 #[derive(Clone)]
-pub struct RateLimitedProvider<P>(Arc<Shared<P>>);
+pub struct RateLimitedProvider<P> {
+    inner: P,
+    limits: Arc<Limits>,
+}
 
 impl<P> RateLimitedProvider<P> {
     pub fn new(inner: P, upload_bytes_per_second: u64, download_bytes_per_second: u64) -> Self {
-        Self(Arc::new(Shared {
+        Self {
             inner,
-            upload: Bucket::new(upload_bytes_per_second),
-            download: Bucket::new(download_bytes_per_second),
-        }))
+            limits: Arc::new(Limits {
+                upload: Bucket::new(upload_bytes_per_second),
+                download: Bucket::new(download_bytes_per_second),
+            }),
+        }
     }
 }
 
 impl<P: TieredStoreProvider> TieredStoreProvider for RateLimitedProvider<P> {
+    fn bind_task_group(&mut self, owner: &TaskGroup) -> Result<(), StoreError> {
+        self.inner.bind_task_group(owner)
+    }
+
     async fn create_segment(
         &self,
         operation: StoreOperation,
@@ -163,11 +172,7 @@ impl<P: TieredStoreProvider> TieredStoreProvider for RateLimitedProvider<P> {
         base: u64,
         max_size: u64,
     ) -> Result<TieredFileSegment<Self>, StoreError> {
-        let segment = self
-            .0
-            .inner
-            .create_segment(operation, path, kind, base, max_size)
-            .await?;
+        let segment = self.inner.create_segment(operation, path, kind, base, max_size).await?;
         Ok(TieredFileSegment::new(
             segment.path().to_owned(),
             segment.segment_type(),
@@ -179,42 +184,42 @@ impl<P: TieredStoreProvider> TieredStoreProvider for RateLimitedProvider<P> {
     }
 
     async fn segment_size(&self, op: StoreOperation, path: String) -> Result<u64, StoreError> {
-        self.0.inner.segment_size(op, path).await
+        self.inner.segment_size(op, path).await
     }
 
     async fn read(&self, op: StoreOperation, path: String, position: u64, length: usize) -> Result<Bytes, StoreError> {
-        self.0.download.acquire(length).await;
-        self.0.inner.read(op, path, position, length).await
+        self.limits.download.acquire(length).await;
+        self.inner.read(op, path, position, length).await
     }
 
     async fn write(&self, op: StoreOperation, path: String, position: u64, data: Bytes) -> Result<usize, StoreError> {
-        self.0.upload.acquire(data.len()).await;
-        self.0.inner.write(op, path, position, data).await
+        self.limits.upload.acquire(data.len()).await;
+        self.inner.write(op, path, position, data).await
     }
 
     async fn atomic_write(&self, op: StoreOperation, path: String, data: Bytes) -> Result<(), StoreError> {
-        self.0.upload.acquire(data.len()).await;
-        self.0.inner.atomic_write(op, path, data).await
+        self.limits.upload.acquire(data.len()).await;
+        self.inner.atomic_write(op, path, data).await
     }
 
     async fn delete(&self, op: StoreOperation, path: String) -> Result<(), StoreError> {
-        self.0.inner.delete(op, path).await
+        self.inner.delete(op, path).await
     }
 
     async fn sync(&self, op: StoreOperation, path: String) -> Result<(), StoreError> {
-        self.0.inner.sync(op, path).await
+        self.inner.sync(op, path).await
     }
 
     async fn rename(&self, op: StoreOperation, src: String, dest: String) -> Result<(), StoreError> {
-        self.0.inner.rename(op, src, dest).await
+        self.inner.rename(op, src, dest).await
     }
 
     async fn list(&self, op: StoreOperation, prefix: String) -> Result<Vec<String>, StoreError> {
-        self.0.inner.list(op, prefix).await
+        self.inner.list(op, prefix).await
     }
 
     async fn delete_prefix(&self, op: StoreOperation, prefix: String) -> Result<(), StoreError> {
-        self.0.inner.delete_prefix(op, prefix).await
+        self.inner.delete_prefix(op, prefix).await
     }
 }
 
@@ -241,13 +246,13 @@ mod rate_limit_tests {
         let writer = provider.clone();
         let next = tokio::spawn(async move { writer.write(PUT, "keep".into(), 0, Bytes::from(vec![2; 1000])).await });
         tokio::task::yield_now().await;
-        assert_eq!(provider.0.upload.balance.try_lock().unwrap().waiters.len(), 2);
+        assert_eq!(provider.limits.upload.balance.try_lock().unwrap().waiters.len(), 2);
         head.abort();
         assert!(head.await.unwrap_err().is_cancelled());
         assert_eq!(next.await.unwrap().unwrap(), 1000);
         assert!((Duration::from_millis(1000)..=Duration::from_millis(1005)).contains(&start.elapsed()));
         assert_eq!(backend.segment_size(PUT, "cancelled".into()).await.unwrap(), 0);
-        assert!(provider.0.upload.balance.lock().waiters.is_empty());
+        assert!(provider.limits.upload.balance.lock().waiters.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

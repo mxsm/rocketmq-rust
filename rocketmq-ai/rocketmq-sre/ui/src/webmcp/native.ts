@@ -7,7 +7,7 @@ export interface NativePageTool {
   description: string;
   inputSchema: {
     type: "object";
-    properties: Record<string, never>;
+    properties: { version?: { type: "string"; enum: ["v1", "v2"] } };
     additionalProperties: false;
   };
   annotations: { readOnlyHint: true; untrustedContentHint?: boolean };
@@ -24,12 +24,20 @@ export function nativeModelContext(): NativeModelContext | undefined {
   return typeof context?.registerTool === "function" ? context : undefined;
 }
 
-function requireEmptyObject(input: unknown) {
-  if (typeof input !== "object" || input === null || Array.isArray(input) ||
-      (Object.getPrototypeOf(input) !== Object.prototype && Object.getPrototypeOf(input) !== null) ||
-      Reflect.ownKeys(input).length !== 0) {
-    throw new Error("This tool accepts an empty object.");
+function selectReader(definition: PageToolDefinition, input: unknown) {
+  if (typeof input === "object" && input !== null && !Array.isArray(input) &&
+      (Object.getPrototypeOf(input) === Object.prototype || Object.getPrototypeOf(input) === null)) {
+    const keys = Reflect.ownKeys(input);
+    if (keys.length === 0) return definition.read;
+    if (definition.readV2 && keys.length === 1 && keys[0] === "version") {
+      const version = Object.getOwnPropertyDescriptor(input, "version")?.value;
+      if (version === "v1") return definition.read;
+      if (version === "v2") return definition.readV2;
+    }
   }
+  throw new Error(definition.readV2
+    ? "Use an empty object or specify version v1 or v2."
+    : "This tool accepts an empty object.");
 }
 
 function isScopeDenial(error: unknown) {
@@ -45,16 +53,21 @@ export async function registerPageTool(
   permitted: () => boolean,
   report: (outcome: ToolOutcome, elapsedMs: number) => void,
 ) {
-  const { name, description, read, unavailableMessage, untrustedContentHint } = definition;
+  const { name, description, readV2, unavailableMessage, untrustedContentHint } = definition;
   await context.registerTool({
     name,
     description,
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    inputSchema: {
+      type: "object",
+      properties: readV2 ? { version: { type: "string", enum: ["v1", "v2"] } } : {},
+      additionalProperties: false,
+    },
     annotations: untrustedContentHint ? { readOnlyHint: true, untrustedContentHint: true } : { readOnlyHint: true },
     async execute(input, { signal }) {
       const start = performance.now();
+      let read: PageToolDefinition["read"];
       try {
-        requireEmptyObject(input);
+        read = selectReader(definition, input);
       } catch (error) {
         report("invalid_input", performance.now() - start);
         throw error;

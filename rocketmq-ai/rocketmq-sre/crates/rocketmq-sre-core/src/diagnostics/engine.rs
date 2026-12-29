@@ -50,7 +50,7 @@ pub struct DiagnosticContext<'a> {
 }
 
 impl<'a> DiagnosticContext<'a> {
-    fn new(pack: &dyn DiagnosticPack, evidence: &'a [EvidenceSnapshot]) -> Self {
+    fn new(pack: &dyn DiagnosticPack, evidence: &'a [EvidenceSnapshot], as_of_unix_ms: Option<i64>) -> Self {
         let required = pack.required_evidence();
         let optional = pack.optional_evidence();
         let max_freshness_seconds = pack.max_evidence_freshness_seconds();
@@ -61,7 +61,15 @@ impl<'a> DiagnosticContext<'a> {
             for snapshot in evidence.iter().filter(|snapshot| {
                 snapshot.source == requirement.source && snapshot.resource.starts_with(requirement.resource_prefix)
             }) {
-                if snapshot.freshness_seconds > max_freshness_seconds {
+                // Live selection supplies its pinned assessment instant. Legacy
+                // replay without that instant retains the recorded age gate.
+                let fresh = match as_of_unix_ms {
+                    None => snapshot.freshness_seconds <= max_freshness_seconds,
+                    Some(at) => super::EvidenceCandidate::from(snapshot)
+                        .age_ms(at)
+                        .is_some_and(|age| (0..=i128::from(max_freshness_seconds) * 1000).contains(&age)),
+                };
+                if !fresh {
                     continue;
                 }
                 match snapshot.coverage {
@@ -264,7 +272,7 @@ impl DiagnosticEngine {
         let pack = self.registry.resolve(pack_reference).ok_or_else(|| {
             rocketmq_sre_contracts::SreContractError::new(rocketmq_sre_contracts::PublicErrorCode::DescriptorNotFound)
         })?;
-        self.evaluate_pack(pack, evidence)
+        self.evaluate_pack(pack, evidence, None)
     }
 
     /// Evaluates an exact semantic version.
@@ -282,17 +290,37 @@ impl DiagnosticEngine {
         let pack = self.registry.get(id, version).ok_or_else(|| {
             rocketmq_sre_contracts::SreContractError::new(rocketmq_sre_contracts::PublicErrorCode::DescriptorNotFound)
         })?;
-        self.evaluate_pack(pack, evidence)
+        self.evaluate_pack(pack, evidence, None)
+    }
+
+    /// Evaluates rule inputs admitted by the shared evidence selector for
+    /// this exact pack version and assessment instant. Pass only the selected
+    /// inputs, excluding observations cited solely to explain gaps.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::evaluate_version`].
+    pub fn evaluate_selected_version(
+        &self,
+        id: &str,
+        version: PackVersion,
+        evidence: &[EvidenceSnapshot],
+        as_of_unix_ms: i64,
+    ) -> Result<DiagnosticReport, SreContractError> {
+        let pack = self.registry.get(id, version).ok_or_else(|| {
+            rocketmq_sre_contracts::SreContractError::new(rocketmq_sre_contracts::PublicErrorCode::DescriptorNotFound)
+        })?;
+        self.evaluate_pack(pack, evidence, Some(as_of_unix_ms))
     }
 
     fn evaluate_pack(
         &self,
         pack: &dyn DiagnosticPack,
         evidence: &[EvidenceSnapshot],
+        as_of_unix_ms: Option<i64>,
     ) -> Result<DiagnosticReport, SreContractError> {
         validate_evidence_set(evidence)?;
         pack.validate_evidence(evidence)?;
-        let context = DiagnosticContext::new(pack, evidence);
+        let context = DiagnosticContext::new(pack, evidence, as_of_unix_ms);
         let mut missing_required = context.missing_required();
         for requirement in pack.required_evidence() {
             if let Some(snapshot) = context.evidence(requirement.key) {

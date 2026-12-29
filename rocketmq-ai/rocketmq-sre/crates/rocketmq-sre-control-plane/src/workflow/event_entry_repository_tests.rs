@@ -21,6 +21,7 @@ use rocketmq_sre_contracts::AlertSource;
 use rocketmq_sre_contracts::AlertStatus;
 use rocketmq_sre_contracts::ClusterId;
 use rocketmq_sre_contracts::CorrelationId;
+use rocketmq_sre_contracts::IncidentStatus;
 use rocketmq_sre_contracts::InspectionTemplate;
 use rocketmq_sre_contracts::ResourceKind;
 use rocketmq_sre_contracts::TenantId;
@@ -33,6 +34,7 @@ use super::UnifiedEventEntryRequest;
 use super::UnifiedEventEntryService;
 use super::UnifiedEventPayload;
 use super::WorkflowEventBus;
+use super::WorkflowListQuery;
 use super::WorkflowService;
 use super::event_entry_model::ChangeEventKind;
 use super::event_entry_model::EVENT_ENTRY_SCHEMA;
@@ -80,6 +82,7 @@ async fn five_event_sources_create_replay_and_isolate_workflow_targets() {
                 summary: "Broker readiness failed".to_owned(),
                 labels: BTreeMap::from([("owner".to_owned(), "messaging".to_owned())]),
                 evidence_ids: Vec::new(),
+                starts_at: None,
                 sequence: 1,
             },
         },
@@ -219,6 +222,85 @@ async fn five_event_sources_create_replay_and_isolate_workflow_targets() {
         .expect_err("database tenant scope must fail closed");
     assert_eq!(cross_tenant_error.failure(), crate::ControlPlaneFailure::Forbidden);
     assert_eq!(cross_tenant_error.code(), "cluster_not_allowed");
+}
+
+#[tokio::test]
+#[ignore = "requires ROCKETMQ_SRE_TEST_DATABASE_URL pointing to Docker PostgreSQL"]
+async fn postgres_incident_pages_preserve_creation_order_and_scope_across_a_cursor_tie() {
+    let database_url = std::env::var("ROCKETMQ_SRE_TEST_DATABASE_URL").expect("explicit test database");
+    let repository = PostgresRepository::connect(&database_url, 4).await.unwrap();
+    let tenant_id = TenantId::new();
+    let cluster_id = ClusterId::new();
+    let excluded = ClusterId::new();
+    seed_cluster(&repository, tenant_id, cluster_id).await;
+    seed_cluster(&repository, tenant_id, excluded).await;
+    let auth = AuthContext {
+        tenant_id,
+        subject: "incident-reader".to_owned(),
+        clusters: BTreeSet::from([cluster_id]),
+        roles: BTreeSet::from(["operator".to_owned()]),
+    };
+
+    // Row zero belongs to another cluster. Rows 50 and 51 tie on creation time,
+    // with the higher UUID resolved first and the most recently updated incident last.
+    let mut ids = (0..52).map(|_| Uuid::new_v4()).collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids.swap(50, 51);
+    sqlx::query(
+        "INSERT INTO sre_incidents (id, tenant_id, cluster_id, title, symptom_family, fingerprint,
+                                    status, severity, created_by_subject, created_at, updated_at)
+         SELECT id, $1, CASE WHEN n = 0 THEN $2::uuid ELSE $3::uuid END, 'fixture', 'test', id::text,
+                CASE WHEN n = 51 THEN 'new' ELSE 'resolved' END,
+                CASE WHEN n = 51 THEN 'critical' ELSE 'info' END, 'test',
+                now() - (60 + LEAST(n, 50)) * interval '1 minute', now() - (51 - n) * interval '1 second'
+         FROM (SELECT id, pos - 1 AS n FROM unnest($4::uuid[]) WITH ORDINALITY AS seed(id, pos)) fixture
+         ORDER BY n DESC",
+    )
+    .bind(tenant_id.as_uuid())
+    .bind(excluded.as_uuid())
+    .bind(cluster_id.as_uuid())
+    .bind(&ids)
+    .execute(&repository.pool)
+    .await
+    .unwrap();
+    let mut query = WorkflowListQuery {
+        cluster_id,
+        cursor: None,
+        limit: None,
+    };
+    let first = repository.list_incidents(&auth, &query).await.unwrap();
+    assert_eq!(first.items.len(), 50);
+    assert!(first.partial);
+    assert_eq!(first.next_cursor, Some(ids[50].to_string()));
+    for (view, expected) in first.items.iter().zip(&ids[1..=50]) {
+        assert_eq!(view.incident.id.as_uuid(), *expected);
+        assert_eq!(view.incident.status, IncidentStatus::Resolved);
+    }
+    query.cursor = first.next_cursor;
+    let last = repository.list_incidents(&auth, &query).await.unwrap();
+    assert_eq!(last.items.len(), 1);
+    assert_eq!(last.items[0].incident.id.as_uuid(), ids[51]);
+    assert_eq!(last.items[0].incident.status, IncidentStatus::New);
+    assert_eq!(last.items[0].incident.severity, Some(AlertSeverity::Critical));
+    assert!(!last.partial);
+    assert!(last.next_cursor.is_none());
+
+    query.cursor = Some(ids[0].to_string());
+    let foreign_cursor = repository.list_incidents(&auth, &query).await.unwrap();
+    assert!(foreign_cursor.items.is_empty());
+    assert!(foreign_cursor.next_cursor.is_none());
+    query.cursor = None;
+    let other_tenant = AuthContext {
+        tenant_id: TenantId::new(),
+        ..auth.clone()
+    };
+    let foreign_page = repository.list_incidents(&other_tenant, &query).await.unwrap();
+    assert!(foreign_page.items.is_empty());
+    assert!(foreign_page.next_cursor.is_none());
+    query.cluster_id = excluded;
+    let error = repository.list_incidents(&auth, &query).await.unwrap_err();
+    assert_eq!(error.failure(), crate::ControlPlaneFailure::Forbidden);
+    assert_eq!(error.code(), "cluster_not_allowed");
 }
 
 async fn seed_cluster(repository: &PostgresRepository, tenant_id: TenantId, cluster_id: ClusterId) {

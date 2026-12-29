@@ -566,8 +566,8 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
         is_file_end: bool,
     ) -> Result<(), StoreError>;
 
-    /// Only used in rocksdb mode, because we build consumeQueue in batch
-    /// It will be triggered when batch dispatch is finished
+    /// Hook for the end of CommitLog dispatch. The local file store does no work
+    /// here. The RocksDB store delegates to the same no-op hook.
     fn finish_commit_log_dispatch(&self);
 
     /// Get the message store config
@@ -737,7 +737,11 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
         StateMachineVersionView::snapshot(self.get_state_machine_version())
     }
 
-    /// Check message and return size
+    /// Checks a CommitLog record and returns a `DispatchRequest` with its status and size.
+    ///
+    /// In the local file store, a valid blank marker consumes its eight-byte header and reports
+    /// success with `msg_size` set to zero. A blank marker declaring more bytes than remain reports
+    /// failure with `msg_size` set to -1 and leaves the input unchanged.
     fn check_message_and_return_size(
         &self,
         bytes: &mut Bytes,

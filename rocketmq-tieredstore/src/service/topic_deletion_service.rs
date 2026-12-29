@@ -56,7 +56,12 @@ impl TopicDeletions {
     }
 
     pub fn skips(&self, topic: &str, offset: i64) -> bool {
-        self.topics.get(topic).is_some_and(|state| offset < state.end)
+        offset < self.end(topic)
+    }
+
+    /// Records below this CommitLog offset belong to a deleted generation of the topic.
+    pub(crate) fn end(&self, topic: &str) -> i64 {
+        self.topics.get(topic).map_or(i64::MIN, |state| state.end)
     }
 
     pub(crate) fn pending(&self, topic: &str) -> bool {

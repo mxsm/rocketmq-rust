@@ -24,7 +24,7 @@ use rocketmq_transport::test_support::SessionTransportServerConfig;
 
 struct TargetedRouteFixture {
     processor: Arc<ProducerRoutePreparationProcessor>,
-    producer: DefaultMQProducerImpl,
+    producer: Arc<DefaultMQProducerImpl>,
     instance: Arc<MQClientInstance>,
     runtime: Arc<ClientRuntime>,
     server: Arc<SessionTransportServer>,
@@ -75,12 +75,15 @@ impl TargetedRouteFixture {
         let configured = DefaultMQProducer::builder(runtime.clone())
             .producer_group("targeted-route-group")
             .build();
-        let producer = DefaultMQProducerImpl::new(
+        let producer = Arc::new(DefaultMQProducerImpl::new(
             runtime.clone(),
             config,
             configured.producer_config_snapshot().as_ref().clone(),
             None,
-        );
+        ));
+        producer
+            .initialize_self_reference(&producer)
+            .expect("fixture producer self reference should initialize");
         if let Some(hook) = hook {
             producer.register_send_message_hook(hook);
             producer.freeze_hook_lists();
@@ -96,6 +99,19 @@ impl TargetedRouteFixture {
             server,
             server_runtime,
         }
+    }
+
+    fn namespaced_producer(&self, group: &str) -> DefaultMQProducer {
+        let mut config = self.producer.client_config_snapshot();
+        config.set_namespace("tenant".into());
+        let producer = DefaultMQProducer::builder(self.runtime.clone())
+            .client_config(config)
+            .producer_group(group)
+            .build();
+        let inner = producer.default_mq_producer_impl().unwrap();
+        inner.store_state(ProducerState::Running, Ordering::SeqCst);
+        inner.bind_client_instance(&self.instance).unwrap();
+        producer
     }
 
     fn accept_send(&self, queue_id: i32) {
@@ -187,6 +203,68 @@ async fn send_results_use_the_producer_namespace_even_on_a_shared_client() {
         [CheetahString::from("tenant%Orders")]
     );
     assert_eq!(receipts, vec![MessageQueue::from_parts("Orders", "broker-a", 2); 2]);
+}
+
+#[tokio::test]
+async fn view_message_uses_the_producer_namespace_for_both_lookup_paths() {
+    use rocketmq_model::utils::message_utils::build_message_id_cheetah;
+    use rocketmq_protocol::code::request_code::RequestCode;
+
+    let fixture = TargetedRouteFixture::start().await;
+    let mut producer = fixture.namespaced_producer("view-group");
+    let processor = fixture.processor.clone();
+    processor.primary_responses.lock().unwrap().extend([
+        RemotingCommand::create_response_command_with_code(ResponseCode::NoMessage),
+        RemotingCommand::create_response_command_with_code(ResponseCode::QueryNotFound),
+    ]);
+    let id = build_message_id_cheetah(fixture.server.local_addr(), 7);
+    let result = producer.view_message("Orders", id.as_str()).await;
+    fixture.shutdown().await;
+
+    assert!(result.is_err());
+    assert_eq!(
+        processor.topics.lock().unwrap().as_slice(),
+        [CheetahString::from("tenant%Orders")]
+    );
+    let requests = processor.send_requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].code(), RequestCode::ViewMessageById.to_i32());
+    assert_eq!(requests[0].ext_field("topic"), Some("tenant%Orders"));
+    assert_eq!(requests[1].code(), RequestCode::QueryMessage.to_i32());
+    assert_eq!(requests[1].ext_field("topic"), Some("tenant%Orders"));
+}
+
+#[tokio::test]
+async fn recall_uses_the_producer_namespace_for_routing_and_the_broker_request() {
+    use rocketmq_model::common::producer::recall_message_handle::HandleV1;
+    use rocketmq_protocol::protocol::header::recall_message_response_header::RecallMessageResponseHeader;
+
+    let fixture = TargetedRouteFixture::start().await;
+    let producer = fixture.namespaced_producer("recall-group");
+    let processor = fixture.processor.clone();
+    // The unregistered producer also queries the default route on a cache miss.
+    processor
+        .responses
+        .lock()
+        .unwrap()
+        .push_back(RemotingCommand::create_response_command_with_code(
+            ResponseCode::TopicNotExist,
+        ));
+
+    let mut response =
+        RemotingCommand::create_success_response_command_with_header(RecallMessageResponseHeader::new("id"));
+    response.try_make_custom_header_to_net().unwrap();
+    processor.primary_responses.lock().unwrap().push_back(response);
+    let handle = HandleV1::build_handle("tenant%Orders", "broker-a", "1707111111111", "id");
+    let result = producer.recall_message("Orders", handle).await;
+    fixture.shutdown().await;
+
+    assert_eq!(result.unwrap(), "id");
+    let header = processor.send_requests.lock().unwrap()[0]
+        .decode_command_custom_header::<RecallMessageRequestHeader>()
+        .unwrap();
+    assert_eq!(header.topic().as_str(), "tenant%Orders");
+    assert_eq!(processor.topics.lock().unwrap()[0], "tenant%Orders");
 }
 
 #[tokio::test]
@@ -441,6 +519,162 @@ async fn async_retry_switches_the_serialized_route_before_delivering_to_the_seco
         .await
         .assert_no_task_leak()
         .unwrap();
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn transaction_listener_sees_the_application_topic_with_a_namespace() {
+    struct RecordingTransactionListener {
+        execute_topics: Arc<std::sync::Mutex<Vec<CheetahString>>>,
+        check_topics: Arc<std::sync::Mutex<Vec<CheetahString>>>,
+    }
+
+    impl TransactionListener for RecordingTransactionListener {
+        fn execute_local_transaction(
+            &self,
+            msg: &Message,
+            _arg: Option<&(dyn Any + Send + Sync)>,
+        ) -> LocalTransactionState {
+            self.execute_topics.lock().unwrap().push(msg.topic().clone());
+            LocalTransactionState::Unknown
+        }
+
+        fn check_local_transaction(&self, msg: &StoredMessage) -> LocalTransactionState {
+            self.check_topics.lock().unwrap().push(msg.topic().clone());
+            LocalTransactionState::CommitMessage
+        }
+    }
+
+    let fixture = TargetedRouteFixture::start().await;
+    let mut runtime = fixture.producer.runtime_snapshot().as_ref().clone();
+    runtime.client_config.set_namespace("tenant".into());
+    fixture
+        .producer
+        .store_runtime_config(runtime.client_config.clone(), runtime.producer_config.as_ref().clone());
+    fixture.producer.init_transaction_env(1, 1, 1).unwrap();
+    let execute_topics = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let check_topics = Arc::new(std::sync::Mutex::new(Vec::new()));
+    fixture
+        .producer
+        .set_transaction_listener(Arc::new(RecordingTransactionListener {
+            execute_topics: Arc::clone(&execute_topics),
+            check_topics: Arc::clone(&check_topics),
+        }));
+    let producer_group = fixture.producer.producer_config_snapshot().producer_group().clone();
+    assert!(
+        fixture
+            .instance
+            .register_producer(producer_group.as_str(), fixture.producer.registry_owner().unwrap())
+            .await
+    );
+
+    let mut response = RemotingCommand::create_success_response_command_with_header(SendMessageResponseHeader::new(
+        "0A00000100002A9F0000000000000001".into(),
+        2,
+        1,
+        Some("tx-id".into()),
+        None,
+        None,
+    ));
+    response.try_make_custom_header_to_net().unwrap();
+    fixture.processor.primary_responses.lock().unwrap().push_back(response);
+
+    let result = fixture
+        .producer
+        .send_message_in_transaction(
+            Message::builder()
+                .topic("tenant%Orders")
+                .body_slice(b"order")
+                .build_unchecked(),
+            None,
+        )
+        .await
+        .expect("transaction send should succeed");
+
+    assert_eq!(*execute_topics.lock().unwrap(), vec![CheetahString::from("Orders")]);
+    assert_eq!(
+        result
+            .send_result
+            .as_ref()
+            .unwrap()
+            .message_queue
+            .as_ref()
+            .unwrap()
+            .topic_str(),
+        "Orders"
+    );
+    let send_request = fixture.processor.send_requests.lock().unwrap().pop().unwrap();
+    let send_header = rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::parse_request_header(
+        &send_request,
+        rocketmq_protocol::code::request_code::RequestCode::from(send_request.code()),
+    )
+    .unwrap();
+    assert_eq!(send_header.topic, "tenant%Orders");
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while fixture.processor.end_transaction_topics.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("end transaction request should reach the broker");
+    assert_eq!(
+        *fixture.processor.end_transaction_topics.lock().unwrap(),
+        vec![CheetahString::from("tenant%Orders")]
+    );
+
+    let mut half = StoredMessage {
+        topic: CheetahString::from_static_str("tenant%Orders"),
+        body: Some(bytes::Bytes::from_static(b"order")),
+        ..Default::default()
+    };
+    half.properties
+        .set(MessageConst::PROPERTY_PRODUCER_GROUP, producer_group.as_str())
+        .unwrap();
+    half.properties
+        .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "unique-key")
+        .unwrap();
+    let mut frame = bytes::BytesMut::new();
+    rocketmq_protocol::message::frame::encode_frame(&half, &mut frame).unwrap();
+    let mut check_request = RemotingCommand::create_request_command(
+        rocketmq_protocol::code::request_code::RequestCode::CheckTransactionState,
+        CheckTransactionStateRequestHeader {
+            topic: Some(CheetahString::from_static_str("tenant%Orders")),
+            tran_state_table_offset: 1,
+            commit_log_offset: 2,
+            msg_id: Some(CheetahString::from_static_str("unique-key")),
+            transaction_id: Some(CheetahString::from_static_str("tx-id")),
+            rpc_request_header: Some(RpcRequestHeader {
+                broker_name: Some(CheetahString::from_static_str("broker-a")),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .set_body(frame.freeze());
+    check_request.make_custom_header_to_net();
+    let mut processor =
+        crate::implementation::client_remoting_processor::ClientRemotingProcessor::new(&fixture.instance);
+    let response = processor
+        .check_transaction_state(fixture.server.local_addr(), &mut check_request)
+        .await
+        .expect("check transaction state callback should not fail");
+    assert!(response.is_none());
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while fixture.processor.end_transaction_topics.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("check end transaction request should reach the broker");
+    assert_eq!(*check_topics.lock().unwrap(), vec![CheetahString::from("Orders")]);
+    assert_eq!(
+        *fixture.processor.end_transaction_topics.lock().unwrap(),
+        vec![
+            CheetahString::from("tenant%Orders"),
+            CheetahString::from("tenant%Orders")
+        ]
+    );
     fixture.shutdown().await;
 }
 

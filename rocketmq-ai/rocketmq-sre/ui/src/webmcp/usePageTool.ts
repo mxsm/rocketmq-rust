@@ -54,7 +54,7 @@ export function PageToolBoundary({ children, policy = browserRollout }: PropsWit
 
 /** A page must supply its actual authorized read scope, including page-local filters. */
 export function usePageTool({
-  name, description, bindingKey, read, unavailableMessage, untrustedContentHint,
+  name, description, bindingKey, read, readV2, unavailableMessage, untrustedContentHint,
 }: PageToolDefinition) {
   const owner = useContext(PageToolContext);
   const ownerKey = owner?.key;
@@ -78,7 +78,7 @@ export function usePageTool({
       const current = new AbortController();
       registration = current;
       void registerPageTool(context, {
-        name, description, bindingKey, read, unavailableMessage, untrustedContentHint,
+        name, description, bindingKey, read, readV2, unavailableMessage, untrustedContentHint,
       }, current.signal, expiresAt, permitted, (outcome, elapsedMs) => recordActivity(domain, name, outcome, elapsedMs))
         .then(() => { if (!current.signal.aborted) recordActivity(domain, name, "registered"); })
         .catch(() => {
@@ -92,7 +92,7 @@ export function usePageTool({
       registration?.abort();
       stop();
     };
-  }, [bindingKey, description, domain, expiresAt, name, ownerKey, policy, read, tenant, unavailableMessage, untrustedContentHint]);
+  }, [bindingKey, description, domain, expiresAt, name, ownerKey, policy, read, readV2, tenant, unavailableMessage, untrustedContentHint]);
 }
 
 /** Pass undefined until a successful snapshot belongs to the current page selection. */

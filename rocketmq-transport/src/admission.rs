@@ -17,6 +17,7 @@ use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 
 use crate::contract::TransportContractViolation;
 use crate::dispatch::DeferredAdmission;
@@ -590,6 +591,8 @@ pub struct AdmissionController {
     process_budget: ResourceBudget,
     deferred_admission: Mutex<Option<DeferredAdmission>>,
     scoped: Mutex<HashMap<ScopeKey, ResourceBudget>>,
+    /// The budgets that the requests of the embedded Proxy share.
+    broker_proxy_budgets: OnceLock<Arc<PreparedScopeBudgets>>,
     observer: Option<tokio::sync::mpsc::Sender<AdmissionEvent>>,
 }
 
@@ -665,6 +668,7 @@ impl AdmissionController {
             process_budget: process_budget.clone(),
             deferred_admission: Mutex::new(None),
             scoped: Mutex::new(HashMap::new()),
+            broker_proxy_budgets: OnceLock::new(),
             observer,
         })
     }
@@ -758,41 +762,80 @@ impl AdmissionController {
         })
     }
 
+    /// Prepares the admission scope of one embedded request.
+    ///
+    /// Every embedded request has a session of its own, so a session budget only ever holds one
+    /// request. Unless the session limit is below the caller's, it cannot reject a request that
+    /// the caller's budget admits. The requests then share the caller's budgets instead of
+    /// creating six budgets each under the lock of all scopes.
     pub(crate) fn prepare_embedded_scope(
         &self,
         caller: EmbeddedCaller,
         session_id: u64,
     ) -> Result<AdmissionScopeHandle, AdmissionRejection> {
+        let session_limit_binds = self.limits.per_session.count < self.limits.per_ip.count
+            || self.limits.per_session.bytes < self.limits.per_ip.bytes;
+        let budgets = if session_limit_binds {
+            Arc::new(self.embedded_budgets(caller, Some(session_id))?)
+        } else {
+            let shared = match caller {
+                EmbeddedCaller::BrokerProxy => &self.broker_proxy_budgets,
+            };
+            match shared.get() {
+                Some(budgets) => Arc::clone(budgets),
+                None => {
+                    let budgets = Arc::new(self.embedded_budgets(caller, None)?);
+                    Arc::clone(shared.get_or_init(|| budgets))
+                }
+            }
+        };
         Ok(AdmissionScopeHandle {
-            budgets: Arc::new(PreparedScopeBudgets {
-                connection: self.embedded_scoped_budget(AdmissionResource::Connection, caller, session_id)?,
-                handshake: self.embedded_scoped_budget(AdmissionResource::Handshake, caller, session_id)?,
-                partial_frame: self.embedded_scoped_budget(AdmissionResource::PartialFrame, caller, session_id)?,
-                inflight: self.embedded_scoped_budget(AdmissionResource::Inflight, caller, session_id)?,
-                queued: self.embedded_scoped_budget(AdmissionResource::Queued, caller, session_id)?,
-                processor: self.embedded_scoped_budget(AdmissionResource::Processor, caller, session_id)?,
-            }),
+            budgets,
             observer: self.observer.clone(),
             session_id: Some(session_id),
         })
     }
 
+    fn embedded_budgets(
+        &self,
+        caller: EmbeddedCaller,
+        session_id: Option<u64>,
+    ) -> Result<PreparedScopeBudgets, AdmissionRejection> {
+        Ok(PreparedScopeBudgets {
+            connection: self.embedded_scoped_budget(AdmissionResource::Connection, caller, session_id)?,
+            handshake: self.embedded_scoped_budget(AdmissionResource::Handshake, caller, session_id)?,
+            partial_frame: self.embedded_scoped_budget(AdmissionResource::PartialFrame, caller, session_id)?,
+            inflight: self.embedded_scoped_budget(AdmissionResource::Inflight, caller, session_id)?,
+            queued: self.embedded_scoped_budget(AdmissionResource::Queued, caller, session_id)?,
+            processor: self.embedded_scoped_budget(AdmissionResource::Processor, caller, session_id)?,
+        })
+    }
+
+    /// Returns the budget of `session_id` below the caller's, or the caller's without a session.
     fn embedded_scoped_budget(
         &self,
         resource: AdmissionResource,
         caller: EmbeddedCaller,
-        session_id: u64,
+        session_id: Option<u64>,
     ) -> Result<ResourceBudget, AdmissionRejection> {
         let mut scoped = self.scoped.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let global = self.global.get(resource);
         let scoped_reserve = reserve_for(resource, self.limits.control_reserve);
         let caller_key = ScopeKey::EmbeddedCaller(resource, caller);
-        let session_key = ScopeKey::EmbeddedSession(resource, caller, session_id);
-        let scope_keys = [caller_key, session_key];
-        let mut missing_scope_count = scope_keys.into_iter().filter(|key| !scoped.contains_key(key)).count();
+        let session_key = session_id.map(|id| ScopeKey::EmbeddedSession(resource, caller, id));
+        let scope_keys = [Some(caller_key), session_key];
+        let mut missing_scope_count = scope_keys
+            .into_iter()
+            .flatten()
+            .filter(|key| !scoped.contains_key(key))
+            .count();
         if scoped.len().saturating_add(missing_scope_count) > self.limits.max_scope_keys {
             scoped.retain(|_, budget| budget.snapshot().current_count > 0);
-            missing_scope_count = scope_keys.into_iter().filter(|key| !scoped.contains_key(key)).count();
+            missing_scope_count = scope_keys
+                .into_iter()
+                .flatten()
+                .filter(|key| !scoped.contains_key(key))
+                .count();
         }
         if scoped.len().saturating_add(missing_scope_count) > self.limits.max_scope_keys {
             return Err(AdmissionRejection {
@@ -810,6 +853,9 @@ impl AdmissionController {
             scoped_reserve,
             resource,
         )?;
+        let (Some(session_key), Some(session_id)) = (session_key, session_id) else {
+            return Ok(caller_budget);
+        };
         scoped_child(
             &mut scoped,
             self.limits.max_scope_keys,
@@ -1060,6 +1106,9 @@ mod tests {
     use super::AdmissionLimits;
     use super::AdmissionResource;
     use super::AdmissionScope;
+    use super::EmbeddedCaller;
+    use super::ResourceLimit;
+    use super::ScopeKey;
 
     #[test]
     fn prepared_scope_reuses_cached_budgets_on_request_path() {
@@ -1089,5 +1138,59 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len();
         assert_eq!(final_keys, prepared_keys);
+    }
+
+    #[test]
+    fn embedded_requests_share_the_budgets_of_their_caller() {
+        let controller = AdmissionController::new(AdmissionLimits {
+            per_ip: ResourceLimit { count: 2, bytes: 1024 },
+            per_session: ResourceLimit { count: 2, bytes: 1024 },
+            ..AdmissionLimits::default()
+        });
+        let acquire = |session_id| {
+            controller
+                .prepare_embedded_scope(EmbeddedCaller::BrokerProxy, session_id)
+                .expect("prepare embedded admission scope")
+                .try_acquire(AdmissionResource::Inflight, 128, AdmissionClass::Data)
+        };
+
+        let first = acquire(1).expect("first request");
+        let second = acquire(2).expect("second request");
+        assert!(acquire(3).is_err(), "the caller's limit counts all of its requests");
+        drop(first);
+        let third = acquire(4).expect("a finished request returns its capacity");
+        drop((second, third));
+
+        assert_eq!(embedded_session_keys(&controller), 0);
+        assert_eq!(controller.snapshot().inflight.current_count, 0);
+    }
+
+    #[test]
+    fn a_session_limit_below_the_callers_still_bounds_each_embedded_request() {
+        let controller = AdmissionController::new(AdmissionLimits {
+            per_session: ResourceLimit { count: 4, bytes: 1024 },
+            ..AdmissionLimits::default()
+        });
+        let handle = controller
+            .prepare_embedded_scope(EmbeddedCaller::BrokerProxy, 1)
+            .expect("prepare embedded admission scope");
+
+        assert!(handle
+            .try_acquire(AdmissionResource::Inflight, 2048, AdmissionClass::Data)
+            .is_err());
+        assert!(handle
+            .try_acquire(AdmissionResource::Inflight, 1024, AdmissionClass::Data)
+            .is_ok());
+        assert_eq!(embedded_session_keys(&controller), 6);
+    }
+
+    fn embedded_session_keys(controller: &AdmissionController) -> usize {
+        controller
+            .scoped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .filter(|key| matches!(key, ScopeKey::EmbeddedSession(..)))
+            .count()
     }
 }

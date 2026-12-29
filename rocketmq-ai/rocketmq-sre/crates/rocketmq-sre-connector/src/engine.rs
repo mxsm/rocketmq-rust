@@ -411,7 +411,9 @@ mod tests {
     use rocketmq_sre_contracts::ClusterId;
     use rocketmq_sre_contracts::CorrelationId;
     use rocketmq_sre_contracts::CoverageStatus;
+    use rocketmq_sre_contracts::EvidenceContent;
     use rocketmq_sre_contracts::QueryId;
+    use rocketmq_sre_contracts::TenantId;
     use rocketmq_sre_contracts::TimeRange;
     use serde_json::json;
     use url::Url;
@@ -521,13 +523,180 @@ mod tests {
                 cache_status: "miss".to_owned(),
                 partial: true,
                 warnings: vec!["bounded".to_owned()],
-                data: json!({"total_lag": 42}),
+                data: json!({"consumer_group": "billing", "topic": "orders", "total_lag": 42}),
             },
             active: AtomicBool::new(true),
             query_count: AtomicUsize::new(0),
             pending_handshake: AtomicBool::new(false),
             handshake_entered: tokio::sync::Notify::new(),
         })
+    }
+
+    fn lag_query(tenant_id: TenantId, cluster_id: ClusterId, resource: &str) -> EvidenceQuery {
+        let at = Utc::now();
+        EvidenceQuery {
+            query_id: QueryId::new(),
+            correlation_id: CorrelationId::new(),
+            tenant_id,
+            cluster_id,
+            source: "rocketmq-mcp".to_owned(),
+            resource: resource.to_owned(),
+            time_range: TimeRange::new(at, at).unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn consumer_lag_reads_exact_pairs_and_never_shares_rate_history() {
+        struct LagGateway(Arc<FakeGateway>);
+
+        impl McpGateway for LagGateway {
+            async fn handshake(&self) -> Result<BTreeMap<String, VerifiedCapability>, ConnectorError> {
+                self.0.handshake().await
+            }
+
+            async fn query(
+                &self,
+                cluster: &str,
+                operation: &EvidenceOperation,
+            ) -> Result<WireEvidenceEnvelope, ConnectorError> {
+                let index = self.0.query_count.fetch_add(1, Ordering::SeqCst);
+                let (group, observed_ms) =
+                    [("billing", 0), ("billing", 2000), ("search", 5000), ("billing", 2500)][index];
+                assert_eq!(cluster, "local");
+                assert_eq!(
+                    operation,
+                    &EvidenceOperation::ConsumerLag {
+                        consumer_group: group.to_owned(),
+                        topic: "orders".to_owned(),
+                        limit: Some(200),
+                        cursor: None,
+                    }
+                );
+                let mut wire = self.0.wire.clone();
+                wire.observed_at += chrono::Duration::milliseconds(observed_ms);
+                wire.partial = false;
+                wire.warnings.clear();
+                wire.data = json!({
+                    "consumer_group": if index == 0 { "search" } else { group },
+                    "topic": "orders", "total_lag": 42, "consume_tps": 12.5,
+                    "items": [{"lag": 42}], "total_count": 1, "has_more": false,
+                });
+                Ok(wire)
+            }
+
+            async fn close(&self) {}
+        }
+
+        let tenant_id = TenantId::new();
+        let cluster_id = ClusterId::new();
+        let gateway = gateway();
+        let engine =
+            ConnectorEngine::new(config(tenant_id, cluster_id), Arc::new(LagGateway(gateway.clone()))).unwrap();
+        let cancel = CancelSignal::default();
+        let deadline = Utc::now() + chrono::Duration::seconds(4);
+        let billing = lag_query(tenant_id, cluster_id, "consumer-lag/billing/orders");
+        let mismatch = engine
+            .collect_contract_query(billing.clone(), "operator", deadline, &cancel)
+            .await;
+        assert!(matches!(mismatch, Err(error) if error.failure() == ConnectorFailure::CapabilityMismatch));
+
+        let search = EvidenceQuery {
+            resource: "consumer-lag/search/orders".to_owned(),
+            ..billing.clone()
+        };
+        let later = billing.time_range.end + chrono::Duration::milliseconds(500);
+        let too_close = EvidenceQuery {
+            time_range: TimeRange::new(later, later).unwrap(),
+            ..billing.clone()
+        };
+        for query in [billing, search, too_close] {
+            let resource = query.resource.clone();
+            let result = engine
+                .collect_contract_query(query, "operator", deadline, &cancel)
+                .await;
+            let snapshot = accepted_evidence(result.unwrap());
+            assert_eq!(snapshot.resource, resource);
+            assert_eq!(snapshot.coverage, CoverageStatus::Partial);
+            assert!(snapshot.partial);
+            assert_eq!(snapshot.warnings, ["consumer_lag_rate_history_unavailable"]);
+            let EvidenceContent::Inline(content) = snapshot.content else {
+                panic!("expected inline lag projection");
+            };
+            assert!(content.get("lag_slope_per_min").is_none());
+            assert!(content.get("produce_rate_per_sec").is_none());
+        }
+        assert_eq!(gateway.query_count.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn consumer_lag_missing_ambiguous_or_unauthorized_target_never_dispatches() {
+        let tenant_id = TenantId::new();
+        let cluster_id = ClusterId::new();
+        let gateway = gateway();
+        let engine = ConnectorEngine::new(config(tenant_id, cluster_id), gateway.clone()).unwrap();
+        let cancel = CancelSignal::default();
+        let deadline = Utc::now() + chrono::Duration::seconds(4);
+        for resource in [
+            "consumer-lag/orders",
+            "consumer-lag//orders",
+            "consumer-lag/billing,search/orders",
+            "consumer-lag/billing/orders/extra",
+        ] {
+            let query = lag_query(tenant_id, cluster_id, resource);
+            let result = engine
+                .collect_contract_query(query, "operator", deadline, &cancel)
+                .await;
+            let snapshot = accepted_evidence(result.unwrap());
+            assert_eq!(snapshot.coverage, CoverageStatus::NotProductionVerified);
+            assert!(snapshot.partial);
+        }
+        let resource = "consumer-lag/billing/orders";
+        for (tenant, cluster, subject, denial) in [
+            (
+                TenantId::new(),
+                cluster_id,
+                "operator",
+                ConnectorAdmissionRejection::TenantMismatch,
+            ),
+            (
+                tenant_id,
+                ClusterId::new(),
+                "operator",
+                ConnectorAdmissionRejection::ClusterNotAllowed,
+            ),
+            (
+                tenant_id,
+                cluster_id,
+                " ",
+                ConnectorAdmissionRejection::UnauthorizedScope,
+            ),
+        ] {
+            let query = lag_query(tenant, cluster, resource);
+            let result = engine.collect_contract_query(query, subject, deadline, &cancel).await;
+            assert!(matches!(result, Ok(ConnectorDecision::Rejected(reason)) if reason == denial));
+        }
+        for (group, resource) in [
+            ("search", "consumer-groups/billing/lag/orders"),
+            ("billing/extra", "consumer-groups/billing/extra/lag/orders"),
+        ] {
+            let request = EvidenceQueryRequest {
+                query: lag_query(tenant_id, cluster_id, resource),
+                mcp_cluster: "local".to_owned(),
+                operation: EvidenceOperation::ConsumerLag {
+                    consumer_group: group.to_owned(),
+                    topic: "orders".to_owned(),
+                    limit: None,
+                    cursor: None,
+                },
+            };
+            assert!(matches!(
+                engine.evidence(request, "operator").await,
+                Ok(ConnectorDecision::Rejected(
+                    ConnectorAdmissionRejection::InvalidEvidenceQuery
+                ))
+            ));
+        }
+        assert_eq!(gateway.query_count.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

@@ -105,7 +105,7 @@ async fn undelivered_boundary_responses_close_the_session_path_without_an_operat
     ));
     let command = request(false);
     let (session, _) = saturated.request_session(&command);
-    let outcome = dispatcher
+    let dispatch_result_on_queue_saturation = dispatcher
         .dispatch(
             &saturated.authorized,
             session,
@@ -116,7 +116,10 @@ async fn undelivered_boundary_responses_close_the_session_path_without_an_operat
         )
         .await
         .expect("queue saturation is a source-free boundary-response outcome");
-    assert_eq!(outcome, DispatchSubmissionResult::CloseSession);
+    assert_eq!(
+        dispatch_result_on_queue_saturation,
+        DispatchSubmissionResult::CloseSession
+    );
     assert_eq!(saturated_metrics.snapshot(), (1, 1, 1, 1));
     assert_eq!(saturated.admission_controller.snapshot().queued.rejected_count, 1);
     saturated.assert_no_response_frame().await;
@@ -132,7 +135,7 @@ async fn undelivered_boundary_responses_close_the_session_path_without_an_operat
     let command = request(false);
     let (session, _) = closed.request_session(&command);
     session.abort();
-    let outcome = dispatcher
+    let dispatch_result_after_session_abort = dispatcher
         .dispatch(
             &closed.authorized,
             session,
@@ -143,7 +146,10 @@ async fn undelivered_boundary_responses_close_the_session_path_without_an_operat
         )
         .await
         .expect("closed response ownership is a source-free boundary outcome");
-    assert_eq!(outcome, DispatchSubmissionResult::SessionClosed);
+    assert_eq!(
+        dispatch_result_after_session_abort,
+        DispatchSubmissionResult::SessionClosed
+    );
     assert_eq!(closed_metrics.snapshot(), (1, 1, 1, 1));
     closed.assert_no_response_frame().await;
     closed.shutdown().await;
@@ -236,7 +242,7 @@ async fn handler_route_one_way_boundary_rejections_do_not_write_frames() {
     let mut expired = DispatchHarness::new("handler-oneway-deadline-rejection").await;
     let command = request(true);
     let (session, original) = expired.request_session(&command);
-    let outcome = expired
+    let deadline_rejection = expired
         .authorized
         .dispatch_handler(
             expired.context(Some(RequestDeadline::after(Duration::ZERO))),
@@ -250,7 +256,7 @@ async fn handler_route_one_way_boundary_rejections_do_not_write_frames() {
         )
         .await
         .expect("expired one-way handler request is rejected without a response write");
-    assert_eq!(outcome, DispatchSubmissionResult::Rejected);
+    assert_eq!(deadline_rejection, DispatchSubmissionResult::Rejected);
     expired.assert_no_response().await;
     expired.shutdown().await;
 
@@ -258,7 +264,7 @@ async fn handler_route_one_way_boundary_rejections_do_not_write_frames() {
     let mut denied = DispatchHarness::new_with_security("handler-oneway-security-rejection", security).await;
     let command = request(true);
     let (session, original) = denied.request_session(&command);
-    let outcome = denied
+    let security_rejection = denied
         .authorized
         .dispatch_handler(
             denied.context(None),
@@ -272,7 +278,7 @@ async fn handler_route_one_way_boundary_rejections_do_not_write_frames() {
         )
         .await
         .expect("denied one-way handler request is rejected without a response write");
-    assert_eq!(outcome, DispatchSubmissionResult::Rejected);
+    assert_eq!(security_rejection, DispatchSubmissionResult::Rejected);
     denied.assert_no_response().await;
     denied.shutdown().await;
 
@@ -288,7 +294,7 @@ async fn handler_route_one_way_boundary_rejections_do_not_write_frames() {
         .expect("hold the only queued permit");
     let command = request(true);
     let (session, original) = saturated.request_session(&command);
-    let outcome = saturated
+    let queue_capacity_rejection = saturated
         .authorized
         .dispatch_handler(
             saturated.context(None),
@@ -302,7 +308,7 @@ async fn handler_route_one_way_boundary_rejections_do_not_write_frames() {
         )
         .await
         .expect("saturated one-way handler request is rejected without a response write");
-    assert_eq!(outcome, DispatchSubmissionResult::Rejected);
+    assert_eq!(queue_capacity_rejection, DispatchSubmissionResult::Rejected);
     saturated.assert_no_response().await;
     drop(queued);
     saturated.shutdown().await;

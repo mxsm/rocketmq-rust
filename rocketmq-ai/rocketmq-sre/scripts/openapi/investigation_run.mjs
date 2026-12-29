@@ -36,28 +36,36 @@ function rewriteSchema(value, prefix) {
           if (child === "#" || child.startsWith("#/")) {
             return [key, `#/components/schemas/${prefix}${child.slice(1)}`];
           }
-          throw new Error(`Investigation-run schema has a non-local reference: ${prefix}`);
+          throw new Error(`Workflow schema has a non-local reference: ${prefix}`);
         }
         return [key, rewriteSchema(child, prefix)];
       }),
   );
 }
 
+/** Import one Rust-exported workflow schema and namespace its definitions. */
+export function importWorkflowSchema(schemas, prefix, source) {
+  if (!source || typeof source !== "object" || Array.isArray(source)) {
+    throw new Error(`Workflow schema is not an object: ${prefix}`);
+  }
+  // Preserve existing component order on repeat generation. Remove only
+  // definitions no longer exported by Rust.
+  const namespace = `${prefix}__`;
+  for (const key of Object.keys(schemas)) {
+    if (key.startsWith(namespace) && !Object.hasOwn(source.$defs ?? {}, key.slice(namespace.length))) {
+      delete schemas[key];
+    }
+  }
+  schemas[prefix] = rewriteSchema(source, prefix);
+  for (const [name, definition] of Object.entries(source.$defs ?? {})) {
+    schemas[`${prefix}__${name}`] = rewriteSchema(definition, prefix);
+  }
+}
+
 /** Keeps Rust component import separate from transport registration. */
 export function extendInvestigationRunContracts({ schemas, readSchema }) {
   for (const [prefix, filename] of Object.entries(INVESTIGATION_RUN_SCHEMA_FILES)) {
-    const source = readSchema(filename);
-    if (!source || typeof source !== "object" || Array.isArray(source)) {
-      throw new Error(`Investigation-run schema is not an object: ${prefix}`);
-    }
-    // Removed Rust definitions must not survive as stale generated DTOs.
-    for (const key of Object.keys(schemas)) {
-      if (key === prefix || key.startsWith(`${prefix}__`)) delete schemas[key];
-    }
-    schemas[prefix] = rewriteSchema(source, prefix);
-    for (const [name, definition] of Object.entries(source.$defs ?? {})) {
-      schemas[`${prefix}__${name}`] = rewriteSchema(definition, prefix);
-    }
+    importWorkflowSchema(schemas, prefix, readSchema(filename));
   }
 }
 

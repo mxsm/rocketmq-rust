@@ -125,8 +125,8 @@ impl BlockingLane {
 /// count, because listeners usually wait on I/O.
 const CONSUME_LISTENER_DEFAULT_CONCURRENCY: usize = 64;
 
-/// Listener calls queued behind a busy lane wait rather than being rejected;
-/// each consumer already bounds its own in-flight calls.
+/// By default, up to 1,024 calls can wait for a consume listener thread.
+/// The pool rejects new submissions immediately when the queue is full.
 const CONSUME_LISTENER_DEFAULT_QUEUE_DEPTH: usize = 1024;
 
 /// Java's default `consumeTimeout`. A call still queued after this long is

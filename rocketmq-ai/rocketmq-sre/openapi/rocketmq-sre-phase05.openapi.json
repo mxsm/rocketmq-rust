@@ -986,6 +986,26 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/ClusterId"
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
           }
         ],
         "responses": {
@@ -1059,6 +1079,26 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/ClusterId"
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
           }
         ],
         "responses": {
@@ -1111,11 +1151,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Queued read-only diagnosis",
+            "description": "Completed diagnosis or queued read-only diagnosis",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DiagnosisDispatch"
+                  "$ref": "#/components/schemas/DiagnosisReceipt"
                 }
               }
             }
@@ -2064,10 +2104,24 @@
                     "$ref": "#/components/schemas/AlertIngestionOutcome"
                   }
                 }
+              },
+              "application/vnd.rocketmq-sre.alert-ingestion.v2+json": {
+                "schema": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 128,
+                  "items": {
+                    "$ref": "#/components/schemas/AlertOccurrenceReceipt"
+                  }
+                }
               }
             }
+          },
+          "409": {
+            "description": "Writer version mismatch, paused source or conflicting alert identity."
           }
-        }
+        },
+        "description": "For a promoted source send exactly Accept: application/vnd.rocketmq-sre.alert-ingestion.v2+json. Each resolved item needs endsAt. Each item commits independently. Other sources retain application/json."
       }
     },
     "/v1/integrations/events": {
@@ -2092,10 +2146,19 @@
                 "schema": {
                   "$ref": "#/components/schemas/AlertIngestionOutcome"
                 }
+              },
+              "application/vnd.rocketmq-sre.alert-ingestion.v2+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertOccurrenceReceipt"
+                }
               }
             }
+          },
+          "409": {
+            "description": "Writer version mismatch, paused source or conflicting alert identity."
           }
-        }
+        },
+        "description": "For a promoted source send exactly Accept: application/vnd.rocketmq-sre.alert-ingestion.v2+json. Provide starts_at and occurred_at. Other sources retain application/json."
       }
     },
     "/v1/integrations/webhook/test": {
@@ -13838,10 +13901,19 @@
                 "schema": {
                   "$ref": "#/components/schemas/UnifiedEventEntryResult"
                 }
+              },
+              "application/vnd.rocketmq-sre.alert-ingestion.v2+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnifiedAlertOccurrenceReceipt"
+                }
               }
             }
+          },
+          "409": {
+            "description": "Writer version mismatch, paused source or conflicting alert identity."
           }
-        }
+        },
+        "description": "For a promoted source send exactly Accept: application/vnd.rocketmq-sre.alert-ingestion.v2+json. Only source_kind=alert supports v2. Provide starts_at and occurred_at. Other sources retain application/json."
       }
     },
     "/v1/operations/analytics": {
@@ -16869,6 +16941,457 @@
           }
         }
       }
+    },
+    "/v1/operations/duty-queue/incidents": {
+      "get": {
+        "operationId": "listDutyIncidents",
+        "summary": "Read authorized incidents and their diagnosis summaries in one snapshot",
+        "description": "Reuse the opaque cursor within the same authorized scope and page size. Discard expired or revoked snapshots. A null summary leaves revision count and evidence quality unknown.",
+        "security": [
+          {
+            "oidc": [
+              "rocketmq:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClusterId"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bounded incident snapshot with nullable diagnosis summaries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DutyIncidentPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Snapshot unavailable. Start a new read without a cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/operations/duty-queue": {
+      "get": {
+        "operationId": "listDutyQueue",
+        "summary": "Read the prioritized duty queue for one authorized cluster",
+        "description": "Counts, rows and diagnosis summaries share a bounded snapshot. Each refresh without a cursor creates a snapshot. Only three are retained per tenant and subject. Active results exclude merged and suppressed incidents. Explicit windows filter update times using current status. Narrow the filters when partial is true.",
+        "security": [
+          {
+            "oidc": [
+              "rocketmq:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClusterId"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "description": "Defaults to 8 for overview and 50 for incidents."
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "overview",
+                "incidents"
+              ],
+              "default": "overview"
+            },
+            "description": "Overview includes investigations."
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "follow",
+                "absolute",
+                "calendar"
+              ],
+              "default": "all"
+            },
+            "description": "Follow covers the latest 24 hours. Supply both from and to only in absolute or calendar mode."
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "Inclusive start. Required in absolute and calendar modes."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "Required end, inclusive in absolute mode and exclusive in calendar mode."
+          },
+          {
+            "name": "owner",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "description": "Exact incident owner. Assignment alone does not acknowledge an incident."
+          },
+          {
+            "name": "resource",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "description": "Exact resource key."
+          },
+          {
+            "name": "severity",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "critical",
+                "error",
+                "warning",
+                "info"
+              ]
+            },
+            "description": "Incident severity. Investigations have no severity."
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "new",
+                "open",
+                "collecting",
+                "diagnosing",
+                "needs_evidence",
+                "monitoring",
+                "resolved",
+                "escalated",
+                "closed",
+                "promoted"
+              ]
+            },
+            "description": "Exact workflow status within the selected view and history setting."
+          },
+          {
+            "name": "history",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Select only resolved or escalated incidents and closed or promoted investigations. No carry-over."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^dq1[.][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "description": "Opaque page handle. Repeat the same filters and view, except when using incidents_cursor. Omit limit to reuse the frozen page size. Refresh after expiry or a scope change."
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "With a follow-mode cursor, compare the bounded result without allocating a snapshot or disclosing changes."
+          },
+          {
+            "name": "preserve_cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^dq1[.][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            "description": "On a fresh active follow read, reauthorize and retain this same-filter root page within the three-snapshot limit. Does not extend its deadline. Cannot be combined with cursor, compare or history."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authorized duty counts and snapshot page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DutyQueuePage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Snapshot expired, unknown cursor or query mismatch. Discard the cursor and start a fresh read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/fleet/health/quality": {
+      "get": {
+        "operationId": "getFleetHealthQuality",
+        "tags": [
+          "Fleet"
+        ],
+        "summary": "Read capacity risk and evidence gaps for authorized clusters",
+        "description": "Version 1 evaluates only the Store disk_capacity signal across the fast, medium and slow window pairs.",
+        "security": [
+          {
+            "oidc": [
+              "rocketmq:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "region",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Capacity quality for the selected fleet region",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetHealthQuality"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sanitized request refusal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -18113,7 +18636,8 @@
         ],
         "properties": {
           "schema_version": {
-            "type": "string"
+            "type": "string",
+            "const": "rocketmq-sre.diagnosis-dispatch.v1"
           },
           "incident_id": {
             "type": "string",
@@ -23547,6 +24071,11 @@
           "occurred_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Verified cycle start, required for v2 alert receipts. Must not follow occurred_at."
           }
         }
       },
@@ -32690,6 +33219,11 @@
             "type": "integer",
             "format": "uint64",
             "minimum": 0
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Verified cycle start, required for v2 alert receipts. Must not follow occurred_at."
           }
         }
       },
@@ -49891,6 +50425,1501 @@
             ]
           }
         }
+      },
+      "Incident": {
+        "description": "Versioned incident aggregate used by the diagnosis workflow.",
+        "properties": {
+          "cluster_id": {
+            "$ref": "#/components/schemas/Incident__ClusterId"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hypotheses": {
+            "items": {
+              "$ref": "#/components/schemas/Incident__Hypothesis"
+            },
+            "type": "array"
+          },
+          "id": {
+            "$ref": "#/components/schemas/Incident__IncidentId"
+          },
+          "last_alert_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "occurrence_count": {
+            "default": 0,
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reopened_from_incident_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Incident__IncidentId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resource": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Incident__AlertSeverity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/Incident__IncidentStatus"
+          },
+          "symptom_family": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tenant_id": {
+            "$ref": "#/components/schemas/Incident__TenantId"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "tenant_id",
+          "cluster_id",
+          "title",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "Incident",
+        "type": "object"
+      },
+      "Incident__AlertSeverity": {
+        "description": "Stable alert severity independent of an upstream provider's spelling.",
+        "enum": [
+          "info",
+          "warning",
+          "error",
+          "critical"
+        ],
+        "type": "string"
+      },
+      "Incident__ClusterId": {
+        "description": "Internal identifier for an onboarded cluster.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "Incident__DiagnosticEvidence": {
+        "description": "Evidence linked to a hypothesis with an explicit rationale.",
+        "properties": {
+          "confidence_percent": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "evidence_id": {
+            "$ref": "#/components/schemas/Incident__EvidenceId"
+          },
+          "rationale": {
+            "type": "string"
+          },
+          "relation": {
+            "$ref": "#/components/schemas/Incident__EvidenceRelation"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "relation",
+          "rationale",
+          "confidence_percent"
+        ],
+        "type": "object"
+      },
+      "Incident__EvidenceId": {
+        "description": "Stable identifier for an evidence snapshot.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "Incident__EvidenceRelation": {
+        "description": "Whether a piece of evidence supports or contradicts a hypothesis.",
+        "enum": [
+          "supports",
+          "contradicts"
+        ],
+        "type": "string"
+      },
+      "Incident__Hypothesis": {
+        "description": "Explainable diagnostic hypothesis with supporting and counter-evidence.",
+        "properties": {
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/Incident__DiagnosticEvidence"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "missing_evidence": {
+            "description": "Evidence that must still be collected before this hypothesis can be\npromoted from an inconclusive state.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "statement": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/Incident__HypothesisStatus"
+          }
+        },
+        "required": [
+          "id",
+          "statement",
+          "status"
+        ],
+        "type": "object"
+      },
+      "Incident__HypothesisStatus": {
+        "description": "Evaluation state for a diagnostic hypothesis.",
+        "enum": [
+          "proposed",
+          "supported",
+          "rejected",
+          "inconclusive"
+        ],
+        "type": "string"
+      },
+      "Incident__IncidentId": {
+        "description": "Stable identifier for an SRE incident.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "Incident__IncidentStatus": {
+        "description": "Phase 00 incident lifecycle.",
+        "enum": [
+          "new",
+          "collecting",
+          "diagnosing",
+          "needs_evidence",
+          "monitoring",
+          "resolved",
+          "escalated"
+        ],
+        "type": "string"
+      },
+      "Incident__TenantId": {
+        "description": "Stable tenant boundary identifier.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "DutyDiagnosisSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "revision_count",
+          "latest_diagnosis_partial",
+          "observed_at",
+          "valid_until",
+          "source_gaps"
+        ],
+        "properties": {
+          "revision_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Zero confirms no revisions. Null means the count could not be verified."
+          },
+          "latest_diagnosis_partial": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Quality of the highest revision. Null means unknown or expired."
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Oldest verified observation cited by the latest diagnosis."
+          },
+          "valid_until": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inclusive freshness deadline for the evidence, independent of snapshot expiry."
+          },
+          "source_gaps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "DutyIncidentRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "incident",
+          "diagnosis_summary"
+        ],
+        "properties": {
+          "incident": {
+            "$ref": "#/components/schemas/Incident"
+          },
+          "diagnosis_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DutyDiagnosisSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "DutyIncidentPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "observed_at",
+          "expires_at",
+          "next_cursor",
+          "partial",
+          "warnings",
+          "items"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "rocketmq-sre.duty-incidents.v1"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "Snapshot truncation, independent of diagnosis quality."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "items": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/DutyIncidentRow"
+            }
+          },
+          "first_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque cursor to replay the first page of this frozen snapshot. Omitting the request cursor starts a new snapshot."
+          }
+        }
+      },
+      "DiagnosisRevision": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "incident_id",
+          "revision",
+          "status",
+          "rule_result",
+          "hypotheses",
+          "evidence_ids",
+          "primary_model_invocation_id",
+          "execution_eligible",
+          "partial",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "incident_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "status": {
+            "$ref": "#/components/schemas/Incident__IncidentStatus"
+          },
+          "rule_result": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "hypotheses": {
+            "type": "array",
+            "items": {}
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "primary_model_invocation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "execution_eligible": {
+            "type": "boolean",
+            "const": false
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DiagnosisResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "incident_id",
+          "revision",
+          "pack_id",
+          "mode",
+          "reason",
+          "budget",
+          "execution_eligible"
+        ],
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "const": "rocketmq-sre.diagnosis.v1"
+          },
+          "incident_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/DiagnosisRevision"
+          },
+          "pack_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "rules_only",
+              "model_assisted"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "budget": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "tool_calls_used",
+              "tool_calls_limit",
+              "query_retries_used",
+              "query_retries_limit",
+              "schema_repairs_used",
+              "schema_repairs_limit",
+              "model_input_tokens",
+              "model_output_tokens"
+            ],
+            "properties": {
+              "tool_calls_used": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "tool_calls_limit": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "query_retries_used": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "query_retries_limit": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "schema_repairs_used": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "schema_repairs_limit": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              },
+              "model_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "model_output_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              }
+            }
+          },
+          "execution_eligible": {
+            "type": "boolean",
+            "const": false
+          }
+        }
+      },
+      "DiagnosisReceipt": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/DiagnosisResponse"
+          },
+          {
+            "$ref": "#/components/schemas/DiagnosisDispatch"
+          }
+        ],
+        "description": "A completed revision or a historical queued dispatch. Verify the incident ID and revision owner before use. If the outcome is uncertain, read the authorized incident without replaying the POST."
+      },
+      "DutyQueueCount": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "group",
+          "carry_over",
+          "total",
+          "first_cursor"
+        ],
+        "properties": {
+          "group": {
+            "type": "string",
+            "enum": [
+              "critical_unacked",
+              "ack_overdue",
+              "resolve_overdue",
+              "unacked",
+              "needs_evidence",
+              "other",
+              "history"
+            ]
+          },
+          "carry_over": {
+            "type": "boolean",
+            "description": "An active critical unacknowledged or overdue incident last updated before the window."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "first_cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^dq1[.][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "First page of this group and carry-over partition in the current view. Null if truncated before this group."
+          }
+        }
+      },
+      "DutyQueueRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "group",
+          "carry_over",
+          "title",
+          "status",
+          "owner",
+          "severity",
+          "resource",
+          "updated_at",
+          "due_at",
+          "diagnosis_summary"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "incident",
+              "investigation"
+            ]
+          },
+          "group": {
+            "type": "string",
+            "enum": [
+              "critical_unacked",
+              "ack_overdue",
+              "resolve_overdue",
+              "unacked",
+              "needs_evidence",
+              "other",
+              "history"
+            ]
+          },
+          "carry_over": {
+            "type": "boolean",
+            "description": "An active critical unacknowledged or overdue incident last updated before the window."
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "new",
+              "open",
+              "collecting",
+              "diagnosing",
+              "needs_evidence",
+              "monitoring",
+              "resolved",
+              "escalated",
+              "closed",
+              "promoted"
+            ]
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "critical",
+                  "error",
+                  "warning",
+                  "info"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resource": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "diagnosis_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DutyDiagnosisSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "DutyQueuePage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "cluster_id",
+          "view",
+          "mode",
+          "history",
+          "observed_at",
+          "window_start",
+          "window_end",
+          "counts",
+          "items",
+          "partial",
+          "expires_at",
+          "first_cursor",
+          "incidents_cursor",
+          "next_cursor",
+          "warnings"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "rocketmq-sre.duty-queue.v1"
+          },
+          "cluster_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "view": {
+            "type": "string",
+            "enum": [
+              "overview",
+              "incidents"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "all",
+              "follow",
+              "absolute",
+              "calendar"
+            ]
+          },
+          "history": {
+            "type": "boolean"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "window_start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "window_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "counts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DutyQueueCount"
+            },
+            "description": "Disjoint counts across all authorized matches before the page limit, split by carry-over."
+          },
+          "items": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/DutyQueueRow"
+            }
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "Snapshot truncated at 2,000 rows or 2 MiB. Narrow the filters. Ordinary pagination is complete."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Exclusive snapshot expiry, at most 120 seconds after observed_at."
+          },
+          "first_cursor": {
+            "type": "string",
+            "pattern": "^dq1[.][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "description": "Replay the first page of this view and partition."
+          },
+          "incidents_cursor": {
+            "type": "string",
+            "pattern": "^dq1[.][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "description": "Open all incidents in this same snapshot using view=incidents."
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^dq1[.][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Next page of this view and partition, or null at the end."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "duty_snapshot_truncated_narrow_filters indicates a truncated snapshot."
+          },
+          "has_updates": {
+            "type": "boolean",
+            "description": "Only for compare=true. A visible count or projected item changed in this view and partition. Rows and observed_at remain frozen."
+          }
+        }
+      },
+      "CapacityQualityState": {
+        "type": "string",
+        "enum": [
+          "risk",
+          "clear",
+          "unknown"
+        ],
+        "description": "A valid trigger establishes risk even with other evidence missing. Clear requires every configured capacity window pair to be valid and negative. Otherwise the result is unknown."
+      },
+      "CapacityQualityReason": {
+        "type": "string",
+        "enum": [
+          "report_missing",
+          "report_invalid",
+          "policy_mismatch",
+          "capacity_missing",
+          "window_missing",
+          "window_invalid",
+          "window_partial",
+          "window_stale"
+        ]
+      },
+      "ClusterHealthQuality": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "cluster_id",
+          "external_cluster_key",
+          "region",
+          "report_present",
+          "report_observed_at",
+          "source_observed_at",
+          "capacity_state",
+          "partial",
+          "missing_reasons"
+        ],
+        "properties": {
+          "cluster_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "external_cluster_key": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "report_present": {
+            "type": "boolean",
+            "description": "Whether a stored report exists, independently of its validity."
+          },
+          "report_observed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Observation time of the stored report when available."
+          },
+          "source_observed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Oldest known observation of an identified capacity sample. Null when no such observation is available."
+          },
+          "capacity_state": {
+            "$ref": "#/components/schemas/CapacityQualityState"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "missing_reasons": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/CapacityQualityReason"
+            }
+          }
+        }
+      },
+      "FleetHealthQuality": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "evaluated_at",
+          "policy_version",
+          "partial",
+          "clusters"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": "rocketmq-sre.fleet-health-quality.v1"
+          },
+          "evaluated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Server evaluation time in UTC."
+          },
+          "policy_version": {
+            "type": "string",
+            "description": "Algorithm version of the effective SLO policy."
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "clusters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClusterHealthQuality"
+            }
+          }
+        }
+      },
+      "AlertOccurrenceReceipt": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence",
+              "incident_id"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "linked"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "linked"
+              },
+              "created": {
+                "type": "boolean"
+              },
+              "recurrence": {
+                "type": "boolean"
+              },
+              "incident_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence",
+              "incident_id"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "replayed"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "linked"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean"
+              },
+              "incident_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "unmatched"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "unmatched"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean",
+                "const": false
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "replayed"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "unmatched"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean",
+                "const": false
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "historical"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "historical"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean",
+                "const": false
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "replayed"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "historical"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean",
+                "const": false
+              }
+            }
+          }
+        ]
+      },
+      "UnifiedAlertOccurrenceReceipt": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence",
+              "incident_id",
+              "entry_id"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "linked"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "linked"
+              },
+              "created": {
+                "type": "boolean"
+              },
+              "recurrence": {
+                "type": "boolean"
+              },
+              "incident_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "entry_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence",
+              "incident_id",
+              "entry_id"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "replayed"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "linked"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean"
+              },
+              "incident_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "entry_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence",
+              "entry_id"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "unmatched"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "unmatched"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean",
+                "const": false
+              },
+              "entry_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence",
+              "entry_id"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "replayed"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "unmatched"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean",
+                "const": false
+              },
+              "entry_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence",
+              "entry_id"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "historical"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "historical"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean",
+                "const": false
+              },
+              "entry_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "occurrence_id",
+              "outcome",
+              "original_outcome",
+              "created",
+              "recurrence",
+              "entry_id"
+            ],
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "const": "rocketmq-sre.alert-ingestion.v2"
+              },
+              "occurrence_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "outcome": {
+                "type": "string",
+                "const": "replayed"
+              },
+              "original_outcome": {
+                "type": "string",
+                "const": "historical"
+              },
+              "created": {
+                "type": "boolean",
+                "const": false
+              },
+              "recurrence": {
+                "type": "boolean",
+                "const": false
+              },
+              "entry_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          }
+        ]
       }
     }
   },

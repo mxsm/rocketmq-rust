@@ -15,6 +15,7 @@
 use std::collections::BTreeSet;
 
 use chrono::Duration;
+use chrono::Timelike;
 use chrono::Utc;
 use rocketmq_sre_contracts::AUTOMATION_SCHEMA_VERSION;
 use rocketmq_sre_contracts::AutomationBudget;
@@ -23,6 +24,7 @@ use rocketmq_sre_contracts::AutomationRunStatus;
 use rocketmq_sre_contracts::ClusterId;
 use rocketmq_sre_contracts::CorrelationId;
 use rocketmq_sre_contracts::EvidenceContent;
+use rocketmq_sre_contracts::EvidenceExposure;
 use rocketmq_sre_contracts::EvidenceQuery;
 use rocketmq_sre_contracts::EvidenceSnapshot;
 use rocketmq_sre_contracts::PreventiveAutomationRequest;
@@ -242,7 +244,8 @@ const fn automation_budget() -> AutomationBudget {
 }
 
 async fn persist_capacity_fault(evidence: &EvidenceService, auth: &AuthContext, cluster_id: ClusterId) {
-    let observed_at = Utc::now();
+    // Model the fixed Prometheus request, which sends the range end in whole seconds.
+    let observed_at = Utc::now().with_nanosecond(0).expect("whole-second timestamp");
     let query = EvidenceQuery {
         query_id: QueryId::new(),
         correlation_id: CorrelationId::new(),
@@ -252,7 +255,7 @@ async fn persist_capacity_fault(evidence: &EvidenceService, auth: &AuthContext, 
         resource: "capacity-runway/preventive-test".to_owned(),
         time_range: TimeRange::new(observed_at - Duration::minutes(1), observed_at).expect("valid capacity time range"),
     };
-    let snapshot = EvidenceSnapshot::capture(
+    let mut snapshot = EvidenceSnapshot::capture(
         query,
         current_evidence_schema(),
         observed_at,
@@ -263,6 +266,7 @@ async fn persist_capacity_fault(evidence: &EvidenceService, auth: &AuthContext, 
         })),
     )
     .expect("capacity Evidence");
+    snapshot.exposure = EvidenceExposure::PrometheusApi;
     evidence
         .persist_cluster(auth, snapshot)
         .await

@@ -22,7 +22,7 @@ use super::{
     tests::{broker_item, services, topic_item},
 };
 use crate::{
-    components::table_columns::ResourceTable as _,
+    components::{app_shell::ShellLayout, table_columns::ResourceTable as _},
     route::{AppRoute, BrokerTab, ConsumerTab, RouteKey, TopicTab},
     services::{
         FakeAuthService, StartupSnapshot, dashboard_broker::test_support::FakeDashboardBrokerOperations,
@@ -378,7 +378,7 @@ fn list_panels_fill_the_page_when_their_columns_are_narrower_than_the_window(cx:
         (AppRoute::Messages, "messages-panel"),
     ] {
         shell.go(&route);
-        for width in [1024., 1440., 1800., 2560.] {
+        for width in [1024., 1440., 1800., 2560., 3840.] {
             let viewport = size(px(width), px(900.));
             shell.cx.simulate_resize(viewport);
             let root = shell.root.clone();
@@ -387,11 +387,46 @@ fn list_panels_fill_the_page_when_their_columns_are_narrower_than_the_window(cx:
             }
             let page = shell.cx.debug_bounds("page-content").unwrap();
             let panel = shell.cx.debug_bounds(selector).unwrap();
+            let sidebar = ShellLayout::new(viewport).sidebar.unwrap();
+            assert_eq!(
+                (page.left(), page.right()),
+                (sidebar, px(width)),
+                "no empty sides at {width}"
+            );
             assert!(
                 panel.size.width >= page.size.width - px(64.) && panel.right() <= page.right(),
                 "{selector} at {width}: {panel:?} in {page:?}"
             );
         }
+    }
+}
+
+#[gpui::test]
+fn a_taller_window_shows_more_rows_on_a_page(cx: &mut gpui::TestAppContext) {
+    let mut shell = Shell::open(cx);
+    for route in [AppRoute::Topics, AppRoute::Consumers, AppRoute::Producers] {
+        shell.go(&route);
+        let mut rows = |height: f32| {
+            let viewport = size(px(2560.), px(height));
+            shell.cx.simulate_resize(viewport);
+            let root = shell.root.clone();
+            for _ in 0..3 {
+                shell.cx.draw(point(px(0.), px(0.)), viewport, |_, _| root.clone());
+                shell.cx.run_until_parked();
+            }
+            shell.cx.read(|app| {
+                let pages = &shell.dashboard.read(app).legacy_pages;
+                match route {
+                    AppRoute::Topics => pages.topics.read(app).store.page_size,
+                    AppRoute::Consumers => pages.consumers.read(app).store.page_size,
+                    _ => pages.producers.read(app).store.page_size,
+                }
+            })
+        };
+        let tall = rows(1369.);
+        assert!(tall >= 18, "{route:?} shows {tall} rows");
+        assert_eq!(rows(560.), 10, "{route:?} keeps the smallest page in a low window");
+        assert_eq!(rows(1369.), tall, "{route:?}");
     }
 }
 

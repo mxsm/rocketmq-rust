@@ -130,10 +130,13 @@ brokerClusterName = "DocsCluster"
 | `cluster.brokerClusterName` | string / `DefaultCluster` | 目标 Broker 集群。 |
 | `cluster.mqClientApiTimeoutMs` / `cluster.sendMessageTimeoutMs` | u64 / 各 `3000` | Cluster 客户端 API 与发送超时，单位为毫秒。 |
 | `cluster.commandQueueCapacity` / `cluster.commandQueueMaxBytes` | usize / `1024` / `67108864` | 独立的请求数量与字节数预算。 |
-| `cluster.ioMaxInflight` / `cluster.longPollMaxInflight` | usize / `1024` / `256` | 普通 I/O 与长轮询并发预算。同一客户端的普通消息发送在 `ioMaxInflight` 内并发执行，顺序消息和事务消息的发送保持顺序。 |
+| `cluster.ioMaxInflight` / `cluster.longPollMaxInflight` | usize / 各 `1024` | 普通 I/O 与长轮询并发预算。同一客户端的普通消息发送和同一消费组的 ACK 在 `ioMaxInflight` 内并发执行，顺序消息和事务消息的发送保持顺序。每个空闲消费者在每个 Broker 上占用一个长轮询，因此 `longPollMaxInflight` 限制单个 Proxy 可服务的消费者数量；需要更多时，请同时调大 `commandQueueCapacity` 和 `runtime.consumerPermits`。 |
 | `local.brokerName` | string / `rocketmq-proxy-local` | Local 模式下的嵌入式 Broker 名称。 |
 | `local.brokerListenPort` | u16 / `10911` | 嵌入式 Broker 端口，与 Proxy 入口独立。 |
 | `local.storeRootDir` | string / `store/proxy/local-broker` | Local 存储根目录；非绝对路径时相对于工作目录解析。 |
+| `local.commandQueueCapacity` / `local.commandQueueMaxBytes` | usize / `1024` / `16777216` | Local 模式的请求数量与字节数预算，普通命令和长轮询各用一份。 |
+| `local.commandQueueMaxAgeMillis` | u64 / `1000` | 请求等待执行名额的最长时间，单位为毫秒；超过后 Proxy 以请求过多拒绝。 |
+| `local.ioMaxInflight` / `local.longPollMaxInflight` | usize / `16` / `1024` | 对嵌入式 Broker 的普通命令与长轮询并发预算。消息发送和 ACK 在 `ioMaxInflight` 内并发执行，同一客户端带消息组的消息保持顺序。每个空闲消费者占用一个长轮询，因此 `longPollMaxInflight` 限制 Proxy 可服务的消费者数量；需要更多时，请同时调大 `commandQueueCapacity` 和 `runtime.consumerPermits`。 |
 
 普通模式、监听器、后端与接纳限制变更应作为启动配置处理。解析成功不代表所有限制已组成有效的运行时配置，启动阶段与所属子系统还会继续校验。路由、发送和拉取示例及其当前执行覆盖范围见 [Proxy 部署](../deployment/proxy.md)。
 

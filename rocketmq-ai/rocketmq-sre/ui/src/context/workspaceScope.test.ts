@@ -19,6 +19,25 @@ const scope = {
 };
 
 describe("workspace URL scope", () => {
+  it("preserves duty filters on sidebar navigation without forwarding group handles, cursors or identity", () => {
+    const current = projectWorkspaceSearch(
+      "?duty_mode=follow&duty_owner=reader&duty_group=other&cursor=dq1.secret&tenant_id=invalid", scope,
+    );
+    const target = new URLSearchParams(inheritWorkspaceSearch(current, "", "/incidents"));
+    expect(target.get("duty_mode")).toBe("follow");
+    expect(target.get("duty_owner")).toBe("reader");
+    for (const key of ["cursor", "tenant_id", "duty_group"]) expect(target.has(key)).toBe(false);
+    expect(inheritWorkspaceSearch(current, "", "/investigations")).not.toContain("duty_");
+    expect(inheritWorkspaceSearch(current, "?duty_mode=all", "/incidents")).not.toContain("follow");
+  });
+
+  it("never hides urgent items under invisible inbox filters on a bare home link", () => {
+    const current = "?duty_mode=calendar&duty_day=2026-12-27&duty_status=new&duty_owner=ops&duty_severity=info";
+    const home = new URLSearchParams(inheritWorkspaceSearch(current, "", "/"));
+    expect(Object.fromEntries(home)).toEqual({ duty_mode: "calendar", duty_day: "2026-12-27" });
+    expect(inheritWorkspaceSearch(current, "?duty_owner=lead", "/")).toBe("?duty_owner=lead");
+  });
+
   it("projects a complete scope while preserving business parameters", () => {
     const search = projectWorkspaceSearch(
       "?tab=timeline&cluster_id=old",

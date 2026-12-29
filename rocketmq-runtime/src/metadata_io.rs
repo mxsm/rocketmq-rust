@@ -673,7 +673,8 @@ pub struct MetadataIoReceipt {
 pub enum MetadataWriteSubmissionStatus {
     /// The actor accepted the snapshot and returned its durability receipt.
     Accepted(MetadataIoReceipt),
-    /// The resource already has pending work for a different target path.
+    /// Returns the original request without admitting it if its resource has pending work on
+    /// another path or its target is already bound to a different resource.
     TargetConflict(MetadataWriteRequest),
 }
 
@@ -682,8 +683,8 @@ pub enum MetadataWriteSubmissionStatus {
 pub enum MetadataWriteDurabilityStatus {
     /// The accepted snapshot, or a coalesced newer snapshot, became durable.
     Durable(MetadataGeneration),
-    /// The request was not admitted because its resource has a pending
-    /// snapshot for a different target path.
+    /// Returns the original request without admitting it if its resource has pending work on
+    /// another path or its target is already bound to a different resource.
     TargetConflict(MetadataWriteRequest),
 }
 
@@ -725,8 +726,7 @@ pub enum MetadataWriteCompletionStatus {
 /// [`MetadataIoActor::confirmed_durable_generation`].
 #[derive(Debug)]
 pub enum MetadataIoCommitObservation {
-    /// The persistence protocol reached a terminal conclusion within the
-    /// caller's deadline.
+    /// The caller received a terminal persistence status.
     Settled {
         /// The generation the caller observed.
         generation: MetadataGeneration,
@@ -739,8 +739,8 @@ pub enum MetadataIoCommitObservation {
         /// The generation whose durability was not confirmed.
         generation: MetadataGeneration,
     },
-    /// The request was not admitted because the resource is bound to a
-    /// different process-local target.
+    /// Returns the original request without admitting it if its resource has pending work on
+    /// another path or its target is already bound to a different resource.
     TargetConflict(MetadataWriteRequest),
 }
 
@@ -856,11 +856,11 @@ impl MetadataIoReceipt {
     /// Observes this generation without collapsing an observation timeout into
     /// the persistence error channel.
     ///
-    /// Expiry returns [`MetadataIoCommitObservation::Unobserved`] rather than
-    /// an error, because the accepted snapshot retains its ordering and byte
-    /// charge and may still become durable. A caller that needs a definite
-    /// answer must reconcile against the actor's confirmed durable generation
-    /// instead of treating the expiry as a failure.
+    /// An immediately available reply can yield [`MetadataIoCommitObservation::Settled`]
+    /// even if the deadline has elapsed. If the wait times out or the coordinator
+    /// drops the reply channel, this returns [`MetadataIoCommitObservation::Unobserved`].
+    /// The accepted write may still become durable. Reconcile it against the actor's
+    /// confirmed durable generation before treating it as a failure.
     ///
     /// This method never returns [`MetadataIoCommitObservation::TargetConflict`]:
     /// a receipt already identifies an admitted write. It retains only the
@@ -1093,8 +1093,9 @@ impl MetadataIoActor {
     /// returned immediately and the absolute deadline is checked before
     /// admission.
     ///
-    /// Returns a normal [`MetadataWriteSubmissionStatus::TargetConflict`] when
-    /// the same resource already has pending work for a different target.
+    /// Returns a normal [`MetadataWriteSubmissionStatus::TargetConflict`] without
+    /// starting I/O for that request if its resource has pending work on another
+    /// path or its target is already bound to a different resource.
     ///
     /// # Errors
     ///
@@ -1274,7 +1275,8 @@ impl MetadataIoActor {
     /// absolute deadline.
     ///
     /// Returns [`MetadataWriteDurabilityStatus::TargetConflict`] without
-    /// starting I/O when a pending request owns a different target path.
+    /// starting I/O for that request if its resource has pending work on another
+    /// path or its target is already bound to a different resource.
     ///
     /// # Errors
     ///

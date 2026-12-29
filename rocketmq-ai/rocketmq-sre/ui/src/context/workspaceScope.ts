@@ -140,6 +140,16 @@ export function inheritWorkspaceSearch(
   if (!explicitResource && clusterLink)
     target.set("cluster_id", clusterLink[1]);
   const explicitWindow = target.has("window_start") || target.has("window_end");
+  // Bare sidebar links between the two duty surfaces carry reproducible
+  // filters only. An explicit destination continues to own its selection.
+  if ((targetPath === "/" || targetPath === "/incidents") && !targetSearch) {
+    const filters = ["duty_mode", "duty_day", "duty_history"];
+    // Inbox-only predicates would silently hide urgent rows on the home page.
+    if (targetPath === "/incidents") filters.push("duty_severity", "duty_status", "duty_owner");
+    for (const key of filters) {
+      current.getAll(key).forEach(value => target.append(key, value));
+    }
+  }
   for (const key of WORKSPACE_KEYS) {
     if (
       (RESOURCE_KEYS.includes(key) && (explicitResource || clusterLink)) ||

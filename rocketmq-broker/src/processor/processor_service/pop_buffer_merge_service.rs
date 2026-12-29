@@ -51,6 +51,7 @@ use tracing::error;
 use tracing::info;
 use tracing::warn;
 
+use super::pop_checkpoint_key::PopCheckpointKey;
 #[cfg(feature = "rocksdb_store")]
 use crate::pop::rocksdb_store::PopConsumerRecord;
 #[cfg(feature = "rocksdb_store")]
@@ -62,7 +63,7 @@ use crate::processor::pop_message_processor::PopMessageProcessor;
 use crate::processor::pop_message_processor::QueueLockManager;
 
 pub(crate) struct PopBufferMergeService<MS: BrokerReadWriteStore> {
-    buffer: DashMap<CheetahString /* mergeKey */, Arc<PopCheckPointWrapper>>,
+    buffer: DashMap<PopCheckpointKey, Arc<PopCheckPointWrapper>>,
     commit_offsets: DashMap<CheetahString /* topic@cid@queueId */, QueueWithTime<Arc<PopCheckPointWrapper>>>,
     serving: AtomicBool,
     counter: AtomicI32,
@@ -290,14 +291,7 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
         if !self.serving.load(Ordering::Acquire) {
             return None;
         }
-        let merge_key = PopCheckPointWrapper::build_merge_key(
-            ack_msg.topic(),
-            ack_msg.consumer_group(),
-            ack_msg.queue_id(),
-            ack_msg.start_offset(),
-            ack_msg.pop_time(),
-            ack_msg.broker_name(),
-        );
+        let merge_key = PopCheckpointKey::from_ack(ack_msg);
         let point_wrapper = match self.buffer.get(&merge_key) {
             Some(wrapper) => wrapper,
             None => {
@@ -396,6 +390,13 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
         .await
     }
 
+    /// Keeps a POP of one consumer queue from reading the start offset until the guard is dropped.
+    #[cfg(test)]
+    pub(crate) async fn hold_offsets(&self, lock_key: &CheetahString) -> impl Sized {
+        let queue = Arc::clone(self.commit_offsets.get(lock_key).unwrap().get());
+        queue.lock_owned().await
+    }
+
     /// The checkpoints queued for one consumer queue, oldest first.
     #[cfg(test)]
     pub(crate) async fn queued_checkpoints(&self, lock_key: &CheetahString) -> Vec<Arc<PopCheckPoint>> {
@@ -452,17 +453,17 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
         let checkpoints = self
             .buffer
             .iter()
-            .map(|entry| (entry.key().clone(), Arc::clone(entry.value())))
+            .map(|entry| Arc::clone(entry.value()))
             .collect::<Vec<_>>();
 
-        for (merge_key, point_wrapper) in checkpoints {
+        for point_wrapper in checkpoints {
             // just process offset(already stored at pull thread), or buffer ck(not stored and ack
             // finish)
             if point_wrapper.is_just_offset() && point_wrapper.is_ck_stored()
                 || is_ck_done(point_wrapper.as_ref())
                 || is_ck_done_for_finish(point_wrapper.as_ref()) && point_wrapper.is_ck_stored()
             {
-                remove_candidates.push((merge_key, point_wrapper));
+                remove_candidates.push(point_wrapper);
                 continue;
             }
             let point = point_wrapper.get_ck();
@@ -536,13 +537,13 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
                     }
                 }
                 if is_ck_done_for_finish(point_wrapper.as_ref()) && point_wrapper.is_ck_stored() {
-                    remove_candidates.push((merge_key, point_wrapper));
+                    remove_candidates.push(point_wrapper);
                 }
             }
         }
 
-        for (key, expected_wrapper) in remove_candidates {
-            if let Some(point_wrapper) = self.retire_checkpoint(&key, &expected_wrapper) {
+        for expected_wrapper in remove_candidates {
+            if let Some(point_wrapper) = self.retire_checkpoint(&expected_wrapper) {
                 if let Err(error) = self.delete_pop_records_for_checkpoint(point_wrapper.get_ck()) {
                     warn!(
                         "[PopBuffer]delete Pop KV records for removed checkpoint failed: {}",
@@ -589,13 +590,9 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
         }
     }
 
-    fn retire_checkpoint(
-        &self,
-        key: &CheetahString,
-        expected_wrapper: &Arc<PopCheckPointWrapper>,
-    ) -> Option<Arc<PopCheckPointWrapper>> {
+    fn retire_checkpoint(&self, expected_wrapper: &Arc<PopCheckPointWrapper>) -> Option<Arc<PopCheckPointWrapper>> {
         self.buffer
-            .remove_if(key, |_, current_wrapper| {
+            .remove_if(expected_wrapper.get_merge_key(), |_, current_wrapper| {
                 // add_ack holds this entry's shared guard while publishing its
                 // bits. Recheck under exclusive removal so a newly received,
                 // unpersisted ACK cannot be lost between scan and retirement.
@@ -1246,7 +1243,7 @@ pub struct PopCheckPointWrapper {
     retired: AtomicBool,
     next_begin_offset: i64,
     lock_key: CheetahString,
-    merge_key: CheetahString,
+    merge_key: PopCheckpointKey,
     just_offset: bool,
     ck_stored: AtomicBool,
 }
@@ -1334,32 +1331,10 @@ impl PopCheckPointWrapper {
         CheetahString::from_string(QueueLockManager::build_lock_key(topic, consumer_group, queue_id))
     }
 
-    pub(crate) fn build_merge_key(
-        topic: &CheetahString,
-        consumer_group: &CheetahString,
-        queue_id: i32,
-        start_offset: i64,
-        pop_time: i64,
-        broker_name: &str,
-    ) -> CheetahString {
-        CheetahString::from_string(format!(
-            "{}{}{}{}{}{}",
-            topic, consumer_group, queue_id, start_offset, pop_time, broker_name
-        ))
-    }
-
-    fn build_keys(ck: &PopCheckPoint) -> (CheetahString, CheetahString) {
-        let broker_name = ck.broker_name.as_ref().map(CheetahString::as_str).unwrap_or_default();
+    fn build_keys(ck: &PopCheckPoint) -> (CheetahString, PopCheckpointKey) {
         (
             Self::build_lock_key(&ck.topic, &ck.cid, ck.queue_id),
-            Self::build_merge_key(
-                &ck.topic,
-                &ck.cid,
-                ck.queue_id,
-                ck.start_offset,
-                ck.pop_time,
-                broker_name,
-            ),
+            PopCheckpointKey::from_checkpoint(ck),
         )
     }
 
@@ -1409,7 +1384,7 @@ impl PopCheckPointWrapper {
     }
 
     #[inline]
-    pub fn get_merge_key(&self) -> &CheetahString {
+    pub(super) fn get_merge_key(&self) -> &PopCheckpointKey {
         &self.merge_key
     }
 
@@ -1443,6 +1418,7 @@ mod tests {
     #[cfg(feature = "rocksdb_store")]
     use super::pop_consumer_records_from_checkpoint;
     use super::PopCheckPointWrapper;
+    use super::PopCheckpointKey;
     #[cfg(feature = "rocksdb_store")]
     use super::PopConsumerRetryType;
     use super::QueueWithTime;
@@ -1482,23 +1458,12 @@ mod tests {
         let wrapper = PopCheckPointWrapper::new(1, 100, ck.clone(), 200);
 
         assert_eq!(wrapper.get_lock_key().as_str(), "topic-a@group-a@3");
-        assert_eq!(wrapper.get_merge_key().as_str(), "topic-agroup-a3421000broker-a");
+        assert_eq!(wrapper.get_merge_key().to_string(), "topic-agroup-a3421000broker-a");
         assert_eq!(
             PopCheckPointWrapper::build_lock_key(&ck.topic, &ck.cid, ck.queue_id).as_str(),
             wrapper.get_lock_key().as_str()
         );
-        assert_eq!(
-            PopCheckPointWrapper::build_merge_key(
-                &ck.topic,
-                &ck.cid,
-                ck.queue_id,
-                ck.start_offset,
-                ck.pop_time,
-                ck.broker_name.as_ref().expect("broker name")
-            )
-            .as_str(),
-            wrapper.get_merge_key().as_str()
-        );
+        assert_eq!(&PopCheckpointKey::from_checkpoint(&ck), wrapper.get_merge_key());
     }
 
     #[test]

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::future::Future;
@@ -73,6 +74,7 @@ use crate::base::client_options::ClientOptions;
 use crate::consumer::allocate_message_queue_strategy::AllocateMessageQueueStrategy;
 use crate::consumer::consumer_impl::assigned_message_queue::AssignedMessageQueue;
 use crate::consumer::consumer_impl::lite_pull_consume_request::LitePullConsumeRequest;
+use crate::consumer::consumer_impl::process_queue::ProcessQueue;
 use crate::consumer::consumer_impl::pull_api_wrapper::PullAPIWrapper;
 use crate::consumer::consumer_impl::re_balance::rebalance_lite_pull_impl::RebalanceLitePullImpl;
 use crate::consumer::consumer_impl::re_balance::Rebalance;
@@ -1744,6 +1746,7 @@ impl DefaultLitePullConsumerImpl {
             return Err(crate::mq_client_err!("setAssignTag only can be called before start."));
         }
 
+        FilterAPI::build_subscription_data(&topic, &sub_expression).map_err(crate::ClientError::illegal_argument)?;
         self.set_subscription_type(SubscriptionType::Assign).await?;
 
         let mut map = self.topic_to_sub_expression.write().await;
@@ -2256,6 +2259,7 @@ impl DefaultLitePullConsumerImpl {
         }
 
         let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_millis);
+        let mut cached_retries = None;
 
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -2273,20 +2277,28 @@ impl DefaultLitePullConsumerImpl {
             };
             let (request, _permit, _) = queued_request.into_parts();
 
-            if request.process_queue.is_dropped() {
-                if tokio::time::Instant::now() >= deadline {
+            // A rebalance can replace the queue after dequeue and before the offset write.
+            let is_current_assignment = !request.process_queue.is_dropped() && {
+                let offset = request.process_queue.remove_message(&request.messages).await;
+                self.assigned_message_queue
+                    .update_consume_offset(&request.message_queue, offset, &request.process_queue)
+                    .await
+            };
+            if !is_current_assignment {
+                if timeout_millis == 0 {
+                    // Bound a nonblocking poll even if more dropped batches keep arriving.
+                    let left = cached_retries.get_or_insert_with(|| self.consume_requests.len());
+                    if *left == 0 {
+                        return Ok(Vec::new());
+                    }
+                    *left -= 1;
+                } else if tokio::time::Instant::now() >= deadline {
                     return Ok(Vec::new());
                 }
                 continue;
             }
 
             let mut messages = request.messages;
-            // Execute async operations without holding the lock.
-            let offset = request.process_queue.remove_message(&messages).await;
-            self.assigned_message_queue
-                .update_consume_offset(&request.message_queue, offset)
-                .await;
-
             let client_config = self.client_config.load();
             let namespace = client_config.resolved_namespace().unwrap_or_default();
             Self::reset_topic(&mut messages, namespace.as_str());
@@ -2419,17 +2431,18 @@ impl DefaultLitePullConsumerImpl {
     ) -> ClientResult<()> {
         self.make_sure_state_ok()?;
 
-        if message_queues.is_empty() {
-            return Ok(());
-        }
-
+        // A skipped queue may still have an older offset in the store.
+        let mut selected = Cow::Borrowed(message_queues);
         for mq in message_queues {
-            self.commit_assigned_message_queue_offset(mq).await?;
+            let updated = self.commit_assigned_message_queue_offset(mq).await?;
+            if persist && !updated {
+                selected.to_mut().remove(mq);
+            }
         }
 
-        if persist {
+        if persist && !selected.is_empty() {
             if let Some(offset_store) = self.offset_store() {
-                offset_store.persist_selected(message_queues).await;
+                offset_store.persist_selected(&selected).await;
             }
         }
 
@@ -2445,7 +2458,7 @@ impl DefaultLitePullConsumerImpl {
             return Ok(());
         }
 
-        let mqs_to_persist: HashSet<MessageQueue> = offsets.keys().cloned().collect();
+        let mut mqs_to_persist = HashSet::new();
 
         for (mq, offset) in offsets {
             if offset == -1 {
@@ -2460,11 +2473,14 @@ impl DefaultLitePullConsumerImpl {
                         tracing::error!("Failed to update offset for queue {:?}: {}", mq, e);
                         continue;
                     }
+                    if persist {
+                        mqs_to_persist.insert(mq);
+                    }
                 }
             }
         }
 
-        if persist {
+        if !mqs_to_persist.is_empty() {
             if let Some(offset_store) = self.offset_store() {
                 offset_store.persist_selected(&mqs_to_persist).await;
             }
@@ -2536,14 +2552,14 @@ impl DefaultLitePullConsumerImpl {
     /// Seeks to the specified offset for the given message queue.
     pub async fn seek(&self, message_queue: &MessageQueue, offset: i64) -> ClientResult<()> {
         self.make_sure_state_ok()?;
-        self.ensure_message_queue_assigned(message_queue).await?;
+        self.assigned_process_queue(message_queue).await?;
         self.seek_internal(message_queue, offset, true).await
     }
 
     /// Seeks to the beginning of the message queue.
     pub async fn seek_to_begin(&self, message_queue: &MessageQueue) -> ClientResult<()> {
         self.make_sure_state_ok()?;
-        self.ensure_message_queue_assigned(message_queue).await?;
+        self.assigned_process_queue(message_queue).await?;
         let begin = self.min_offset(message_queue).await?;
         self.seek_internal(message_queue, begin, false).await
     }
@@ -2551,7 +2567,7 @@ impl DefaultLitePullConsumerImpl {
     /// Seeks to the end of the message queue.
     pub async fn seek_to_end(&self, message_queue: &MessageQueue) -> ClientResult<()> {
         self.make_sure_state_ok()?;
-        self.ensure_message_queue_assigned(message_queue).await?;
+        self.assigned_process_queue(message_queue).await?;
         let end = self.max_offset(message_queue).await?;
         self.seek_internal(message_queue, end, false).await
     }
@@ -2584,16 +2600,11 @@ impl DefaultLitePullConsumerImpl {
         }
 
         // Check again under the queue lock in case rebalance changed assignment after offset lookup.
-        self.ensure_message_queue_assigned(message_queue).await?;
-
-        // Check if ProcessQueue is dropped
-        if let Some(pq) = self.assigned_message_queue.get_process_queue(message_queue).await {
-            if pq.is_dropped() {
-                return Err(crate::mq_client_err!(format!(
-                    "ProcessQueue is dropped for message queue: {:?}",
-                    message_queue
-                )));
-            }
+        if self.assigned_process_queue(message_queue).await?.is_dropped() {
+            return Err(crate::mq_client_err!(format!(
+                "ProcessQueue is dropped for message queue: {:?}",
+                message_queue
+            )));
         }
 
         let _poll_guard = self.poll_lock.lock().await;
@@ -2617,10 +2628,9 @@ impl DefaultLitePullConsumerImpl {
         Ok(())
     }
 
-    async fn ensure_message_queue_assigned(&self, message_queue: &MessageQueue) -> ClientResult<()> {
-        let assigned = self.assigned_message_queue.message_queues().await;
-        if assigned.contains(message_queue) {
-            return Ok(());
+    async fn assigned_process_queue(&self, message_queue: &MessageQueue) -> ClientResult<Arc<ProcessQueue>> {
+        if let Some(queue) = self.assigned_message_queue.get_process_queue(message_queue).await {
+            return Ok(queue);
         }
 
         let subscription_type = *self.subscription_type.read().await;
@@ -2678,6 +2688,8 @@ impl DefaultLitePullConsumerImpl {
         self.assigned_message_queue
             .remove_assigned_message_queue(topic.as_str())
             .await;
+        self.consume_requests
+            .retain(|request| !request.process_queue.is_dropped());
 
         Ok(())
     }
@@ -3589,6 +3601,7 @@ fn consume_request_queue_limit(queue_count: usize, queue_bytes: usize) -> Budget
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::error_assertions::assert_invalid_argument;
     use crate::test_support::error_assertions::client_exception;
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::AtomicU64;
@@ -3654,6 +3667,17 @@ mod tests {
 
     fn test_context() -> ChildServiceContext {
         crate::runtime::test_service_context("default-lite-pull-consumer-impl-test")
+    }
+
+    fn test_consumer(group: &'static str) -> DefaultLitePullConsumerImpl {
+        DefaultLitePullConsumerImpl::new(
+            crate::runtime::test_client_runtime("lite-pull-impl-test"),
+            Arc::new(ClientConfig::default()),
+            Arc::new(LitePullConsumerConfig {
+                consumer_group: CheetahString::from_static_str(group),
+                ..Default::default()
+            }),
+        )
     }
 
     fn test_instance(client_id: &'static str) -> Arc<MQClientInstance> {
@@ -3882,14 +3906,7 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_in_create_just_keeps_state_like_java_noop() {
-        let impl_ = DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_shutdown_create_group"),
-                ..Default::default()
-            }),
-        );
+        let impl_ = test_consumer("lite_pull_shutdown_create_group");
 
         impl_.shutdown().await.expect("shutdown should be a no-op before start");
 
@@ -3898,14 +3915,7 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_in_start_failed_keeps_state_like_java_default_case() {
-        let impl_ = DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_shutdown_failed_group"),
-                ..Default::default()
-            }),
-        );
+        let impl_ = test_consumer("lite_pull_shutdown_failed_group");
         impl_.set_service_state(ServiceState::StartFailed);
 
         impl_
@@ -3918,14 +3928,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_shutdown_calls_share_one_lifecycle_transition() {
-        let impl_ = Arc::new(DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_concurrent_shutdown_group"),
-                ..Default::default()
-            }),
-        ));
+        let impl_ = Arc::new(test_consumer("lite_pull_concurrent_shutdown_group"));
         impl_.bind_self();
         impl_.set_service_state(ServiceState::Running);
 
@@ -3938,14 +3941,7 @@ mod tests {
 
     #[test]
     fn callback_self_reference_is_weak_and_does_not_keep_root_alive() {
-        let impl_ = Arc::new(DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_weak_root_group"),
-                ..Default::default()
-            }),
-        ));
+        let impl_ = Arc::new(test_consumer("lite_pull_weak_root_group"));
         impl_.bind_self();
         let weak_impl = Arc::downgrade(&impl_);
 
@@ -3956,14 +3952,7 @@ mod tests {
 
     #[tokio::test]
     async fn start_without_self_reference_returns_error_without_panic() {
-        let impl_ = DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_missing_self_ref_group"),
-                ..Default::default()
-            }),
-        );
+        let impl_ = test_consumer("lite_pull_missing_self_ref_group");
 
         let error = impl_
             .start()
@@ -4137,14 +4126,7 @@ mod tests {
 
     #[test]
     fn set_consumer_group_updates_rebalance_before_start_and_rejects_running_mutation() {
-        let impl_ = DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_initial_group"),
-                ..Default::default()
-            }),
-        );
+        let impl_ = test_consumer("lite_pull_initial_group");
 
         impl_
             .set_consumer_group(CheetahString::from_static_str("lite_pull_updated_group"))
@@ -4219,14 +4201,7 @@ mod tests {
 
     #[test]
     fn set_offset_store_updates_rebalance_before_start_and_rejects_running_mutation() {
-        let impl_ = DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_offset_store_group"),
-                ..Default::default()
-            }),
-        );
+        let impl_ = test_consumer("lite_pull_offset_store_group");
         let offset_store = Arc::new(OffsetStore::new_test());
 
         impl_
@@ -4256,14 +4231,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_unit_mode_updates_pull_api_wrapper_for_filter_hooks_like_java() {
-        let impl_ = DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_unit_mode_group"),
-                ..Default::default()
-            }),
-        );
+        let impl_ = test_consumer("lite_pull_unit_mode_group");
         let client_instance = test_instance("lite-pull-unit-mode-test");
         *impl_.pull_api_wrapper.write().expect("pull wrapper lock") = Some(Arc::new(PullAPIWrapper::new(
             client_instance,
@@ -4322,14 +4290,7 @@ mod tests {
 
     #[tokio::test]
     async fn operate_after_running_starts_preassigned_pull_tasks() {
-        let impl_ = Arc::new(DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_preassigned_group"),
-                ..Default::default()
-            }),
-        ));
+        let impl_ = Arc::new(test_consumer("lite_pull_preassigned_group"));
         impl_.bind_self();
 
         let mq = MessageQueue::from_parts("topic-a", "broker-a", 0);
@@ -4362,14 +4323,7 @@ mod tests {
             }
         }
 
-        let impl_ = DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_assign_abort_group"),
-                ..Default::default()
-            }),
-        );
+        let impl_ = test_consumer("lite_pull_assign_abort_group");
         let removed_mq = MessageQueue::from_parts("topic-assign-abort", "broker-a", 0);
         let retained_mq = MessageQueue::from_parts("topic-assign-abort", "broker-a", 1);
         let task_aborted = Arc::new(AtomicBool::new(false));
@@ -4423,14 +4377,7 @@ mod tests {
 
     #[tokio::test]
     async fn consumer_running_info_includes_assigned_process_queues() {
-        let impl_ = DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_running_info_group"),
-                ..Default::default()
-            }),
-        );
+        let impl_ = test_consumer("lite_pull_running_info_group");
         let mq = MessageQueue::from_parts("topic-running-info", "broker-a", 0);
         impl_
             .assign(vec![mq.clone()])
@@ -4446,14 +4393,7 @@ mod tests {
 
     #[tokio::test]
     async fn update_name_server_address_updates_client_api_like_java() {
-        let impl_ = DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_update_namesrv_group"),
-                ..Default::default()
-            }),
-        );
+        let impl_ = test_consumer("lite_pull_update_namesrv_group");
         *impl_.client_instance.write().expect("client instance lock") =
             Some(test_instance("lite-pull-update-namesrv-test"));
 
@@ -4485,14 +4425,7 @@ mod tests {
 
     #[tokio::test]
     async fn subscribe_with_sql_selector_preserves_expression_type_like_java() {
-        let impl_ = DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_sql_selector_group"),
-                ..Default::default()
-            }),
-        );
+        let impl_ = test_consumer("lite_pull_sql_selector_group");
         let topic = CheetahString::from_static_str("topic-sql-selector");
         let expression = CheetahString::from_static_str("a > 10");
 
@@ -4530,14 +4463,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_sub_expression_for_assign_matches_java_validation_and_state() {
-        let impl_ = DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_assign_filter_group"),
-                ..Default::default()
-            }),
-        );
+        let impl_ = test_consumer("lite_pull_assign_filter_group");
         let topic = CheetahString::from_static_str("topic-assign-filter");
 
         let blank_error = impl_
@@ -4554,6 +4480,12 @@ mod tests {
             .await
             .expect("valid assign filter should be accepted before start");
         assert_eq!(*impl_.subscription_type.read().await, SubscriptionType::Assign);
+
+        let error = impl_
+            .set_sub_expression_for_assign(topic.clone(), "||")
+            .await
+            .expect_err("an invalid replacement must leave the previous filter intact");
+        assert_invalid_argument(&error);
         let map = impl_.topic_to_sub_expression.read().await;
         assert_eq!(
             map.get(&topic).map(|expression| expression.as_str()),
@@ -4561,14 +4493,7 @@ mod tests {
         );
         drop(map);
 
-        let running_impl = DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_assign_filter_running_group"),
-                ..Default::default()
-            }),
-        );
+        let running_impl = test_consumer("lite_pull_assign_filter_running_group");
         running_impl.set_service_state(ServiceState::Running);
 
         let running_error = running_impl
@@ -4582,17 +4507,11 @@ mod tests {
 
     #[tokio::test]
     async fn next_pull_offset_applies_seek_to_consume_offset_like_java() {
-        let impl_ = DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_seek_offset_group"),
-                ..Default::default()
-            }),
-        );
+        let impl_ = test_consumer("lite_pull_seek_offset_group");
         let mq = MessageQueue::from_parts("topic-seek", "broker-a", 0);
         impl_.assigned_message_queue.put(mq.clone()).await;
-        impl_.assigned_message_queue.update_consume_offset(&mq, 3).await;
+        let queue = impl_.assigned_message_queue.get_process_queue(&mq).await.unwrap();
+        assert!(impl_.assigned_message_queue.update_consume_offset(&mq, 3, &queue).await);
         impl_.assigned_message_queue.set_seek_offset(&mq, 42).await;
 
         let offset = impl_
@@ -4694,14 +4613,7 @@ mod tests {
 
     #[tokio::test]
     async fn seek_rejects_unassigned_queue_before_broker_offset_lookup() {
-        let impl_ = DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_seek_unassigned_group"),
-                ..Default::default()
-            }),
-        );
+        let impl_ = test_consumer("lite_pull_seek_unassigned_group");
         impl_.set_service_state(ServiceState::Running);
 
         let mq = MessageQueue::from_parts("topic-seek-unassigned", "broker-a", 0);
@@ -4734,7 +4646,8 @@ mod tests {
 
         let mq = MessageQueue::from_parts("topic-commit-all", "broker-a", 0);
         impl_.assigned_message_queue.put(mq.clone()).await;
-        impl_.assigned_message_queue.update_consume_offset(&mq, 100).await;
+        let pq = impl_.assigned_message_queue.get_process_queue(&mq).await.unwrap();
+        assert!(impl_.assigned_message_queue.update_consume_offset(&mq, 100, &pq).await);
 
         let offset_store = Arc::new(OffsetStore::new_test());
         offset_store.update_offset(&mq, 5, false).await;
@@ -4747,7 +4660,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn commit_message_queues_uses_assigned_consume_offset_like_java() {
+    async fn batch_commits_persist_only_updated_queues() {
         let group = CheetahString::from_static_str("lite_pull_commit_set_group");
         let impl_ = DefaultLitePullConsumerImpl::new(
             crate::runtime::test_client_runtime("lite-pull-impl-test"),
@@ -4761,13 +4674,16 @@ mod tests {
 
         let mq = MessageQueue::from_parts("topic-commit-set", "broker-a", 0);
         impl_.assigned_message_queue.put(mq.clone()).await;
-        impl_.assigned_message_queue.update_consume_offset(&mq, 100).await;
+        let pq = impl_.assigned_message_queue.get_process_queue(&mq).await.unwrap();
+        assert!(impl_.assigned_message_queue.update_consume_offset(&mq, 100, &pq).await);
 
         let offset_store = Arc::new(OffsetStore::new_test());
         offset_store.update_offset(&mq, 5, false).await;
         *impl_.offset_store.write().expect("offset store lock") = Some(offset_store.clone());
 
-        let queues = HashSet::from([mq.clone()]);
+        let stale = MessageQueue::from_parts("topic-commit-set", "broker-a", 1);
+        offset_store.update_offset(&stale, 42, false).await;
+        let queues = HashSet::from([mq.clone(), stale.clone()]);
         impl_
             .commit_message_queues(&queues, false)
             .await
@@ -4776,10 +4692,21 @@ mod tests {
         assert_eq!(offset_store.read_offset(&mq, ReadOffsetType::ReadFromMemory).await, 100);
         assert_eq!(offset_store.test_persist_all_count(), 0);
 
-        impl_.assigned_message_queue.update_consume_offset(&mq, 101).await;
+        assert!(impl_.assigned_message_queue.update_consume_offset(&mq, 101, &pq).await);
         impl_.commit_message_queues(&queues, true).await.unwrap();
         assert_eq!(offset_store.test_persist_all_count(), 1);
         assert_eq!(offset_store.test_persisted_offset(&mq), Some(101));
+        assert_eq!(offset_store.test_persisted_offset(&stale), None);
+
+        impl_
+            .commit(HashMap::from([(mq.clone(), 102), (stale.clone(), 43)]), true)
+            .await
+            .unwrap();
+        assert_eq!(offset_store.test_persisted_offset(&mq), Some(102));
+        assert_eq!(offset_store.test_persisted_offset(&stale), None);
+
+        impl_.commit(HashMap::from([(mq, -1)]), true).await.unwrap();
+        assert_eq!(offset_store.test_persist_all_count(), 2);
     }
 
     #[tokio::test]
@@ -4790,8 +4717,10 @@ mod tests {
             Arc::new(LitePullConsumerConfig::default()),
         );
         impl_.set_service_state(ServiceState::Running);
+        let client = test_instance("lite-pull-partial-commit");
+        client.mq_client_api_impl.store(None);
         let store = Arc::new(OffsetStore::new_with_remote(RemoteBrokerOffsetStore::new(
-            test_instance("lite-pull-partial-commit"),
+            client,
             "lite_pull_partial_commit_group".into(),
         )));
         *impl_.offset_store.write().unwrap() = Some(store.clone());
@@ -4805,7 +4734,14 @@ mod tests {
             .await
             .unwrap();
 
-        // The selected queue has no offset yet, so this exercises the remote store without a broker.
+        // Exercise remote persistence without contacting a broker.
+        let pq = impl_.assigned_message_queue.get_process_queue(&selected).await.unwrap();
+        assert!(
+            impl_
+                .assigned_message_queue
+                .update_consume_offset(&selected, 10, &pq)
+                .await
+        );
         impl_
             .commit_message_queues(&HashSet::from([selected]), true)
             .await
@@ -4814,7 +4750,67 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn poll_zero_timeout_returns_cached_message_like_java() {
+    async fn poll_cannot_commit_an_old_batch_into_a_reassigned_queue() {
+        use crate::consumer::consumer_impl::process_queue::fixture_message;
+        use crate::consumer::default_lite_pull_consumer::DefaultLitePullConsumer;
+
+        let client =
+            DefaultLitePullConsumer::builder(crate::runtime::test_client_runtime("lite-pull-poll-reassignment"))
+                .consumer_group("poll-reassignment")
+                .auto_commit(false)
+                .build()
+                .unwrap();
+        let mq = MessageQueue::from_parts("orders", "broker-a", 0);
+        let store = Arc::new(OffsetStore::new_test());
+        store.update_offset(&mq, 5, false).await;
+        client.set_offset_store(Some(store.clone())).await.unwrap();
+        client.assign(vec![mq.clone()]).await.unwrap();
+        let consumer = client.try_impl_().unwrap();
+        consumer.set_service_state(ServiceState::Running);
+        let assignments = &consumer.assigned_message_queue;
+        let old = assignments.get_process_queue(&mq).await.unwrap();
+        let messages = vec![Arc::new(fixture_message(97))];
+        old.put_message(&messages).await;
+        consumer
+            .enqueue_consume_request(LitePullConsumeRequest::new(messages, mq.clone(), old.clone()))
+            .unwrap();
+
+        // Queue both writers ahead of the poll's offset update. The old batch has
+        // passed its dropped check when the poll waits for the assignment map.
+        let guard = assignments.hold_assignments_for_test().await;
+        let remove = assignments.update_assigned_message_queue_for_topic("orders", []);
+        let replace = assignments.update_assigned_message_queue_for_topic("orders", [mq.clone()]);
+        let poll = client.poll_with_timeout(0);
+        tokio::pin!(remove, replace, poll);
+        assert!(futures::poll!(remove.as_mut()).is_pending());
+        assert!(futures::poll!(replace.as_mut()).is_pending());
+        assert!(futures::poll!(poll.as_mut()).is_pending());
+        assert_eq!(old.msg_count(), 0);
+        drop(guard);
+        remove.await;
+        replace.await;
+
+        let messages = poll.await;
+        client.commit_all().await.unwrap();
+        assert_eq!(store.read_offset(&mq, ReadOffsetType::ReadFromMemory).await, 5);
+        assert_eq!(assignments.get_consume_offset(&mq).await, -1);
+        assert!(messages.is_empty());
+
+        let replacement = assignments.get_process_queue(&mq).await.unwrap();
+        let next = vec![Arc::new(fixture_message(5))];
+        replacement.put_message(&next).await;
+        consumer
+            .enqueue_consume_request(LitePullConsumeRequest::new(next, mq.clone(), replacement))
+            .unwrap();
+        let delivered = client.poll_with_timeout(0).await;
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].meta.queue_offset, 5);
+        client.commit_all().await.unwrap();
+        assert_eq!(store.read_offset(&mq, ReadOffsetType::ReadFromMemory).await, 6);
+    }
+
+    #[tokio::test]
+    async fn poll_zero_timeout_skips_dropped_queues_before_returning_cached_messages() {
         let impl_ = DefaultLitePullConsumerImpl::new(
             crate::runtime::test_client_runtime("lite-pull-impl-test"),
             Arc::new(ClientConfig::default()),
@@ -4827,6 +4823,14 @@ mod tests {
         impl_.set_service_state(ServiceState::Running);
 
         let mq = MessageQueue::from_parts("topic-zero-timeout", "broker-a", 0);
+        impl_.assigned_message_queue.put(mq.clone()).await;
+        let old_queue = impl_.assigned_message_queue.get_process_queue(&mq).await.unwrap();
+        let old = Arc::new(crate::consumer::consumer_impl::process_queue::fixture_message(3));
+        impl_
+            .enqueue_consume_request(LitePullConsumeRequest::new(vec![old], mq.clone(), old_queue))
+            .unwrap();
+        impl_.assigned_message_queue.remove(&mq).await;
+
         impl_.assigned_message_queue.put(mq.clone()).await;
         let process_queue = impl_
             .assigned_message_queue
@@ -4931,8 +4935,8 @@ mod tests {
         assert_eq!(consumer.assigned_message_queue.get_consume_offset(&mq).await, 2);
     }
 
-    #[test]
-    fn overload_rejects_excess_lite_pull_consume_requests_without_queue_growth() {
+    #[tokio::test]
+    async fn lite_pull_limits_pending_requests_and_releases_capacity_on_unsubscribe() {
         let impl_ = DefaultLitePullConsumerImpl::try_new(
             crate::runtime::test_client_runtime("lite-pull-overload-test"),
             Arc::new(ClientConfig::default()),
@@ -4943,16 +4947,21 @@ mod tests {
             }),
         )
         .expect("lite pull consumer budget");
-        let mq = MessageQueue::from_parts("topic-lite-pull-overload", "broker-a", 0);
-        let process_queue = Arc::new(crate::consumer::consumer_impl::process_queue::ProcessQueue::new());
+        let orders = MessageQueue::from_parts("orders", "broker-a", 0);
+        let payments = MessageQueue::from_parts("payments", "broker-a", 0);
+        for mq in [&orders, &payments] {
+            impl_.assigned_message_queue.put(mq.clone()).await;
+        }
 
         for offset in 0..4 {
+            let mq = if offset == 0 { &orders } else { &payments };
+            let process_queue = impl_.assigned_message_queue.get_process_queue(mq).await.unwrap();
             let result = impl_.enqueue_consume_request(LitePullConsumeRequest::new(
                 vec![Arc::new(
                     crate::consumer::consumer_impl::process_queue::fixture_message(offset),
                 )],
                 mq.clone(),
-                process_queue.clone(),
+                process_queue,
             ));
             assert_eq!(result.is_ok(), offset < 2);
         }
@@ -4961,6 +4970,13 @@ mod tests {
         assert_eq!(snapshot.depth, 2);
         assert_eq!(snapshot.reserved_count, 2);
         assert_eq!(snapshot.rejected_count, 2);
+
+        impl_.unsubscribe("orders").await.unwrap();
+        let snapshot = impl_.consume_request_queue_snapshot();
+        assert_eq!(snapshot.depth, 1);
+        assert_eq!(snapshot.reserved_count, 1);
+        let (remaining, _, _) = impl_.consume_requests.try_pop_budgeted().unwrap().into_parts();
+        assert_eq!(remaining.message_queue, payments);
     }
 
     #[tokio::test]
@@ -5251,14 +5267,7 @@ mod tests {
 
     #[tokio::test]
     async fn pending_seek_survives_an_old_result_and_a_failed_pull() {
-        let impl_ = DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_pending_seek_group"),
-                ..Default::default()
-            }),
-        );
+        let impl_ = test_consumer("lite_pull_pending_seek_group");
         let mq = MessageQueue::from_parts("topic-pending-seek", "broker-a", 0);
         impl_.assigned_message_queue.put(mq.clone()).await;
         let process_queue = impl_
@@ -5378,14 +5387,7 @@ mod tests {
 
     #[tokio::test]
     async fn lite_pull_rebalance_listener_invokes_user_listener() {
-        let impl_ = Arc::new(DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_user_listener_group"),
-                ..Default::default()
-            }),
-        ));
+        let impl_ = Arc::new(test_consumer("lite_pull_user_listener_group"));
         impl_.bind_self();
 
         let calls = Arc::new(AtomicUsize::new(0));
@@ -5481,14 +5483,7 @@ mod tests {
 
     #[tokio::test]
     async fn lite_pull_rebalance_listener_ignores_changes_after_shutdown_token_cancelled() {
-        let impl_ = Arc::new(DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_cancelled_listener_group"),
-                ..Default::default()
-            }),
-        ));
+        let impl_ = Arc::new(test_consumer("lite_pull_cancelled_listener_group"));
         impl_.bind_self();
 
         let calls = Arc::new(AtomicUsize::new(0));
@@ -5522,14 +5517,7 @@ mod tests {
 
     #[tokio::test]
     async fn subscribe_with_listener_installs_user_listener_with_subscription_like_java() {
-        let impl_ = DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_subscribe_listener_group"),
-                ..Default::default()
-            }),
-        );
+        let impl_ = test_consumer("lite_pull_subscribe_listener_group");
 
         let calls = Arc::new(AtomicUsize::new(0));
         let listener: ArcMessageQueueListener = Arc::new(CountingMessageQueueListener { calls });
@@ -5569,14 +5557,7 @@ mod tests {
 
     #[tokio::test]
     async fn topic_message_queue_change_listener_fires_only_when_snapshot_changes() {
-        let impl_ = DefaultLitePullConsumerImpl::new(
-            crate::runtime::test_client_runtime("lite-pull-impl-test"),
-            Arc::new(ClientConfig::default()),
-            Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("lite_pull_topic_metadata_group"),
-                ..Default::default()
-            }),
-        );
+        let impl_ = test_consumer("lite_pull_topic_metadata_group");
 
         let topic = CheetahString::from_static_str("topic-a");
         let mq0 = MessageQueue::from_parts("topic-a", "broker-a", 0);

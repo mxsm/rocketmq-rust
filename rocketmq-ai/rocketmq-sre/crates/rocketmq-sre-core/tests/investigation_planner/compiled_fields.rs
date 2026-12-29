@@ -277,6 +277,9 @@ fn compiled_readable_packs_expose_their_actual_rule_field_types() {
         let mut sample = snapshot(&run, false);
         sample.source = requirement.source.to_owned();
         sample.resource = format!("{}fixture-target", requirement.resource_prefix);
+        if requirement.source == "prometheus" {
+            sample.exposure = EvidenceExposure::PrometheusApi;
+        }
         sample.content = EvidenceContent::Inline(content);
         sample.content_hash = sample.compute_content_hash().unwrap();
         proof(&mut ctx, &run, &sample);
@@ -301,7 +304,14 @@ fn compiled_readable_packs_expose_their_actual_rule_field_types() {
         let mut expired = sample.clone();
         expired.freshness_seconds = pack.max_evidence_freshness_seconds() + 1;
         let evidence = [expired];
-        let quality = investigation_requirements(&registry, &reference, &input(&run, &bound, &evidence)).unwrap();
+        let mut later = input(&run, &bound, &evidence);
+        // The API projection records an observation instant; elapsed age
+        // is measured at evaluation, not charged again from the envelope.
+        if sample.exposure == EvidenceExposure::PrometheusApi {
+            later.as_of_unix_ms = sample.observed_at.timestamp_millis()
+                + i64::try_from(pack.max_evidence_freshness_seconds() + 1).unwrap() * 1000;
+        }
+        let quality = investigation_requirements(&registry, &reference, &later).unwrap();
         assert_eq!(
             quality.iter().find(|quality| quality.id == key).unwrap().quality,
             DiagnosticEvidenceQuality::Stale

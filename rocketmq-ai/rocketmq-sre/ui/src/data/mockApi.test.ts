@@ -1,4 +1,5 @@
 import type { ApiRequestContext } from "@/auth/AuthContext";
+import { isDiagnosisReceipt } from "@/api/diagnosisReceipt";
 import { createMockSreApi } from "@/data/mockApi";
 import { DEMO_CLUSTER_ID, DEMO_TENANT_ID } from "@/data/phase1Demo";
 
@@ -11,6 +12,23 @@ const auth: ApiRequestContext = {
 };
 
 describe("mock SRE API", () => {
+  it("persists a scoped synchronous diagnosis for read-only recovery", async () => {
+    const api = createMockSreApi(auth);
+    const id = "32000000-0000-4000-8000-000000000001";
+    const receipt = await api.diagnoseIncident(id);
+    expect(isDiagnosisReceipt(receipt, id)).toBe(true);
+    expect(receipt.schema_version).toBe("rocketmq-sre.diagnosis.v1");
+    if (receipt.schema_version === "rocketmq-sre.diagnosis.v1") {
+      expect(receipt.revision).toMatchObject({ revision: 3, partial: true });
+      expect((await api.getIncident(id)).diagnosis_revisions.at(-1)).toMatchObject({
+        id: receipt.revision.id, incident_id: id, revision: 3,
+      });
+    }
+    const denied = createMockSreApi({ ...auth, roles: ["rocketmq:read"] });
+    await expect(denied.diagnoseIncident(id)).rejects.toMatchObject({ status: 403 });
+    expect((await denied.getIncident(id)).diagnosis_revisions).toHaveLength(1);
+  });
+
   it("filters clusters and fails closed outside the authenticated scope", async () => {
     const api = createMockSreApi(auth);
 

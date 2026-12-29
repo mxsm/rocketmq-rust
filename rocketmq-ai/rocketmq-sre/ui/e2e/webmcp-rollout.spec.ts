@@ -1,10 +1,10 @@
 import { expect, test, type JSHandle, type Page } from "@playwright/test";
 
 import { demoClusters } from "../src/data/demo";
-import { DEMO_CLUSTER_ID, DEMO_TENANT_ID, phase1Incidents } from "../src/data/phase1Demo";
+import { DEMO_CLUSTER_ID, DEMO_TENANT_ID } from "../src/data/phase1Demo";
 import { oidcUser } from "./fixtures/evidenceData";
 import { EvidenceHttpFixture } from "./fixtures/evidenceHttp";
-import { incidentId, installWebMcpData, routeUrl } from "./fixtures/webmcpData";
+import { dutyPage, dutyPath, incidentId, installWebMcpData, routeUrl } from "./fixtures/webmcpData";
 
 type Policy = {
   enabled: boolean;
@@ -74,8 +74,8 @@ for (const [tenant, allowedRoute, allowedTool, deniedRoute] of [
     const fixture = new EvidenceHttpFixture(page, baseURL!, call => {
       if (call.method === "GET" && call.url.pathname === "/v1/clusters")
         return { body: [{ ...demoClusters[0], id: DEMO_CLUSTER_ID, tenant_id: tenant }] };
-      if (call.method === "GET" && call.url.pathname === "/v1/incidents")
-        return { body: { ...phase1Incidents, items: [] } };
+      if (call.method === "GET" && call.url.pathname === dutyPath)
+        return { body: { ...dutyPage(), items: [] } };
     });
     await fixture.install(user);
     const policy = {
@@ -170,12 +170,12 @@ test("global rollback cancels an in-flight legacy incident read and preserves th
     expect(Object.keys(queue).sort()).toEqual(["has_more", "incidents", "observed_at", "partial"]);
     expect(queue.incidents.map((incident: { id: string }) => incident.id)).toContain(incidentId);
 
-    const pending = fixture.holdNext(call => call.method === "GET" && call.url.pathname === "/v1/incidents");
+    const pending = fixture.holdNext(call => call.method === "GET" && call.url.pathname === dutyPath);
     const inFlight = rejects(page, old);
     await pending.entered;
     await update({ ...initial, enabled: false });
     await expect.poll(() => names(page)).toEqual([]);
-    await expect.poll(() => fixture.aborted("/v1/incidents?")).toBe(true);
+    await expect.poll(() => fixture.aborted(dutyPath + "?")).toBe(true);
     await pending.release();
     expect(await inFlight).toBe(true);
     expect(await rejects(page, old)).toBe(true);
@@ -205,6 +205,75 @@ test("global rollback cancels an in-flight legacy incident read and preserves th
     await page.getByRole("searchbox").fill("order-worker");
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toHaveAttribute("href", new RegExp(incidentId));
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test("native duty reconciliation keeps the visible watermark and bounds a fresh filtered queue read", async ({ page, baseURL }) => {
+  const fixture = await installWebMcpData(page, baseURL!);
+  try {
+    const id = (n: number) => "50000000-0000-4000-8000-" + String(n).padStart(12, "0");
+    const calls: URLSearchParams[] = [];
+    let watermark = Date.now();
+    const items = Array.from({ length: 26 }, (_, index) => ({
+      id: id(index + 1), title: "Item " + (index + 1), status: "new", kind: "incident",
+      group: "critical_unacked", severity: "critical", updated_at: new Date(watermark).toISOString(),
+      due_at: null, resource: "topic/orders", owner: "operator", carry_over: false,
+      diagnosis_summary: {
+        revision_count: 1, latest_diagnosis_partial: index === 0, source_gaps: [],
+        observed_at: new Date(watermark - 60_000).toISOString(),
+        valid_until: new Date(watermark + 240_000).toISOString(),
+      },
+    }));
+    await page.route("**/v1/operations/duty-queue?*", route => {
+      const query = new URL(route.request().url()).searchParams;
+      calls.push(query);
+      const home = query.get("view") === "overview";
+      const observed = new Date(watermark).toISOString();
+      return route.fulfill({ json: {
+        schema_version: "rocketmq-sre.duty-queue.v1", cluster_id: DEMO_CLUSTER_ID,
+        view: query.get("view"), mode: "follow", history: false, observed_at: observed,
+        window_start: new Date(watermark - 86_400_000).toISOString(), window_end: observed,
+        expires_at: new Date(watermark + 120_000).toISOString(), partial: false, warnings: [],
+        first_cursor: "dq1." + id(80), incidents_cursor: "dq1." + id(81), next_cursor: home ? "dq1." + id(82) : null,
+        counts: [{ group: "critical_unacked", total: 26, carry_over: false, first_cursor: "dq1." + id(83) }],
+        items: home ? items.slice(0, 8) : items,
+      } });
+    });
+    const params = new URLSearchParams({
+      cluster_id: DEMO_CLUSTER_ID, duty_mode: "follow", duty_owner: "operator", duty_severity: "critical",
+    });
+    await page.goto("/?" + params);
+    await expect.poll(() => names(page)).toEqual(["get_duty_overview"]);
+    const overview = await handle(page, "get_duty_overview");
+    const count = calls.length;
+    const first = JSON.parse(await page.evaluate(t => (document as NativeDocument).modelContext.executeTool(t, {}), overview));
+    expect(calls).toHaveLength(count);
+    expect(first).toMatchObject({ has_more: true, observed_at: new Date(watermark).toISOString() });
+    expect(first.items.map((item: { id: string }) => item.id)).toEqual(items.slice(0, 8).map(i => i.id));
+
+    await page.goto("/incidents?" + params);
+    await expect.poll(() => names(page)).toEqual(["list_incident_queue"]);
+    const tool = await handle(page, "list_incident_queue");
+    const invoke = async () => JSON.parse(await page.evaluate(t => (document as NativeDocument).modelContext.executeTool(t, {}), tool));
+    const result = await invoke();
+    expect(Object.keys(result).sort()).toEqual(["has_more", "incidents", "observed_at", "partial"]);
+    expect(result).toMatchObject({ has_more: true, partial: false, observed_at: first.observed_at });
+    const visible = await page.locator(".duty-results tbody a").evaluateAll(nodes =>
+      nodes.map(node => new URL((node as HTMLAnchorElement).href).pathname.split("/").at(-1)));
+    expect(visible).toEqual(items.map(i => i.id));
+    expect(result.incidents.map((r: { id: string }) => r.id)).toEqual(visible.slice(0, 25));
+    watermark += 1000;
+    expect((await invoke()).observed_at).toBe(new Date(watermark).toISOString());
+    expect(calls.at(-1)?.get("severity")).toBe("critical");
+    expect(calls.at(-1)?.get("owner")).toBe("operator");
+    expect(calls.at(-1)?.has("cursor")).toBe(false);
+    expect(calls.at(-1)?.get("preserve_cursor")).toBe("dq1." + id(80));
+    expect(page.url()).not.toContain("preserve_cursor");
+    await page.getByRole("combobox", { name: "Severity" }).selectOption("warning");
+    await expect.poll(() => calls.at(-1)?.get("severity")).toBe("warning");
+    expect(await rejects(page, tool)).toBe(true);
   } finally {
     await fixture.dispose();
   }

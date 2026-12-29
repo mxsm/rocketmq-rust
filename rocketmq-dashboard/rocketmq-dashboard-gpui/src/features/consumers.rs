@@ -213,6 +213,8 @@ pub struct ConsumersView {
     access_task: Option<Task<()>>,
     revision: u64,
     pub store: ConsumersStore,
+    /// Filtering and sorting a large list takes longer than a frame, so `sync_table` keeps the result.
+    paging: Paging,
     keyword: Entity<InputState>,
     connection: Entity<Picker<Option<ConsumerConnectionFilter>>>,
     category: Entity<Picker<Option<ConsumerCategory>>>,
@@ -357,6 +359,7 @@ impl ConsumersView {
             access_task: None,
             revision,
             store: ConsumersStore::default(),
+            paging: Paging::EMPTY,
             keyword,
             connection,
             category,
@@ -697,6 +700,11 @@ impl ConsumersView {
 
     fn sync_table(&mut self, cx: &mut Context<Self>) {
         let page = self.store.page();
+        self.paging = Paging::Counted {
+            page: page.page,
+            pages: page.page_count,
+            matches: page.total,
+        };
         let loading = matches!(self.store.inventory.state, Loadable::InitialLoading);
         let sorted = match self.store.sort.key {
             ConsumerSortKey::Group => "group",
@@ -775,7 +783,6 @@ impl Render for ConsumersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         table_columns::fit(&self.table, self.detail_host.compact_list(window, cx), cx);
         let connection = self.services.connection_state().config.connection_snapshot();
-        let page = self.store.page();
         let partial = self
             .store
             .inventory
@@ -792,6 +799,24 @@ impl Render for ConsumersView {
             .state
             .value()
             .is_some_and(|inventory| inventory.capabilities.create == CapabilityAvailability::Available);
+        let owner = cx.weak_entity();
+        let table = table_columns::frame(&self.table, move |row, window, cx| {
+            let _ = owner.update(cx, |view, cx| {
+                view.open_row(row, ConsumerTab::Overview, true, window, cx)
+            });
+        });
+        // An open detail keeps the page, so that its row stays in the list.
+        let fitting = (!self.detail_host.is_inline()).then(|| {
+            let owner = cx.weak_entity();
+            list_panel::fitting_table_rows(self.store.page_size, move |rows, cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    view.store.set_page_size(rows);
+                    view.sync_table(cx);
+                    cx.notify();
+                });
+            })
+        });
+        let body = div().relative().size_full().child(table).children(fitting);
         let toolbar = list_panel::toolbar(
             div()
                 .child(list_panel::search_field(&self.keyword, cx))
@@ -817,12 +842,7 @@ impl Render for ConsumersView {
                 }),
         );
         let owner = cx.weak_entity();
-        let pager = Paging::Counted {
-            page: page.page,
-            pages: page.page_count,
-            matches: page.total,
-        }
-        .render(
+        let pager = self.paging.render(
             ["consumer-prev-page", "consumer-next-page"],
             false,
             move |next, _, cx| {
@@ -924,12 +944,7 @@ impl Render for ConsumersView {
             })
             .child(detail_host::split(&self.detail_host, list_panel::panel(
                 Some(toolbar),
-                table_columns::frame(&self.table, {
-                    let owner = cx.weak_entity();
-                    move |row, window, cx| {
-                        let _ = owner.update(cx, |view, cx| view.open_row(row, ConsumerTab::Overview, true, window, cx));
-                    }
-                }),
+                body,
                 Some(pager),
                 cx,
             ).debug_selector(|| "consumer-inventory-table".to_owned()), window, cx))

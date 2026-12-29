@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use axum::http::StatusCode;
+use chrono::Timelike;
 use rocketmq_runtime::RuntimeContext;
 use serde_json::json;
 
@@ -90,6 +91,10 @@ async fn prepared() -> (Fixture, ConnectorPrincipal, ConnectorSessionId) {
 
 async fn prepared_range() -> (Fixture, ConnectorPrincipal, ConnectorSessionId) {
     let (mut fixture, principal, session) = prepared().await;
+    // A whole-second Prometheus request must cover the entire broker metrics window.
+    let range = &mut fixture.request.scope.time_range;
+    range.start = range.start.with_nanosecond(0).unwrap();
+    range.end = range.end.with_nanosecond(0).unwrap();
     fixture.request.scope.resource = Some(InvestigationResource {
         kind: ResourceKind::Topic,
         key: "orders".to_owned(),
@@ -137,7 +142,8 @@ async fn next_query(
 }
 
 fn healthy_snapshot(query: &EvidenceQuery) -> EvidenceSnapshot {
-    let content = match query.resource.split('/').next().unwrap() {
+    let profile = query.resource.split('/').next().unwrap();
+    let content = match profile {
         "rocksdb-health" => json!({"maintenance_stuck":false,"read_amplification":1.0,"cache_hit_ratio":0.95}),
         "store-pressure" => {
             json!({"disk_pressure":false,"flush_or_dispatch_stalled":false,"tiered_wal_pressure":false})
@@ -169,7 +175,11 @@ fn healthy_snapshot(query: &EvidenceQuery) -> EvidenceSnapshot {
         warnings: vec!["synthetic regression, not production verification".to_owned()],
         sensitivity: Sensitivity::Internal,
         coverage: CoverageStatus::Available,
-        exposure: EvidenceExposure::Synthetic,
+        exposure: if profile == "broker-health" && query.source == "prometheus" {
+            EvidenceExposure::PrometheusApi
+        } else {
+            EvidenceExposure::Synthetic
+        },
         content: EvidenceContent::Inline(content),
         content_hash: String::new(),
     };
@@ -213,5 +223,6 @@ mod namesrv_route;
 mod persistence;
 mod quality;
 mod runtime;
+mod scoped;
 mod send_latency;
 mod store_pressure;

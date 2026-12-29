@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod blob;
+pub(crate) mod diagnostic;
 mod model;
 pub(crate) mod nameserver_history;
 mod repository;

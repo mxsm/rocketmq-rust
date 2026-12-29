@@ -130,10 +130,13 @@ brokerClusterName = "DocsCluster"
 | `cluster.brokerClusterName` | string / `DefaultCluster` | Target Broker cluster. |
 | `cluster.mqClientApiTimeoutMs` / `cluster.sendMessageTimeoutMs` | u64 / `3000` each | Cluster client API and send timeouts in milliseconds. |
 | `cluster.commandQueueCapacity` / `cluster.commandQueueMaxBytes` | usize / `1024` / `67108864` | Independent request count and byte budgets. |
-| `cluster.ioMaxInflight` / `cluster.longPollMaxInflight` | usize / `1024` / `256` | Ordinary I/O and long-poll concurrency budgets. Normal sends of one client run concurrently within `ioMaxInflight`; FIFO and transactional sends keep their order. |
+| `cluster.ioMaxInflight` / `cluster.longPollMaxInflight` | usize / `1024` each | Ordinary I/O and long-poll concurrency budgets. Normal sends of one client and acknowledgements of one group run concurrently within `ioMaxInflight`; FIFO and transactional sends keep their order. Every idle consumer holds one long poll at each Broker, so `longPollMaxInflight` limits the consumers of one Proxy. To serve more, also raise `commandQueueCapacity` and `runtime.consumerPermits`. |
 | `local.brokerName` | string / `rocketmq-proxy-local` | Embedded Broker name in Local mode. |
 | `local.brokerListenPort` | u16 / `10911` | Embedded Broker port, independent of Proxy ingress. |
 | `local.storeRootDir` | string / `store/proxy/local-broker` | Local storage root relative to the working directory unless absolute. |
+| `local.commandQueueCapacity` / `local.commandQueueMaxBytes` | usize / `1024` / `16777216` | Request count and byte budgets in Local mode, applied once to ordinary commands and once to long polls. |
+| `local.commandQueueMaxAgeMillis` | u64 / `1000` | Time a request may wait for an execution slot before Proxy rejects it as too many requests, in milliseconds. |
+| `local.ioMaxInflight` / `local.longPollMaxInflight` | usize / `16` / `1024` | Ordinary and long-poll concurrency budgets toward the embedded Broker. Sends and acknowledgements run concurrently within `ioMaxInflight`; messages that one client sends with a message group keep their order. Every idle consumer holds one long poll, so `longPollMaxInflight` limits the consumers of the Proxy. To serve more, also raise `commandQueueCapacity` and `runtime.consumerPermits`. |
 
 Treat ordinary mode, listener, backend, and admission-limit changes as startup configuration. Parsing does not establish that all limits form a valid runtime combination; startup and the owning subsystem perform further validation. Use [Proxy deployment](../deployment/proxy.md) for route/send/pull examples and their current execution coverage.
 

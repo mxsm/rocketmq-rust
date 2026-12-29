@@ -107,7 +107,8 @@ impl TraceDataEncoder {
     /// for indexing. The string builder is pre-allocated with 256 bytes capacity to reduce
     /// allocations during encoding.
     ///
-    /// Returns `None` if the context has no trace beans or an invalid trace type.
+    /// Returns `None` if `trace_beans` is absent or empty, `trace_type` is absent,
+    /// or formatting the trace record fails.
     pub fn encoder_from_context_bean(ctx: &TraceContext) -> Option<TraceTransferBean> {
         let trace_beans = ctx.trace_beans.as_ref()?;
         if trace_beans.is_empty() {
@@ -969,9 +970,8 @@ mod tests {
         joined
     }
 
-    #[test]
-    fn decode_malformed_truncated_record_between_two_valid_records_keeps_both_valid_ones_in_order() {
-        let pub_ctx = TraceContext {
+    fn pub_record() -> String {
+        raw_record(&TraceContext {
             trace_type: Some(TraceType::Pub),
             time_stamp: 111,
             region_id: CheetahString::from("r1"),
@@ -984,8 +984,11 @@ mod tests {
                 ..Default::default()
             }]),
             ..Default::default()
-        };
-        let sub_before_ctx = TraceContext {
+        })
+    }
+
+    fn sub_before_record() -> String {
+        raw_record(&TraceContext {
             trace_type: Some(TraceType::SubBefore),
             time_stamp: 222,
             region_id: CheetahString::from("r2"),
@@ -997,10 +1000,13 @@ mod tests {
                 ..Default::default()
             }]),
             ..Default::default()
-        };
+        })
+    }
 
-        let pub_raw = raw_record(&pub_ctx);
-        let sub_before_raw = raw_record(&sub_before_ctx);
+    #[test]
+    fn decode_malformed_truncated_record_between_two_valid_records_keeps_both_valid_ones_in_order() {
+        let pub_raw = pub_record();
+        let sub_before_raw = sub_before_record();
         // Fewer than the 12 fields `decode_pub_context` requires.
         let truncated = format!("Pub{sep}123{sep}region", sep = TraceConstants::CONTENT_SPLITOR);
 
@@ -1045,21 +1051,7 @@ mod tests {
 
     #[test]
     fn decode_malformed_corrupted_timestamp_is_skipped_but_following_valid_record_decodes() {
-        let pub_ctx = TraceContext {
-            trace_type: Some(TraceType::Pub),
-            time_stamp: 111,
-            region_id: CheetahString::from("r1"),
-            group_name: CheetahString::from("g1"),
-            cost_time: 10,
-            is_success: true,
-            trace_beans: Some(vec![TraceBean {
-                topic: CheetahString::from("topic-1"),
-                msg_id: CheetahString::from("msg-1"),
-                ..Default::default()
-            }]),
-            ..Default::default()
-        };
-        let corrupted_pub = corrupt_field(&raw_record(&pub_ctx), 1, "not-a-number");
+        let corrupted_pub = corrupt_field(&pub_record(), 1, "not-a-number");
 
         let recall_ctx = TraceContext {
             trace_type: Some(TraceType::Recall),
@@ -1089,37 +1081,10 @@ mod tests {
 
     #[test]
     fn decode_malformed_corrupted_cost_time_is_skipped_but_following_valid_record_decodes() {
-        let pub_ctx = TraceContext {
-            trace_type: Some(TraceType::Pub),
-            time_stamp: 111,
-            region_id: CheetahString::from("r1"),
-            group_name: CheetahString::from("g1"),
-            cost_time: 10,
-            is_success: true,
-            trace_beans: Some(vec![TraceBean {
-                topic: CheetahString::from("topic-1"),
-                msg_id: CheetahString::from("msg-1"),
-                ..Default::default()
-            }]),
-            ..Default::default()
-        };
         // cost_time is field index 10 for a Pub record.
-        let corrupted_pub = corrupt_field(&raw_record(&pub_ctx), 10, "not-a-number");
+        let corrupted_pub = corrupt_field(&pub_record(), 10, "not-a-number");
 
-        let sub_before_ctx = TraceContext {
-            trace_type: Some(TraceType::SubBefore),
-            time_stamp: 222,
-            region_id: CheetahString::from("r2"),
-            group_name: CheetahString::from("g2"),
-            request_id: CheetahString::from("req-2"),
-            trace_beans: Some(vec![TraceBean {
-                msg_id: CheetahString::from("msg-2"),
-                retry_times: 1,
-                ..Default::default()
-            }]),
-            ..Default::default()
-        };
-        let sub_before_raw = raw_record(&sub_before_ctx);
+        let sub_before_raw = sub_before_record();
 
         let combined = format!("{corrupted_pub}{sub_before_raw}");
         let decoded = TraceDataEncoder::decoder_from_trace_data_string(&combined);
@@ -1130,37 +1095,10 @@ mod tests {
 
     #[test]
     fn decode_malformed_corrupted_retry_times_is_skipped_but_following_valid_record_decodes() {
-        let sub_before_ctx = TraceContext {
-            trace_type: Some(TraceType::SubBefore),
-            time_stamp: 222,
-            region_id: CheetahString::from("r2"),
-            group_name: CheetahString::from("g2"),
-            request_id: CheetahString::from("req-2"),
-            trace_beans: Some(vec![TraceBean {
-                msg_id: CheetahString::from("msg-2"),
-                retry_times: 1,
-                ..Default::default()
-            }]),
-            ..Default::default()
-        };
         // retry_times is field index 6 for a SubBefore record.
-        let corrupted_sub_before = corrupt_field(&raw_record(&sub_before_ctx), 6, "not-a-number");
+        let corrupted_sub_before = corrupt_field(&sub_before_record(), 6, "not-a-number");
 
-        let pub_ctx = TraceContext {
-            trace_type: Some(TraceType::Pub),
-            time_stamp: 111,
-            region_id: CheetahString::from("r1"),
-            group_name: CheetahString::from("g1"),
-            cost_time: 10,
-            is_success: true,
-            trace_beans: Some(vec![TraceBean {
-                topic: CheetahString::from("topic-1"),
-                msg_id: CheetahString::from("msg-1"),
-                ..Default::default()
-            }]),
-            ..Default::default()
-        };
-        let pub_raw = raw_record(&pub_ctx);
+        let pub_raw = pub_record();
 
         let combined = format!("{corrupted_sub_before}{pub_raw}");
         let decoded = TraceDataEncoder::decoder_from_trace_data_string(&combined);

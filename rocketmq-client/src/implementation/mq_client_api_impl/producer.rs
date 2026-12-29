@@ -619,12 +619,12 @@ impl MQClientAPIImpl {
         }
     }
 
-    pub async fn send_heartbeat(
+    async fn invoke_heartbeat(
         &self,
         addr: &CheetahString,
         heartbeat_data: &HeartbeatData,
         timeout_millis: u64,
-    ) -> crate::ClientResult<(i32, Option<RemotingCommand>)> {
+    ) -> crate::ClientResult<RemotingCommand> {
         let request = heartbeat_request(&self.command_factory, heartbeat_data, self.client_config.language)?;
         let outcome = self
             .remoting_client
@@ -650,6 +650,16 @@ impl MQClientAPIImpl {
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
         };
+        Ok(response)
+    }
+
+    pub async fn send_heartbeat(
+        &self,
+        addr: &CheetahString,
+        heartbeat_data: &HeartbeatData,
+        timeout_millis: u64,
+    ) -> crate::ClientResult<(i32, Option<RemotingCommand>)> {
+        let response = self.invoke_heartbeat(addr, heartbeat_data, timeout_millis).await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             return Ok((response.version(), Some(response)));
         }
@@ -679,31 +689,7 @@ impl MQClientAPIImpl {
         heartbeat_data: &HeartbeatData,
         timeout_millis: u64,
     ) -> crate::ClientResult<bool> {
-        let request = heartbeat_request(&self.command_factory, heartbeat_data, self.client_config.language)?;
-        let outcome = self
-            .remoting_client
-            .invoke_request(Some(addr), request, timeout_millis)
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(
-                    crate::producer::producer_impl::default_mq_producer_impl::producer_retry_input_error(
-                        RetryInput::Rejected(rejection),
-                        Some(addr),
-                    ),
-                );
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(
-                    crate::producer::producer_impl::default_mq_producer_impl::producer_retry_input_error(
-                        RetryInput::Contract(contract),
-                        Some(addr),
-                    ),
-                );
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self.invoke_heartbeat(addr, heartbeat_data, timeout_millis).await?;
         Ok(ResponseCode::from(response.code()) == ResponseCode::Success)
     }
 
@@ -713,31 +699,7 @@ impl MQClientAPIImpl {
         heartbeat_data: &HeartbeatData,
         timeout_millis: u64,
     ) -> crate::ClientResult<HeartbeatV2Result> {
-        let request = heartbeat_request(&self.command_factory, heartbeat_data, self.client_config.language)?;
-        let outcome = self
-            .remoting_client
-            .invoke_request(Some(addr), request, timeout_millis)
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(
-                    crate::producer::producer_impl::default_mq_producer_impl::producer_retry_input_error(
-                        RetryInput::Rejected(rejection),
-                        Some(addr),
-                    ),
-                );
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(
-                    crate::producer::producer_impl::default_mq_producer_impl::producer_retry_input_error(
-                        RetryInput::Contract(contract),
-                        Some(addr),
-                    ),
-                );
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self.invoke_heartbeat(addr, heartbeat_data, timeout_millis).await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             return Ok(HeartbeatV2Result::from_response(&response));
         }

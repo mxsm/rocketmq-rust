@@ -4,6 +4,8 @@ export interface PageToolDefinition {
   description: string;
   bindingKey: string | undefined;
   read: (signal: AbortSignal) => object | Promise<object>;
+  /** Only explicitly versioned tools accept an optional result version. */
+  readV2?: (signal: AbortSignal) => object | Promise<object>;
   unavailableMessage?: string;
   untrustedContentHint?: boolean;
 }

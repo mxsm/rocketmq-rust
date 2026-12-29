@@ -39,6 +39,8 @@ export type FleetReleaseView = ApiSchemas["FleetReleaseView"];
 export type FleetReleaseReport = ApiSchemas["FleetReleaseReport"];
 export type ClusterHealthReport = ApiSchemas["ClusterHealthReport"];
 export type FleetHealthReport = ApiSchemas["FleetHealthReport"];
+export type FleetHealthQuality = ApiSchemas["FleetHealthQuality"];
+export type ClusterHealthQuality = ApiSchemas["ClusterHealthQuality"];
 export type ClusterForecastReport =
   ApiSchemas["ClusterForecastReport"];
 export type WhatIfSimulationRequest =
@@ -597,11 +599,8 @@ export interface DiagnosisRevision {
   revision: number;
   status: IncidentStatus | "confirmed";
   rule_result: Record<string, unknown>;
-  hypotheses: Array<{
-    title: string;
-    confidence: number;
-    status: "supported" | "contradicted" | "unknown";
-  }>;
+  /** Structured assessments and historical fractions are decoded in diagnosisFacts. */
+  hypotheses: unknown[];
   evidence_ids: string[];
   primary_model_invocation_id?: string;
   execution_eligible: boolean;
@@ -614,6 +613,30 @@ export interface IncidentView {
   investigation?: Investigation;
   timeline: TimelineEvent[];
   diagnosis_revisions: DiagnosisRevision[];
+}
+
+export type DutyDiagnosisSummary = ApiSchemas["DutyDiagnosisSummary"];
+export type DutyIncidentRow = ApiSchemas["DutyIncidentRow"];
+export type DutyIncidentPage = ApiSchemas["DutyIncidentPage"];
+
+export type DutyQueuePage = ApiSchemas["DutyQueuePage"];
+export type DutyQueueRow = ApiSchemas["DutyQueueRow"];
+export type DutyQueueCount = ApiSchemas["DutyQueueCount"];
+export interface DutyQueueQuery {
+  cluster_id: string;
+  view: DutyQueuePage["view"];
+  mode: DutyQueuePage["mode"];
+  history: boolean;
+  from?: string;
+  to?: string;
+  owner?: string;
+  resource?: string;
+  status?: DutyQueueRow["status"];
+  severity?: NonNullable<DutyQueueRow["severity"]>;
+  compare?: boolean;
+  preserve_cursor?: string;
+  cursor?: string;
+  limit?: number;
 }
 
 export type InspectionTemplate = ApiSchemas["InspectionTemplate"];
@@ -1212,3 +1235,5 @@ export type RecommendationDispositionRequest =
   ApiSchemas["RecommendationDispositionRequest"];
 export type InspectionReport = ApiSchemas["InspectionReport"];
 export type DiagnosisDispatch = ApiSchemas["DiagnosisDispatch"];
+export type DiagnosisResponse = ApiSchemas["DiagnosisResponse"];
+export type DiagnosisReceipt = ApiSchemas["DiagnosisReceipt"];

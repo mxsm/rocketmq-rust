@@ -152,7 +152,7 @@ impl State {
             .map_err(|_| ())
             .and_then(|inputs| {
                 engine
-                    .evaluate_version(pack.id(), pack.version(), &inputs)
+                    .evaluate_selected_version(pack.id(), pack.version(), &inputs, input.as_of_unix_ms)
                     .map_err(|_| ())
             }) {
             Ok(report) => report,

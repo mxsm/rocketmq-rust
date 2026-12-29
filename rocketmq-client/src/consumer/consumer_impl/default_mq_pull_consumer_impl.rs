@@ -71,7 +71,7 @@ impl ClassicPullQueueListener {
     fn without_namespace(&self, resource: &str) -> CheetahString {
         match &self.namespace {
             Some(namespace) => NamespaceUtil::without_namespace_with_namespace(resource, namespace.as_str()).into(),
-            None => NamespaceUtil::without_namespace(resource).into(),
+            None => CheetahString::from_slice(resource),
         }
     }
 
@@ -411,6 +411,8 @@ mod tests {
 
         dispatcher.message_queue_changed("TopicA", &all, &divided);
         dispatcher.message_queue_changed("OtherTopic", &all, &divided);
+        let prefixed = HashSet::from([MessageQueue::from_parts("tenant%TopicA", "broker-a", 1)]);
+        dispatcher.message_queue_changed("tenant%TopicA", &prefixed, &prefixed);
 
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(assigned.load(Ordering::SeqCst), 1);

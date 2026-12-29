@@ -49,6 +49,8 @@ use crate::filter::manager::consumer_filter_manager::ConsumerFilterManager;
 use crate::metrics::pop_metrics_manager::PopMetricsManager;
 use crate::offset::manager::consumer_offset_manager::ConsumerOffsetRequestCapability;
 use crate::offset::manager::consumer_order_info_manager::ConsumerOrderInfoManager;
+use crate::offset::manager::order_lock_timer::OrderLockTimer;
+use crate::offset::manager::order_lock_timer::OrderQueue;
 use crate::processor::pop_inflight_message_counter::PopInflightMessageCounter;
 use crate::subscription::manager::subscription_group_manager::SubscriptionGroupConfigLookup;
 use crate::topic::manager::topic_config_coordinator::TopicConfigCoordinator;
@@ -353,6 +355,22 @@ impl PopOrderCapability {
                 order_info,
             )
         })
+    }
+
+    pub(crate) fn lock_timer(&self) -> Option<Arc<OrderLockTimer>> {
+        self.manager.upgrade().map(|manager| Arc::clone(manager.lock_timer()))
+    }
+
+    pub(crate) fn is_still_blocked(&self, queue: &OrderQueue) -> bool {
+        self.manager
+            .upgrade()
+            .is_some_and(|manager| manager.is_still_blocked(queue))
+    }
+
+    pub(crate) fn queue_in_use(&self, topic: &CheetahString, group: &CheetahString, queue_id: i32) {
+        if let Some(manager) = self.manager.upgrade() {
+            manager.queue_in_use(topic, group, queue_id);
+        }
     }
 
     pub(crate) fn clear_block(&self, topic: &CheetahString, group: &CheetahString, queue_id: i32) {

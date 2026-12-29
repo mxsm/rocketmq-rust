@@ -1,5 +1,7 @@
+import { dutyQueryParameters, validDutyPage } from "./dutyQueue";
 import type { ApiRequestContext } from "@/auth/AuthContext";
 import { createKnowledgeClient, type KnowledgeSreApi } from "./knowledgeClient";
+import { isDiagnosisReceipt } from "./diagnosisReceipt";
 
 import type {
   AssetSnapshot,
@@ -21,6 +23,9 @@ import type {
   ClusterSummary,
   ClusterForecastReport,
   CollectionEnvelope,
+  DutyIncidentPage,
+  DutyQueuePage,
+  DutyQueueQuery,
   AnswerInvestigationPreview,
   CreateInvestigationRequest,
   ConversationView,
@@ -36,9 +41,10 @@ import type {
   CreateConversationRequest,
   CreatePostmortemRequest,
   CreateInspectionRequest,
-  DiagnosisDispatch,
+  DiagnosisReceipt,
   DrReadinessReport,
   EvidenceRecord,
+  FleetHealthQuality,
   FleetHealthReport,
   IncidentTopologyView,
   IncidentOperationRequest,
@@ -431,6 +437,10 @@ export interface SreApi extends KnowledgeSreApi {
     region?: string,
     signal?: AbortSignal,
   ) => Promise<FleetHealthReport>;
+  getFleetHealthQuality: (
+    region?: string,
+    signal?: AbortSignal,
+  ) => Promise<FleetHealthQuality>;
   getClusterForecasts: (
     clusterId: string,
     signal?: AbortSignal,
@@ -544,7 +554,14 @@ export interface SreApi extends KnowledgeSreApi {
   listIncidents: (
     clusterId: string,
     signal?: AbortSignal,
+    options?: WorkflowListOptions,
   ) => Promise<CollectionEnvelope<IncidentView>>;
+  listDutyQueue?: (query: DutyQueueQuery, signal?: AbortSignal) => Promise<DutyQueuePage>;
+  listDutyIncidents?: (
+    clusterId: string,
+    signal?: AbortSignal,
+    options?: WorkflowListOptions,
+  ) => Promise<DutyIncidentPage>;
   getIncident: (
     id: string,
     signal?: AbortSignal,
@@ -616,7 +633,7 @@ export interface SreApi extends KnowledgeSreApi {
   diagnoseIncident: (
     id: string,
     signal?: AbortSignal,
-  ) => Promise<DiagnosisDispatch>;
+  ) => Promise<DiagnosisReceipt>;
   listInspections: (
     clusterId: string,
     signal?: AbortSignal,
@@ -775,6 +792,11 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
         apiQuery("/v1/fleet/health", { region }),
         signal,
       ),
+    getFleetHealthQuality: (region, signal) =>
+      get<FleetHealthQuality>(
+        apiQuery("/v1/fleet/health/quality", { region }),
+        signal,
+      ),
     getClusterForecasts: (clusterId, signal) =>
       get<ClusterForecastReport>(
         `/v1/clusters/${encodeURIComponent(clusterId)}/forecasts`,
@@ -907,10 +929,42 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
         input,
         signal,
       ),
-    listIncidents: async (clusterId, signal) =>
+    listDutyQueue: async (query, signal) => {
+      const params = dutyQueryParameters(query);
+      if (!params) throw new ApiError(400, "invalid_request", "Invalid duty query.");
+      const page = await get<DutyQueuePage>(apiQuery("/v1/operations/duty-queue", params), signal);
+      if (!validDutyPage(page, query)) {
+        throw new ApiError(502, "source_unavailable", "Invalid duty queue response.");
+      }
+      return page;
+    },
+    listDutyIncidents: async (clusterId, signal, options) => {
+      const { cursor, limit } = options ?? {};
+      if ((cursor !== undefined && !cursor.startsWith("duty.")) ||
+        (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 200))) {
+        throw new ApiError(400, "invalid_request", "Invalid duty queue page.");
+      }
+      const page = await get<DutyIncidentPage>(
+        apiQuery("/v1/operations/duty-queue/incidents", { cluster_id: clusterId, cursor, limit: limit?.toString() }),
+        signal,
+      );
+      if (page?.schema_version !== "rocketmq-sre.duty-incidents.v1" ||
+        !Number.isFinite(Date.parse(page.observed_at)) || !Number.isFinite(Date.parse(page.expires_at)) ||
+        (page.first_cursor != null && (typeof page.first_cursor !== "string" || !page.first_cursor.startsWith("duty."))) ||
+        (page.next_cursor !== null && (typeof page.next_cursor !== "string" || !page.next_cursor.startsWith("duty."))) ||
+        typeof page.partial !== "boolean" || !Array.isArray(page.items)) {
+        throw new ApiError(502, "source_unavailable", "Invalid duty queue response.");
+      }
+      return page;
+    },
+    listIncidents: async (clusterId, signal, options) =>
       collection(
         await get<CollectionEnvelope<IncidentView> | IncidentView[]>(
-          apiQuery("/v1/incidents", { cluster_id: clusterId }),
+          apiQuery("/v1/incidents", {
+            cluster_id: clusterId,
+            cursor: options?.cursor,
+            limit: options?.limit?.toString(),
+          }),
           signal,
         ),
       ),
@@ -1002,12 +1056,21 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
         input,
         signal,
       ),
-    diagnoseIncident: (id, signal) =>
-      post<DiagnosisDispatch>(
+    diagnoseIncident: async (id, signal) => {
+      const receipt = await post<unknown>(
         `/v1/incidents/${encodeURIComponent(id)}/diagnose`,
         {},
         signal,
-      ),
+      );
+      if (!isDiagnosisReceipt(receipt, id)) {
+        throw new ApiError(
+          502,
+          "invalid_diagnosis_receipt",
+          "Diagnosis result could not be verified",
+        );
+      }
+      return receipt;
+    },
     listInspections: async (clusterId, signal) =>
       collection(
         await get<CollectionEnvelope<InspectionView> | InspectionView[]>(
