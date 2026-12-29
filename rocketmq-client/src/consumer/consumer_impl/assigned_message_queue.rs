@@ -64,8 +64,8 @@ impl AssignedMessageQueue {
         }
     }
 
-    #[cfg(test)]
-    pub(super) async fn hold_assignments_for_test(&self) -> impl Drop + '_ {
+    /// Keep a queue from being dropped between a batch's final check and enqueue.
+    pub(super) async fn read_assignments(&self) -> impl Drop + '_ {
         self.queue_map.read().await
     }
 
@@ -107,13 +107,15 @@ impl AssignedMessageQueue {
     ///
     /// Every queue in `assigned` is inserted if missing, regardless of its topic.
     /// Pass only queues for `topic` to limit the update to that topic.
-    pub async fn update_assigned_message_queue_for_topic<I>(&self, topic: &str, assigned: I)
+    /// Returns whether any existing queue was dropped.
+    pub async fn update_assigned_message_queue_for_topic<I>(&self, topic: &str, assigned: I) -> bool
     where
         I: IntoIterator<Item = MessageQueue>,
     {
         let assigned: HashSet<MessageQueue> = assigned.into_iter().collect();
         let mut map = self.queue_map.write().await;
 
+        let previous_len = map.len();
         map.retain(|mq, aq| {
             if mq.topic() == topic && !assigned.contains(mq) {
                 aq.process_queue.set_dropped(true);
@@ -123,9 +125,11 @@ impl AssignedMessageQueue {
             }
         });
 
+        let dropped = map.len() < previous_len;
         for mq in assigned {
             map.entry(mq.clone()).or_insert_with(|| AssignedQueue::new(mq));
         }
+        dropped
     }
 
     /// Removes a message queue and returns its process queue.

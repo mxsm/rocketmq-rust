@@ -226,7 +226,7 @@ impl AssignmentRegistry {
         true
     }
 
-    pub(super) async fn reconcile_topic(&self, topic: &str, assigned: &HashSet<MessageQueue>) -> bool {
+    pub(super) async fn reconcile_topic(&self, topic: &str, assigned: &HashSet<MessageQueue>) {
         self.remove_matching(|queue| queue.topic() == topic && !assigned.contains(queue))
             .await
     }
@@ -239,20 +239,18 @@ impl AssignmentRegistry {
         self.remove_matching(|queue| queue.topic() == topic).await;
     }
 
-    /// Returns whether any assignments were retired, even if their shutdown timed out.
-    async fn remove_matching(&self, matches: impl Fn(&MessageQueue) -> bool) -> bool {
+    async fn remove_matching(&self, matches: impl Fn(&MessageQueue) -> bool) {
         let removed = {
             let mut entries = self.entries.write().await;
             entries.extract_if(|queue, _| matches(queue)).collect::<Vec<_>>()
         };
         if removed.is_empty() {
-            return false;
+            return;
         }
         for (_, entry) in &removed {
             entry.retire();
         }
         shutdown_together(removed, ASSIGNMENT_TASK_SHUTDOWN_TIMEOUT).await;
-        true
     }
 
     pub(super) async fn close_and_shutdown(&self, timeout: Duration) -> Vec<(MessageQueue, bool)> {
