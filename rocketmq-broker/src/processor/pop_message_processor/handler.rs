@@ -33,6 +33,7 @@ use rocketmq_transport::api::DeferredResponderTakeResult;
 use rocketmq_transport::api::EmbeddedCaller;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
+use rocketmq_transport::api::RequestControlView;
 use rocketmq_transport::api::RequestOrigin;
 use rocketmq_transport::api::RequestProcessor;
 use rocketmq_transport::api::ResponseAction;
@@ -116,7 +117,10 @@ where
             }
             _ => return self.invalid_reply(request.original_identity().original_opaque()),
         };
-        let pop_initial_request_decision = self.execute_pop_initial(request.command_mut(), caller).await?;
+        let control = request.control().clone();
+        let pop_initial_request_decision = self
+            .execute_pop_initial(request.command_mut(), caller, &control)
+            .await?;
         match pop_initial_request_decision {
             PopInitialRequestDecision::Reply(parts) => parts.into_response_action(),
             PopInitialRequestDecision::Suspend(suspension) => {
@@ -127,6 +131,10 @@ where
                         "the deferred POP service is not installed",
                     );
                 };
+                let backlog = (suspension.message_filter.is_some() && suspension.rest_num > 0).then(|| {
+                    let header = &suspension.request_header;
+                    (header.topic.clone(), header.queue_id)
+                });
                 let prepared = match service.prepare(
                     request,
                     Some(suspension.subscription_data),
@@ -141,6 +149,11 @@ where
                 };
                 match service.register(*prepared, request) {
                     Ok(PopDeferredRegistrationStatus::Registered(registration)) => {
+                        // Another POP held a queue lock. It wakes nobody when its filter skips the rest
+                        // of the queue, so this POP has to come back for these messages, as in Java.
+                        if let Some((topic, queue_id)) = backlog {
+                            self.wake_deferred_pop(&topic, queue_id);
+                        }
                         Ok(ResponseAction::Deferred(*registration))
                     }
                     Ok(PopDeferredRegistrationStatus::Rejected(rejection)) => {
@@ -200,12 +213,18 @@ where
             if control.is_cancelled() {
                 return self.reply_with_code(ResponseCode::PollingTimeout, "embedded POP request expired");
             }
-            match self.execute_pop_initial(request.command_mut(), caller).await? {
+            match self
+                .execute_pop_initial(request.command_mut(), caller, &control)
+                .await?
+            {
                 PopInitialRequestDecision::Reply(parts) => return parts.into_response_action(),
                 PopInitialRequestDecision::Suspend(suspension) => {
                     let mut head = suspension.head;
                     head.set_code_ref(ResponseCode::PollingTimeout);
                     if let Some((arrival, deadline)) = &wait {
+                        if let Some(filter) = &suspension.message_filter {
+                            arrival.filter_by(filter);
+                        }
                         let retry = backlog.next_delay(suspension.rest_num);
                         tokio::select! {
                             biased;
@@ -225,6 +244,7 @@ where
         &self,
         request: &mut RemotingCommand,
         caller: PopCallerHost<'_>,
+        control: &RequestControlView,
     ) -> crate::broker_error::BrokerResult<PopInitialRequestDecision> {
         normalize_born_time(request);
         let opaque = request.opaque();
@@ -323,7 +343,8 @@ where
                     );
                 }
             };
-            let message_filter = if ExpressionType::is_tag_type(Some(subscription_data.expression_type.as_str())) {
+            let by_tag = ExpressionType::is_tag_type(Some(subscription_data.expression_type.as_str()));
+            let consumer_filter_data = if by_tag {
                 None
             } else {
                 let Some(consumer_filter_data) = self.context.filters.resolve(
@@ -339,12 +360,17 @@ where
                         "parse the consumer's subscription failed",
                     );
                 };
-                Some(Arc::new(ExpressionMessageFilter::new(
-                    Some(subscription_data.clone()),
-                    Some(consumer_filter_data),
-                    Arc::clone(&self.context.filters),
-                )) as ArcMessageFilter)
+                Some(consumer_filter_data)
             };
+            // The wildcard takes every message, so its reads need no filter.
+            let takes_all = by_tag && subscription_data.sub_string == SubscriptionData::SUB_ALL;
+            let message_filter = (!takes_all).then(|| {
+                Arc::new(ExpressionMessageFilter::new(
+                    Some(subscription_data.clone()),
+                    consumer_filter_data,
+                    Arc::clone(&self.context.filters),
+                )) as ArcMessageFilter
+            });
             (subscription_data, retry_subscription_data, message_filter)
         } else {
             let subscription_data = FilterAPI::build(
@@ -436,20 +462,23 @@ where
             .restore_pop_consumer_profile(&request_header.consumer_group, &durable_subscriptions);
 
         match self
-            .read_pop_store(PopStoreReadRequest::new(
-                &request_header,
-                &topic_config,
-                &policy,
-                &retry_policy,
-                subscription_group_config.priority_factor(),
-                message_filter.clone(),
-                caller,
-                opaque,
-            ))
+            .read_pop_store_past_filtered(
+                PopStoreReadRequest::new(
+                    &request_header,
+                    &topic_config,
+                    &policy,
+                    &retry_policy,
+                    subscription_group_config.priority_factor(),
+                    message_filter.clone(),
+                    caller,
+                    opaque,
+                ),
+                Some(control),
+            )
             .await?
         {
             PopStoreReadResult::Found(parts) => Ok(PopInitialRequestDecision::Reply(parts)),
-            PopStoreReadResult::Empty { head, rest_num } => {
+            PopStoreReadResult::Empty { head, rest_num, .. } => {
                 Ok(PopInitialRequestDecision::Suspend(Box::new(PopInitialSuspend {
                     request_header,
                     subscription_data,
@@ -644,6 +673,10 @@ where
 }
 
 #[cfg(test)]
+#[path = "../../../tests/unit/processor/pop_message/tag_filter.rs"]
+mod tag_filter_tests;
+
+#[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
     use std::sync::Arc;
@@ -688,8 +721,8 @@ mod tests {
     use crate::processor::processor_test_support::start_processor_server;
 
     #[derive(Clone)]
-    struct ArcHeldPopProcessor {
-        inner: Arc<PopMessageProcessor<BrokerMessageStore>>,
+    pub(super) struct ArcHeldPopProcessor {
+        pub(super) inner: Arc<PopMessageProcessor<BrokerMessageStore>>,
     }
 
     impl RequestProcessor for ArcHeldPopProcessor {
@@ -701,7 +734,7 @@ mod tests {
         }
     }
 
-    struct AllowEmbeddedPolicy;
+    pub(super) struct AllowEmbeddedPolicy;
 
     impl RequestPolicy for AllowEmbeddedPolicy {
         fn evaluate_authenticated(&self, _context: AuthenticatedRequestContext<'_>) -> AuthorizationDecision {
@@ -713,7 +746,7 @@ mod tests {
         NonZeroUsize::new(value).expect("test limit is nonzero")
     }
 
-    fn deferred_service(controller: &AdmissionController) -> Arc<PopDeferredService> {
+    pub(super) fn deferred_service(controller: &AdmissionController) -> Arc<PopDeferredService> {
         let admission = DeferredAdmission::try_configure(controller, DeferredWaitLimits::new(4, 4 * 1024 * 1024))
             .expect("POP deferred admission");
         Arc::new(PopDeferredService::new(

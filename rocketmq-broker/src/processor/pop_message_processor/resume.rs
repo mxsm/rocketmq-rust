@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use cheetah_string::CheetahString;
 use rand::RngExt;
@@ -31,8 +32,11 @@ use rocketmq_store::GetMessageResult;
 use rocketmq_store::GetMessageStatus;
 use rocketmq_transport::api::DeferredWakeReason;
 use rocketmq_transport::api::RemotingResponse;
+use rocketmq_transport::api::RequestControlView;
+use tokio::time::Instant;
 
 use super::PopMessageProcessor;
+use crate::long_polling::pop_deferred::deadline::{LongPollingDeadline, PopWaitDecision};
 use crate::long_polling::pop_deferred::service::ResumePop;
 use crate::processor::pop_message_processor::capability::PopPolicy;
 use crate::processor::response_assembly::pop::attach_pop_response_header;
@@ -59,6 +63,7 @@ impl PopCallerHost<'_> {
 }
 
 /// Trusted, Channel-free inputs for one actual POP store reread.
+#[derive(Clone)]
 pub(super) struct PopStoreReadRequest<'a> {
     request_header: &'a PopMessageRequestHeader,
     topic_config: &'a TopicConfig,
@@ -97,7 +102,12 @@ impl<'a> PopStoreReadRequest<'a> {
 /// Store reread result before the initial legacy path decides whether to suspend.
 pub(super) enum PopStoreReadResult {
     Found(BrokerResponseParts),
-    Empty { head: RemotingCommand, rest_num: i64 },
+    Empty {
+        head: RemotingCommand,
+        rest_num: i64,
+        /// The filter skipped stored messages, so the next read starts behind them.
+        skipped: bool,
+    },
 }
 
 struct PopResumeRequest {
@@ -170,16 +180,19 @@ where
         let policy = self.context.policy.snapshot();
         let retry_policy = self.retry_policy_for_group(&request.header.consumer_group);
         match self
-            .read_pop_store(PopStoreReadRequest::new(
-                &request.header,
-                &topic_config,
-                &policy,
-                &retry_policy,
-                group_config.priority_factor(),
-                request.filter,
-                PopCallerHost::Retained(&request.caller_host),
-                0,
-            ))
+            .read_pop_store_past_filtered(
+                PopStoreReadRequest::new(
+                    &request.header,
+                    &topic_config,
+                    &policy,
+                    &retry_policy,
+                    group_config.priority_factor(),
+                    request.filter,
+                    PopCallerHost::Retained(&request.caller_host),
+                    0,
+                ),
+                None,
+            )
             .await?
         {
             PopStoreReadResult::Found(parts) => parts.into_remoting_response(),
@@ -187,6 +200,47 @@ where
                 head.set_code_ref(ResponseCode::PollingTimeout);
                 BrokerResponseParts::command(head)?.into_remoting_response()
             }
+        }
+    }
+
+    /// Reads the store until it finds a message, the queues hold nothing more, or the poll time is over.
+    ///
+    /// One read looks at a bounded part of every queue. When the filter skips all of it, no arrival
+    /// announces the messages behind it again, so the request reads on there. Java wakes the waiting
+    /// request for each of these reads.
+    pub(super) async fn read_pop_store_past_filtered(
+        &self,
+        request: PopStoreReadRequest<'_>,
+        control: Option<&RequestControlView>,
+    ) -> crate::broker_error::BrokerResult<PopStoreReadResult> {
+        // The producer tick that replays pending arrivals.
+        const STALLED_DELAY: Duration = Duration::from_millis(20);
+        let header = request.request_header;
+        let mut last_rest = i64::MAX;
+        loop {
+            let result = self.read_pop_store(request.clone()).await?;
+            let rest = match &result {
+                PopStoreReadResult::Empty {
+                    rest_num,
+                    skipped: true,
+                    ..
+                } if *rest_num > 0 => *rest_num,
+                _ => return Ok(result),
+            };
+            let deadline =
+                LongPollingDeadline::checked(header.born_time, header.poll_time, current_millis(), Instant::now());
+            if !matches!(deadline, Ok(PopWaitDecision::Pending(_)))
+                || control.is_some_and(RequestControlView::is_cancelled)
+            {
+                return Ok(result);
+            }
+            if rest < last_rest {
+                tokio::task::yield_now().await;
+            } else {
+                // Messages arrive faster than they are skipped, or the offset cannot advance for now.
+                tokio::time::sleep(STALLED_DELAY).await;
+            }
+            last_rest = rest;
         }
     }
 
@@ -329,9 +383,14 @@ where
         let mut head = self.context.command_factory.create_success_response_command();
         head.set_opaque_mut(opaque);
         if get_message_result.message_mapped_list().is_empty() {
+            let skipped = get_message_result.status() == Some(GetMessageStatus::NoMatchedMessage);
             get_message_result.set_status(Some(GetMessageStatus::NoMessageInQueue));
             head.set_remark_mut(GetMessageStatus::NoMessageInQueue.to_string());
-            return Ok(PopStoreReadResult::Empty { head, rest_num });
+            return Ok(PopStoreReadResult::Empty {
+                head,
+                rest_num,
+                skipped,
+            });
         }
 
         get_message_result.set_status(Some(GetMessageStatus::Found));
@@ -341,17 +400,7 @@ where
                 request_header.queue_id,
                 &request_header.consumer_group,
             );
-            if let Some(service) = self.pop_deferred_service() {
-                let _ = service.latch_arrival(
-                    &request_header.topic,
-                    request_header.queue_id,
-                    None,
-                    current_millis() as i64,
-                    None,
-                    None,
-                    service.fanout_cursor(),
-                );
-            }
+            self.wake_deferred_pop(&request_header.topic, request_header.queue_id);
         }
         let response_header = PopMessageResponseHeader {
             pop_time,
