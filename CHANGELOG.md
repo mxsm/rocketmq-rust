@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store):** Describe how `MessageStoreEngine::get_data` appends CommitLog bytes to `byte_buffer` from a mapped file in the local file store and leaves the buffer unchanged when returning `false` ([#16508](https://github.com/mxsm/rocketmq-rust/issues/16508)).
 - **docs(runtime):** Clarify that `ABORT_CONFIRMATION_TIMEOUT` is a one-second allowance after expired waits, and that an interrupted service uses the larger of it and the remaining shutdown time ([#16489](https://github.com/mxsm/rocketmq-rust/issues/16489)).
 - **docs(store):** Explain that `MappedFileQueue::retry_delete_first_file` retries only an unavailable first file in a legacy queue, and that managed queues return `false` and leave retries to the durable reaper ([#16467](https://github.com/mxsm/rocketmq-rust/issues/16467)).
 - **perf(broker):** Train the profile-guided optimization and the BOLT layout of the Broker in the release images with POP consumers that acknowledge every message too, not only with sends and LitePull. The Broker uses 8%-12% less CPU per message for consumption through the Proxy, sends stay the same. The optimized build of the Broker takes longer ([#16495](https://github.com/mxsm/rocketmq-rust/issues/16495)).

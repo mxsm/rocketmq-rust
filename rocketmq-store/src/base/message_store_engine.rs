@@ -650,7 +650,11 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
         master_store_in_process: Arc<M>,
     );
 
-    /// Use FileChannel to get data
+    /// Appends `size` bytes from the CommitLog at `offset` to `byte_buffer`.
+    ///
+    /// The local file store returns `true` after copying the full range from
+    /// a mapped file. If the range is unavailable, it returns `false` and
+    /// leaves the buffer unchanged.
     fn get_data(&self, offset: i64, size: i32, byte_buffer: &mut BytesMut) -> bool;
 
     /// Set the number of alive replicas in group.
