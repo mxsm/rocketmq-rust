@@ -1027,8 +1027,8 @@ impl ChannelInner {
     ///
     /// # Returns
     ///
-    /// - `true`: Connection is operational
-    /// - `false`: Connection has failed, channel should be discarded
+    /// - `true` if the last published state is `Healthy`. This check performs no I/O.
+    /// - `false` for `Degraded` or `Closed`, including an explicit channel close.
     #[inline]
     pub fn is_healthy(&self) -> bool {
         self.connection_state.is_healthy()
