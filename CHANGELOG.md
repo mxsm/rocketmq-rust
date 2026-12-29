@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(client):** Clarify that `ReconsumeLater` requests a retry for concurrent consumption, but non-POP broadcasting drops failed messages instead of retrying them ([#16439](https://github.com/mxsm/rocketmq-rust/issues/16439)).
 - **docs(client):** Explain how Push and LitePull reset offsets, including Push process-queue cleanup and the possibility that the in-memory offset is removed ([#16442](https://github.com/mxsm/rocketmq-rust/issues/16442)).
 - **docs(transport):** Clarify that `Connection` send methods require exclusive mutable access and that the channel layer serializes sends with a mutex ([#16455](https://github.com/mxsm/rocketmq-rust/issues/16455)).
 - **docs(model):** Clarify that attribute creation accepts only `+` operations, while modification can add, update, or delete changeable attributes ([#16454](https://github.com/mxsm/rocketmq-rust/issues/16454)).
