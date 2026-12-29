@@ -361,6 +361,8 @@ impl AsyncTraceDispatcher {
     }
 
     /// Asynchronously flushes pending trace contexts without blocking a Tokio worker thread.
+    ///
+    /// The timeout covers both queue admission and the worker's acknowledgement.
     pub async fn flush_async(&self) -> ClientResult<()> {
         if !self.state.is_started.load(Ordering::SeqCst) {
             return Err(ClientError::not_initialized("Dispatcher not started"));
@@ -368,20 +370,18 @@ impl AsyncTraceDispatcher {
 
         info!("Flushing trace data...");
         let (sender, receiver) = oneshot::channel();
-        self.tx
-            .send(TraceWorkerCommand::Flush(TraceFlushResponder::Async(sender)))
+        let flush = async {
+            self.tx
+                .send(TraceWorkerCommand::Flush(TraceFlushResponder::Async(sender)))
+                .await
+                .map_err(|_| trace_dispatcher_interrupted("worker is stopped"))?;
+            receiver
+                .await
+                .map_err(|_| trace_dispatcher_interrupted("worker dropped flush acknowledgement"))?
+        };
+        tokio::time::timeout(TRACE_WORKER_FLUSH_TIMEOUT, flush)
             .await
-            .map_err(|_| trace_dispatcher_interrupted("worker is stopped"))?;
-
-        match tokio::time::timeout(TRACE_WORKER_FLUSH_TIMEOUT, receiver).await {
-            Ok(Ok(result)) => result?,
-            Ok(Err(_)) => {
-                return Err(trace_dispatcher_interrupted("worker dropped flush acknowledgement"));
-            }
-            Err(_) => {
-                return Err(trace_dispatcher_flush_timeout());
-            }
-        }
+            .map_err(|_| trace_dispatcher_flush_timeout())??;
         info!("Flush completed");
         Ok(())
     }
@@ -1129,9 +1129,21 @@ mod tests {
         assert!(error.source_ref::<std::io::Error>().is_some());
     }
 
-    #[test]
-    fn trace_dispatcher_flush_timeout_uses_timeout_descriptor() {
-        let error = trace_dispatcher_flush_timeout();
+    #[tokio::test(start_paused = true)]
+    async fn trace_dispatcher_flush_shares_one_timeout_for_queue_capacity_and_ack() {
+        let dispatcher = AsyncTraceDispatcher::new(test_runtime(), "TestGroup", Type::Produce, 20, "TRACE_TOPIC", None);
+        dispatcher.state.is_started.store(true, Ordering::Release);
+        let slots = dispatcher.tx.try_reserve_many(dispatcher.tx.max_capacity()).unwrap();
+
+        let start = tokio::time::Instant::now();
+        let (result, ()) = tokio::join!(dispatcher.flush_async(), async {
+            tokio::time::sleep(TRACE_WORKER_FLUSH_TIMEOUT / 2).await;
+            drop(slots);
+        });
+        dispatcher.state.is_started.store(false, Ordering::Release);
+
+        assert_eq!(start.elapsed(), TRACE_WORKER_FLUSH_TIMEOUT);
+        let error = result.unwrap_err();
 
         assert_error(&error, &rocketmq_error::CORE_OPERATION_TIMED_OUT);
         assert_context_field(

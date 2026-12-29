@@ -154,4 +154,12 @@ taskset -c 8-15 cargo run --release -p rocketmq-proxy --example grpc_send_benchm
   --connections 4 --inflight 64
 ```
 
+同一个包里的 `grpc_consume_benchmark` 经 Proxy 接收并确认消息。先创建消费组，并在发送消息之前启动它，因为新的消费组可能从 Topic 末尾开始消费：
+
+```bash
+taskset -c 8-15 cargo run --release -p rocketmq-proxy --example grpc_consume_benchmark -- \
+  --endpoint http://127.0.0.1:8081 --topic BenchTopic --group BenchGroup --message-count 200000 \
+  --connections 4 --ack-inflight 64
+```
+
 Java 一侧使用相同的消息大小、在途上限与 CPU 分配，每个场景使用全新的 Broker，比较多次轮换运行的中位数，而不是单次结果。按[容量与性能](capacity-performance.md#执行可比较的负载)中的负载检查清单操作。

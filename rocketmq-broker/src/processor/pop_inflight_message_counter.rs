@@ -173,12 +173,13 @@ impl PopInflightMessageCounter {
             };
             // The predicate holds the write lock of the entry, so a POP cannot count messages
             // between the decrement and the removal, even when `delta` exceeds the count.
-            queue_map.remove_if(&queue_id, |_, counter| {
+            let removed = queue_map.remove_if(&queue_id, |_, counter| {
                 let left = counter.fetch_sub(delta, Ordering::SeqCst) - delta;
                 after_decrement();
                 left <= 0
             });
-            queue_map.is_empty()
+            // `is_empty` locks every shard of the map, so only a removal pays for it.
+            removed.is_some() && queue_map.is_empty()
         };
 
         // Remove topic@group entry if no queues remain

@@ -23,7 +23,7 @@ const DEFAULT_LOCAL_COMMAND_QUEUE_MAX_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_LOCAL_COMMAND_QUEUE_MAX_AGE_MILLIS: u64 = 1_000;
 const DEFAULT_LOCAL_IO_MAX_INFLIGHT: usize = 16;
 const DEFAULT_LOCAL_CONTROL_RESERVE: usize = 2;
-const DEFAULT_LOCAL_LONG_POLL_MAX_INFLIGHT: usize = 256;
+const DEFAULT_LOCAL_LONG_POLL_MAX_INFLIGHT: usize = 1_024;
 const DEFAULT_LOCAL_EXECUTION_LANE_IDLE_TIMEOUT_MILLIS: u64 = 30_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -35,11 +35,21 @@ pub struct LocalConfig {
     pub broker_listen_port: u16,
     pub store_root_dir: String,
     pub query_assignment_strategy_name: String,
+    /// Maximum queued and active command count for each regular and long-poll budget.
     pub command_queue_capacity: usize,
+    /// Maximum retained command bytes for each regular and long-poll budget.
     pub command_queue_max_bytes: usize,
+    /// Maximum time a command may wait before the embedded Broker runs it, in milliseconds.
     pub command_queue_max_age_millis: u64,
+    /// Maximum concurrent regular commands, including control commands.
     pub io_max_inflight: usize,
+    /// Command slots reserved for control operations, with proportional byte capacity.
     pub control_reserve: usize,
+    /// Maximum concurrent long polls, separate from regular commands.
+    ///
+    /// Every idle consumer keeps one receive waiting, so this bounds how many consumers the Proxy
+    /// serves; the default matches `command_queue_capacity`, which counts waiting receives as
+    /// well. For more consumers raise both, and the Proxy's `consumerPermits`.
     pub long_poll_max_inflight: usize,
     pub execution_lane_idle_timeout_millis: u64,
 }

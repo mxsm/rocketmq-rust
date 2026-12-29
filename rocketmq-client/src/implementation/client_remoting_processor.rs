@@ -483,7 +483,7 @@ impl ClientRemotingProcessor {
         }
     }
 
-    async fn check_transaction_state(
+    pub(crate) async fn check_transaction_state(
         &mut self,
         remote_address: SocketAddr,
         request: &mut RemotingCommand,
@@ -508,18 +508,16 @@ impl ClientRemotingProcessor {
         let message_ext = crate::implementation::decode_stored(body).ok();
         if let Some(mut message_ext) = message_ext {
             let client_instance = self.client_instance()?;
-            if let Some(namespace) = client_instance
-                .client_config
-                .resolved_namespace()
-                .filter(|namespace| !namespace.is_empty())
-            {
-                let topic = Self::transaction_check_topic(message_ext.topic(), &namespace);
-                message_ext.topic = topic;
-            }
-            let group = message_ext.property(MessageConst::PROPERTY_PRODUCER_GROUP);
+            let group = message_ext
+                .property(MessageConst::PROPERTY_PRODUCER_GROUP)
+                .map(CheetahString::from_slice);
             if let Some(group) = group {
-                let producer = client_instance.select_producer(group).await;
+                let producer = client_instance.select_producer(group.as_str()).await;
                 if let Some(producer) = producer {
+                    if let Some(namespace) = producer.resolved_namespace().filter(|namespace| !namespace.is_empty()) {
+                        let topic = Self::transaction_check_topic(message_ext.topic(), &namespace);
+                        message_ext.topic = topic;
+                    }
                     let addr = CheetahString::from_string(remote_address.to_string());
                     producer.check_transaction_state(&addr, message_ext, request_header);
                 } else {

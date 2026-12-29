@@ -19,7 +19,9 @@ pub enum ConsumeConcurrentlyStatus {
     /// Success consumption
     #[default]
     ConsumeSuccess,
-    /// Failure consumption, later try to consume
+    /// Requests a retry for the batch. In non-POP concurrent consumption,
+    /// clustering attempts to send failed messages back to the broker,
+    /// while broadcasting drops them without retry.
     ReconsumeLater,
 }
 

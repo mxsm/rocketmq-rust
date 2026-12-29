@@ -232,9 +232,12 @@ impl ClientConfigValidator {
         Ok(())
     }
 
-    /// Validate client callback executor threads
+    /// Checks the callback executor thread count.
     ///
-    /// Ensures the thread count is greater than 0.
+    /// # Errors
+    ///
+    /// Returns an error if the count is zero or exceeds eight times the CPU count.
+    /// If CPU detection panics, the check uses a CPU count of four.
     pub fn validate_client_callback_executor_threads(threads: usize) -> ClientResult<()> {
         if threads == 0 {
             return Err(ClientError::config_invalid(

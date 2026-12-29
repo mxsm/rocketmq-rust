@@ -30,10 +30,15 @@ use tracing::info;
 use tracing::warn;
 
 use crate::broker_path_config_helper::get_consumer_order_info_path;
+use crate::offset::manager::order_lock_timer::OrderLockTimer;
+use crate::offset::manager::order_lock_timer::OrderQueue;
 use crate::topic::manager::topic_config_manager::TopicConfigManager;
 
 const TOPIC_GROUP_SEPARATOR: &str = "@";
 const CLEAN_SPAN_FROM_LAST: u64 = 24 * 3600 * 1000;
+/// The caller holds the queue lock for a moment longer and may start to wait after that, so nobody
+/// looks at the queue again before this many milliseconds.
+const NEXT_LOOK_MILLIS: u64 = 10;
 type SubscriptionGroupTable = Arc<DashMap<CheetahString, Arc<SubscriptionGroupConfig>>>;
 
 pub(crate) struct ConsumerOrderInfoManager {
@@ -41,6 +46,7 @@ pub(crate) struct ConsumerOrderInfoManager {
     store_path_root_dir: CheetahString,
     topic_config_manager: Arc<TopicConfigManager>,
     subscription_group_table: SubscriptionGroupTable,
+    lock_timer: Arc<OrderLockTimer>,
 }
 
 impl ConsumerOrderInfoManager {
@@ -54,6 +60,7 @@ impl ConsumerOrderInfoManager {
             store_path_root_dir,
             topic_config_manager,
             subscription_group_table,
+            lock_timer: Arc::default(),
         }
     }
 }
@@ -89,12 +96,53 @@ impl ConfigManager for ConsumerOrderInfoManager {
             })
             .unwrap_or_default();
         if !wrapper.table.is_empty() {
+            for (key, queues) in &wrapper.table {
+                let Some((topic, group)) = key.split_once(TOPIC_GROUP_SEPARATOR) else {
+                    continue;
+                };
+                for (queue_id, order_info) in queues {
+                    self.plan_next_look(&topic.into(), &group.into(), *queue_id, order_info);
+                }
+            }
             self.consumer_order_info_wrapper.lock().table.clone_from(&wrapper.table);
         }
     }
 }
 
 impl ConsumerOrderInfoManager {
+    /// Tells when a queue may have become free for the next consumer without an acknowledgement.
+    pub(crate) fn lock_timer(&self) -> &Arc<OrderLockTimer> {
+        &self.lock_timer
+    }
+
+    /// Plans to look at the queue when all its messages without an acknowledgement are visible again.
+    fn plan_next_look(&self, topic: &CheetahString, group: &CheetahString, queue_id: i32, order_info: &OrderInfo) {
+        let at = order_info
+            .visible_at()
+            .map(|at| at.max(current_millis() + NEXT_LOOK_MILLIS));
+        self.lock_timer.set(order_queue(topic, group, queue_id), at);
+    }
+
+    /// Has the queue looked at again soon, because an ordered POP found it in use and may wait now.
+    pub(crate) fn queue_in_use(&self, topic: &CheetahString, group: &CheetahString, queue_id: i32) {
+        self.lock_timer
+            .set_at_latest(order_queue(topic, group, queue_id), current_millis() + NEXT_LOOK_MILLIS);
+    }
+
+    /// Returns whether the messages of the queue are still invisible, and plans the next look if so.
+    pub(crate) fn is_still_blocked(&self, queue: &OrderQueue) -> bool {
+        let key = CheetahString::from_string(build_key(&queue.topic, &queue.group));
+        let wrapper = self.consumer_order_info_wrapper.lock();
+        let Some(order_info) = wrapper.table.get(&key).and_then(|queues| queues.get(&queue.queue_id)) else {
+            return false;
+        };
+        let blocked = order_info.visible_at().is_some_and(|at| current_millis() < at);
+        if blocked {
+            self.plan_next_look(&queue.topic, &queue.group, queue.queue_id, order_info);
+        }
+        blocked
+    }
+
     pub fn clear_block(&self, topic: &CheetahString, group: &CheetahString, queue_id: i32) {
         let key = CheetahString::from_string(build_key(topic, group));
         let mut wrapper = self.consumer_order_info_wrapper.lock();
@@ -214,6 +262,7 @@ impl ConsumerOrderInfoManager {
             return;
         }
         order_info.update_offset_next_visible_time(queue_offset, next_visible_time);
+        self.plan_next_look(topic, group, queue_id, order_info);
     }
 
     pub fn commit_and_next(
@@ -264,6 +313,7 @@ impl ConsumerOrderInfoManager {
         };
         order_info.commit_offset_bit |= commit_bit;
         order_info.last_consume_timestamp = current_millis();
+        self.plan_next_look(topic, group, queue_id, order_info);
         order_info.get_next_offset()
     }
 
@@ -281,7 +331,13 @@ impl ConsumerOrderInfoManager {
             .table
             .get_mut(&key)
             .and_then(|queues| queues.get_mut(&queue_id))
-            .is_some_and(|order_info| order_info.need_block(attempt_id.as_str(), invisible_time))
+            .is_some_and(|order_info| {
+                let blocked = order_info.need_block(attempt_id.as_str(), invisible_time);
+                if blocked {
+                    self.plan_next_look(topic, group, queue_id, order_info);
+                }
+                blocked
+            })
     }
 
     pub fn update(
@@ -317,6 +373,7 @@ impl ConsumerOrderInfoManager {
                 previous.offset_consumed_count,
             );
         }
+        self.plan_next_look(topic, group, queue_id, &order_info);
         queues.insert(queue_id, order_info.clone());
 
         let mut min_consumed_times = i32::MAX;
@@ -350,6 +407,14 @@ impl ConsumerOrderInfoManager {
 #[must_use]
 fn build_key(topic: &CheetahString, group: &CheetahString) -> String {
     format!("{topic}{TOPIC_GROUP_SEPARATOR}{group}")
+}
+
+fn order_queue(topic: &CheetahString, group: &CheetahString, queue_id: i32) -> OrderQueue {
+    OrderQueue {
+        topic: topic.clone(),
+        group: group.clone(),
+        queue_id,
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
@@ -445,23 +510,23 @@ impl OrderInfo {
         if self.is_same_attempt(attempt_id) {
             return false;
         }
-        let num = self.offset_list.len();
         if self.invisible_time.is_none() || self.invisible_time.unwrap_or(0) == 0 {
             self.invisible_time = Some(current_invisible_time);
         }
-        let current_time = current_millis();
-        for (i, _) in (0..num).enumerate() {
-            if self.is_not_ack(i) {
-                let mut next_visible_time = self.pop_time + self.invisible_time.unwrap_or(0);
-                if let Some(time) = self.offset_next_visible_time.get(&self.get_queue_offset(i)) {
-                    next_visible_time = *time;
-                }
-                if current_time < next_visible_time {
-                    return true;
-                }
-            }
-        }
-        false
+        self.visible_at().is_some_and(|at| current_millis() < at)
+    }
+
+    /// When the last message without an acknowledgement becomes visible, or `None` if there is none.
+    fn visible_at(&self) -> Option<u64> {
+        (0..self.offset_list.len())
+            .filter(|&index| self.is_not_ack(index))
+            .map(|index| {
+                self.offset_next_visible_time
+                    .get(&self.get_queue_offset(index))
+                    .copied()
+                    .unwrap_or_else(|| self.pop_time + self.invisible_time.unwrap_or(0))
+            })
+            .max()
     }
 
     /// Updates the next visible time for a given queue offset.
@@ -813,6 +878,52 @@ mod tests {
         restored.decode(&encoded);
         assert!(restored.check_block(&CheetahString::from_static_str("attempt-2"), &topic, &group, 0, 30_000,));
         assert_eq!(restored.commit_and_next(&topic, &group, 0, 10, pop_time), 11);
+    }
+
+    #[test]
+    fn the_next_look_follows_the_last_message_without_an_acknowledgement() {
+        let (manager, _, _) = test_manager();
+        let topic = CheetahString::from_static_str("OrderTopic");
+        let group = CheetahString::from_static_str("OrderGroup");
+        let queue = order_queue(&topic, &group, 0);
+        let planned = |manager: &ConsumerOrderInfoManager| manager.lock_timer().planned(&queue);
+        let pop_time = current_millis();
+        let offsets = vec![10, 11];
+        let order_info = &mut String::new();
+        manager.update(
+            "a".into(),
+            false,
+            &topic,
+            &group,
+            0,
+            pop_time,
+            30_000,
+            offsets,
+            order_info,
+        );
+        assert_eq!(planned(&manager), Some(pop_time + 30_000));
+
+        // A longer time of one message holds the whole queue, a shorter one does not free it.
+        manager.update_next_visible_time(&topic, &group, 0, 11, pop_time, pop_time + 90_000);
+        assert_eq!(planned(&manager), Some(pop_time + 90_000));
+        manager.update_next_visible_time(&topic, &group, 0, 11, pop_time, pop_time + 20_000);
+        assert_eq!(planned(&manager), Some(pop_time + 30_000));
+
+        // A Broker that starts again still knows when the messages are visible.
+        let (restored, _, _) = test_manager();
+        let stored = serde_json::to_string(&*manager.consumer_order_info_wrapper.lock()).unwrap();
+        restored.decode(&stored);
+        assert_eq!(planned(&restored), planned(&manager));
+
+        assert_eq!(manager.commit_and_next(&topic, &group, 0, 10, pop_time), 11);
+        assert_eq!(planned(&manager), Some(pop_time + 20_000));
+        manager.queue_in_use(&topic, &group, 0);
+        assert!(planned(&manager).is_some_and(|at| at < pop_time + 20_000));
+        assert!(manager.is_still_blocked(&queue));
+        assert_eq!(planned(&manager), Some(pop_time + 20_000));
+        assert_eq!(manager.commit_and_next(&topic, &group, 0, 11, pop_time), 12);
+        assert_eq!(planned(&manager), None);
+        assert!(!manager.is_still_blocked(&queue));
     }
 
     #[test]

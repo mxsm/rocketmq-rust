@@ -894,13 +894,35 @@ mod tests {
         Ok(())
     }
 
-    /// The runtime has one thread, so an operation that completes in its first
-    /// poll has blocked it.
+    #[tokio::test]
+    async fn binding_moves_posix_work_off_the_calling_thread() {
+        let root = tempfile::tempdir().unwrap();
+        let mut provider = PosixProvider::new(root.path().to_path_buf());
+        let owner = rocketmq_runtime::RuntimeContext::from_current("posix-io").service_context("tiered");
+        let caller = std::thread::current().id();
+
+        // A blocking worker can finish before the first poll returns. Observe the
+        // thread inside the same dispatch path used by the file operations.
+        let thread_id = |_: &super::PosixFiles| Ok(std::thread::current().id());
+        let inline = provider
+            .run(StoreOperation::Read, "posix-thread", thread_id)
+            .await
+            .unwrap();
+        assert_eq!(inline, caller);
+
+        provider.bind_task_group(owner.task_group()).unwrap();
+        let worker = provider
+            .run(StoreOperation::Read, "posix-thread", thread_id)
+            .await
+            .unwrap();
+        assert_ne!(worker, caller);
+    }
+
     #[tokio::test]
     async fn a_bound_provider_leaves_the_calling_thread_and_wrappers_forward_the_owner() {
         const OP: StoreOperation = StoreOperation::AppendDerived;
-        let owner = rocketmq_runtime::RuntimeContext::from_current("posix-io").service_context("tiered");
         for rate in [0, 1 << 30] {
+            let owner = rocketmq_runtime::RuntimeContext::from_current("posix-io").service_context("tiered");
             let root = tempfile::tempdir().unwrap();
             let config = crate::TieredStoreConfig {
                 storage_level: crate::TieredStorageLevel::Force,
@@ -911,16 +933,13 @@ mod tests {
             };
             let mut provider = crate::provider::ProviderKind::from_config(&config).unwrap().unwrap();
             let unbound = provider.clone();
-            if rate == 0 {
-                let mut inline = std::pin::pin!(unbound.write(OP, "inline/0".into(), 0, Bytes::from_static(b"x")));
-                assert!(poll_once(inline.as_mut()).is_ready());
-            }
-
             provider.bind_task_group(owner.task_group()).unwrap();
             let clone = provider.clone();
-            let mut write = std::pin::pin!(clone.write(OP, "a/b/0".into(), 0, Bytes::from_static(b"payload")));
-            assert!(poll_once(write.as_mut()).is_pending());
-            assert_eq!(write.await.unwrap(), 7);
+            let written = clone
+                .write(OP, "a/b/0".into(), 0, Bytes::from_static(b"payload"))
+                .await
+                .unwrap();
+            assert_eq!(written, 7);
             assert_eq!(provider.read(OP, "a/b/0".into(), 3, 64).await.unwrap(), "load");
             let error = provider.read(OP, "a/b/1".into(), 0, 1).await.unwrap_err();
             assert!(
@@ -928,11 +947,16 @@ mod tests {
                 "the I/O cause survives: {error:?}"
             );
             assert!(provider.write(OP, "../b".into(), 0, Bytes::new()).await.is_err());
-        }
-    }
 
-    fn poll_once<F: std::future::Future>(future: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
-        future.poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            // Only clones made after binding should stop admitting I/O with the owner.
+            owner.task_group().cancel();
+            let rejected = clone
+                .write(OP, "a/b/0".into(), 0, Bytes::from_static(b"x"))
+                .await
+                .unwrap_err();
+            assert_eq!(rejected.descriptor(), &rocketmq_error::STORAGE_UNAVAILABLE);
+            assert_eq!(unbound.read(OP, "a/b/0".into(), 0, 7).await.unwrap(), "payload");
+        }
     }
 
     #[tokio::test]

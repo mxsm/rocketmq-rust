@@ -84,7 +84,8 @@ pub trait MessageListenerConcurrently: Send + Sync {
     /// # Returns
     ///
     /// * `Ok(ConsumeConcurrentlyStatus::ConsumeSuccess)` - Messages processed successfully
-    /// * `Ok(ConsumeConcurrentlyStatus::ReconsumeLater)` - Messages should be retried later
+    /// * `Ok(ConsumeConcurrentlyStatus::ReconsumeLater)` - Requests a retry for the
+    ///   batch. Non-POP broadcasting drops failed messages without retry.
     /// * `Err(error)` - Processing failed with an error
     ///
     /// # Notes

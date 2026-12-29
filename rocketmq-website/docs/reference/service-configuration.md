@@ -134,6 +134,9 @@ brokerClusterName = "DocsCluster"
 | `local.brokerName` | string / `rocketmq-proxy-local` | Embedded Broker name in Local mode. |
 | `local.brokerListenPort` | u16 / `10911` | Embedded Broker port, independent of Proxy ingress. |
 | `local.storeRootDir` | string / `store/proxy/local-broker` | Local storage root relative to the working directory unless absolute. |
+| `local.commandQueueCapacity` / `local.commandQueueMaxBytes` | usize / `1024` / `16777216` | Request count and byte budgets in Local mode, applied once to ordinary commands and once to long polls. |
+| `local.commandQueueMaxAgeMillis` | u64 / `1000` | Time a request may wait for an execution slot before Proxy rejects it as too many requests, in milliseconds. |
+| `local.ioMaxInflight` / `local.longPollMaxInflight` | usize / `16` / `1024` | Ordinary and long-poll concurrency budgets toward the embedded Broker. Sends and acknowledgements run concurrently within `ioMaxInflight`; messages that one client sends with a message group keep their order. Every idle consumer holds one long poll, so `longPollMaxInflight` limits the consumers of the Proxy. To serve more, also raise `commandQueueCapacity` and `runtime.consumerPermits`. |
 
 Treat ordinary mode, listener, backend, and admission-limit changes as startup configuration. Parsing does not establish that all limits form a valid runtime combination; startup and the owning subsystem perform further validation. Use [Proxy deployment](../deployment/proxy.md) for route/send/pull examples and their current execution coverage.
 

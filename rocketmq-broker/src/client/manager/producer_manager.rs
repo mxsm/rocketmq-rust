@@ -368,7 +368,8 @@ impl ProducerManager {
         self.group_session_table.len()
     }
 
-    /// Returns connected producer counts grouped by client language and version.
+    /// Counts producer group registrations by client language and version.
+    /// A session registered in multiple groups contributes once per group.
     pub fn connection_count_by_client_attrs(&self) -> Vec<(rocketmq_protocol::protocol::LanguageCode, i32, i64)> {
         let mut counts: HashMap<(rocketmq_protocol::protocol::LanguageCode, i32), i64> = HashMap::new();
         for group_entry in self.group_session_table.iter() {

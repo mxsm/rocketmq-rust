@@ -149,6 +149,7 @@ use crate::command_control::RequestControl;
 use crate::config::LocalConfig;
 use crate::execution::run_local_execution;
 use crate::execution::LocalCommandHandler;
+use crate::execution::LocalExecutionClass;
 use crate::execution::LocalExecutionPolicy;
 use crate::message::message_from_core;
 use crate::service::LocalServiceManager;
@@ -163,7 +164,7 @@ const DEAD_LETTER_DELAY_LEVEL: i32 = -1;
 #[derive(Clone)]
 pub struct LocalBrokerCommandGateway {
     sender: mpsc::Sender<QueuedLocalBrokerCommand>,
-    budget: ResourceBudget,
+    budgets: LocalCommandBudgets,
     rejected: Arc<AtomicU64>,
     broker_name: String,
     context_deadline: Option<Instant>,
@@ -172,6 +173,46 @@ pub struct LocalBrokerCommandGateway {
     client_addr: Option<SocketAddr>,
     cancellation: CancellationToken,
     worker_shutdown: Option<Arc<LocalBrokerWorkerShutdown>>,
+}
+
+/// What the commands that wait or run may hold.
+///
+/// Long polls have a budget of their own: every idle consumer keeps one receive waiting, and
+/// those must not use up the queue of the sends and acknowledgements.
+#[derive(Clone)]
+struct LocalCommandBudgets {
+    commands: ResourceBudget,
+    long_polls: ResourceBudget,
+}
+
+impl LocalCommandBudgets {
+    fn from_config(config: &LocalConfig) -> ProxyResult<Self> {
+        let limit = BudgetLimit::new(
+            config.command_queue_capacity,
+            config.command_queue_max_bytes,
+            FullPolicy::Reject,
+        );
+        let reserve = BudgetCapacity::new(config.control_reserve, local_control_reserve_bytes(config)?);
+        Ok(Self {
+            commands: local_budget("proxy-local-commands", limit.with_control_reserve(reserve))?,
+            long_polls: local_budget("proxy-local-long-polls", limit)?,
+        })
+    }
+
+    fn try_acquire(&self, bytes: usize, class: LocalExecutionClass) -> Option<ResourcePermit> {
+        match class {
+            LocalExecutionClass::Control => self.commands.try_acquire(bytes, BudgetClass::Control),
+            LocalExecutionClass::ShortData => self.commands.try_acquire(bytes, BudgetClass::Data),
+            LocalExecutionClass::LongPoll => self.long_polls.try_acquire(bytes, BudgetClass::Data),
+        }
+        .ok()
+    }
+}
+
+fn local_budget(name: &'static str, limit: BudgetLimit) -> ProxyResult<ResourceBudget> {
+    ResourceBudgetTree::new(name, limit)
+        .map(|tree| tree.root())
+        .map_err(|error| canonical::configuration_invalid_with_source("proxy.local.command_budget", error).into())
 }
 
 struct LocalBrokerWorkerShutdown {
@@ -447,21 +488,6 @@ fn local_control_reserve_bytes(config: &LocalConfig) -> ProxyResult<usize> {
     Ok(reserved)
 }
 
-fn local_command_budget(config: &LocalConfig) -> ProxyResult<ResourceBudget> {
-    let reserve = BudgetCapacity::new(config.control_reserve, local_control_reserve_bytes(config)?);
-    ResourceBudgetTree::new(
-        "proxy-local-commands",
-        BudgetLimit::new(
-            config.command_queue_capacity,
-            config.command_queue_max_bytes,
-            FullPolicy::Reject,
-        )
-        .with_control_reserve(reserve),
-    )
-    .map(|tree| tree.root())
-    .map_err(|error| canonical::configuration_invalid_with_source("proxy.local.command_budget", error).into())
-}
-
 impl LocalBrokerCommandGateway {
     /// Stops the embedded Broker while its Store and metadata I/O scopes are
     /// still open, then waits for the worker to release them.
@@ -491,22 +517,24 @@ impl LocalBrokerCommandGateway {
     ) -> ProxyResult<Self> {
         validate_local_queue_config(&config)?;
         let broker_config = build_broker_config(&config);
-        let (sender, receiver) = mpsc::channel(config.command_queue_capacity);
-        let budget = local_command_budget(&config)?;
+        let budgets = LocalCommandBudgets::from_config(&config)?;
+        // The two budgets limit the queue; the channel has room for all that they admit.
+        let (sender, receiver) = mpsc::channel(config.command_queue_capacity.saturating_mul(2));
         let rejected = Arc::new(AtomicU64::new(0));
-        let capacity_items = config.command_queue_capacity;
-        let capacity_bytes = config.command_queue_max_bytes;
-        let metric_budget = budget.clone();
+        let capacity_items = config.command_queue_capacity.saturating_mul(2);
+        let capacity_bytes = config.command_queue_max_bytes.saturating_mul(2);
+        let metric_budgets = budgets.clone();
         let metric_rejected = Arc::clone(&rejected);
         rocketmq_observability::metrics::resource::ResourceStabilityMetrics::from_handle(
             &telemetry_handle,
             rocketmq_observability::PROXY_METER_SCOPE,
         )
         .register_queue("proxy-local", "commands", "aggregate", move || {
-            let snapshot = metric_budget.snapshot();
+            let commands = metric_budgets.commands.snapshot();
+            let long_polls = metric_budgets.long_polls.snapshot();
             rocketmq_observability::metrics::resource::ResourceQueueSnapshot {
-                items: snapshot.current_count as u64,
-                bytes: snapshot.current_bytes as u64,
+                items: commands.current_count.saturating_add(long_polls.current_count) as u64,
+                bytes: commands.current_bytes.saturating_add(long_polls.current_bytes) as u64,
                 capacity_items: capacity_items as u64,
                 capacity_bytes: capacity_bytes as u64,
                 active: 0,
@@ -547,7 +575,7 @@ impl LocalBrokerCommandGateway {
             .map_err(|error| ProxyError::from(canonical::transport_unavailable_with_source(error)))?;
         Ok(Self {
             sender,
-            budget,
+            budgets,
             rejected,
             broker_name,
             context_deadline: None,
@@ -742,16 +770,10 @@ impl LocalBrokerCommandGateway {
         )?;
         control.check()?;
         let estimated_bytes = command.estimated_bytes();
-        let class = match command.execution_class() {
-            crate::execution::LocalExecutionClass::Control => BudgetClass::Control,
-            crate::execution::LocalExecutionClass::ShortData | crate::execution::LocalExecutionClass::LongPoll => {
-                BudgetClass::Data
-            }
-        };
         let permit = self
-            .budget
-            .try_acquire(estimated_bytes, class)
-            .map_err(|_| self.queue_overloaded())?;
+            .budgets
+            .try_acquire(estimated_bytes, command.execution_class())
+            .ok_or_else(|| self.queue_overloaded())?;
         let queued = QueuedLocalBrokerCommand {
             command,
             enqueued_at,
@@ -3526,6 +3548,14 @@ mod tests {
         .root()
     }
 
+    /// The same budget for commands and long polls.
+    fn test_budgets(budget: rocketmq_runtime::ResourceBudget) -> super::LocalCommandBudgets {
+        super::LocalCommandBudgets {
+            commands: budget.clone(),
+            long_polls: budget,
+        }
+    }
+
     #[test]
     fn compatible_entries_build_one_local_batch_request() {
         let mut entries = vec![batch_entry("a"), batch_entry("b")];
@@ -3922,7 +3952,7 @@ mod tests {
         };
         let client = LocalBrokerCommandGateway::new(config, &service, TelemetryHandle::noop())
             .expect("managed local client builds");
-        assert_eq!(client.sender.max_capacity(), 7);
+        assert_eq!(client.sender.max_capacity(), 14, "room for both budgets");
 
         let error = client
             .query_route(ResourceIdentity::new("", "x".repeat(4096)))
@@ -3948,7 +3978,7 @@ mod tests {
         let (sender, _receiver) = tokio::sync::mpsc::channel(1);
         let client = LocalBrokerCommandGateway {
             sender,
-            budget: test_budget(1, 4096),
+            budgets: test_budgets(test_budget(1, 4096)),
             rejected: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             broker_name: "broker-a".to_owned(),
             context_deadline: None,
@@ -3982,7 +4012,7 @@ mod tests {
         let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
         let client = LocalBrokerCommandGateway {
             sender,
-            budget: test_budget(1, 4096),
+            budgets: test_budgets(test_budget(1, 4096)),
             rejected: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             broker_name: "broker-a".to_owned(),
             context_deadline: None,
@@ -4035,7 +4065,7 @@ mod tests {
         let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
         let client = LocalBrokerCommandGateway {
             sender,
-            budget: test_budget(1, 4096),
+            budgets: test_budgets(test_budget(1, 4096)),
             rejected: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             broker_name: "broker-a".to_owned(),
             context_deadline: None,
@@ -4389,6 +4419,122 @@ mod tests {
         );
         assert!(empty.messages.is_empty());
         broker.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn embedded_idle_receives_of_one_group_wait_together() {
+        const TOPIC: &str = "EmbeddedIdleTopic";
+        let broker = EmbeddedLocalBroker::start("proxy-local-embedded-idle").await;
+        let messages = super::LocalMessageService::new(broker.client.clone());
+        let consumer = super::LocalConsumerService::new(broker.client.clone());
+        let context = client_context("ReceiveMessage", Some("198.51.100.41:51002".parse().unwrap()));
+        let mut seed = send_request(TOPIC, vec![ProxyMessage::new(TOPIC, b"other queue".to_vec())]);
+        seed.messages[0].queue_id = Some(1);
+        sent(&messages.send_message(&context, &seed).await.unwrap()[0]);
+
+        // Longer than a command may stay in the queue: a receive that waited for the others
+        // would be rejected as overload.
+        let mut request = embedded_pop_request(TOPIC, "EmbeddedIdleGroup", broker.client.broker_name());
+        request.long_polling_timeout = Duration::from_millis(1_500);
+        let started = Instant::now();
+        let receive = || consumer.receive_message(&context, &request);
+        let (first, second, third, fourth) = tokio::join!(receive(), receive(), receive(), receive());
+        for plan in [first, second, third, fourth] {
+            assert_eq!(
+                plan.expect("an idle receive ends without an error").status.code(),
+                rocketmq_proxy_core::proto::v2::Code::MessageNotFound as i32
+            );
+        }
+        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+        assert_eq!(broker.client.budgets.commands.snapshot().current_count, 0);
+        assert_eq!(broker.client.budgets.long_polls.snapshot().current_count, 0);
+        broker.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_ordered_receive_gets_the_next_message_when_the_previous_one_is_acknowledged() {
+        const TOPIC: &str = "EmbeddedOrderedTopic";
+        const GROUP: &str = "EmbeddedOrderedGroup";
+        let broker = EmbeddedLocalBroker::start("proxy-local-embedded-ordered").await;
+        let messages = super::LocalMessageService::new(broker.client.clone());
+        let consumer = super::LocalConsumerService::new(broker.client.clone());
+        let context = client_context("ReceiveMessage", Some("198.51.100.42:51003".parse().unwrap()));
+        for body in [b"first", b"other"] {
+            let message = ProxyMessage::new(TOPIC, body.to_vec());
+            sent(
+                &messages
+                    .send_message(&context, &send_request(TOPIC, vec![message]))
+                    .await
+                    .unwrap()[0],
+            );
+        }
+        let mut request = embedded_pop_request(TOPIC, GROUP, broker.client.broker_name());
+        request.target.fifo = true;
+        request.long_polling_timeout = Duration::from_secs(8);
+        let first = consumer.receive_message(&context, &request).await.unwrap();
+        let [first] = first.messages.as_slice() else {
+            panic!("the first ordered receive returns one message")
+        };
+
+        let mut next = consumer.receive_message(&context, &request);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut next)
+                .await
+                .is_err(),
+            "the queue stays closed until the acknowledgment"
+        );
+        let acknowledged = Instant::now();
+        let acknowledgments = consumer
+            .ack_message(
+                &context,
+                &super::AckMessageRequest {
+                    topic: request.target.topic.clone(),
+                    group: request.group.clone(),
+                    entries: vec![rocketmq_proxy_core::AckMessageEntry {
+                        message_id: first.message.msg_id().to_owned(),
+                        receipt_handle: first
+                            .message
+                            .property(MessageConst::PROPERTY_POP_CK)
+                            .unwrap()
+                            .to_owned(),
+                        lite_topic: None,
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+        assert!(acknowledgments[0].status.is_ok(), "{:?}", acknowledgments[0].status);
+        let next = next.await.unwrap();
+        assert_eq!(next.messages.len(), 1, "{:?}", next.status);
+        assert_eq!(next.messages[0].message.body(), Some(&b"other"[..]));
+        assert!(
+            acknowledged.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            acknowledged.elapsed()
+        );
+        broker.shutdown().await;
+    }
+
+    #[test]
+    fn waiting_receives_leave_the_command_queue_to_other_commands() {
+        let config = LocalConfig {
+            command_queue_capacity: 4,
+            ..LocalConfig::default()
+        };
+        let budgets = super::LocalCommandBudgets::from_config(&config).expect("budgets");
+        let polls = (0..4)
+            .map(|_| {
+                budgets
+                    .try_acquire(1, super::LocalExecutionClass::LongPoll)
+                    .expect("receive within the long-poll budget")
+            })
+            .collect::<Vec<_>>();
+        assert!(budgets.try_acquire(1, super::LocalExecutionClass::LongPoll).is_none());
+        assert_eq!(budgets.commands.snapshot().current_count, 0);
+        assert!(budgets.try_acquire(1, super::LocalExecutionClass::ShortData).is_some());
+        assert!(budgets.try_acquire(1, super::LocalExecutionClass::Control).is_some());
+        drop(polls);
+        assert_eq!(budgets.long_polls.snapshot().current_count, 0);
     }
 
     #[tokio::test]
@@ -4866,7 +5012,7 @@ mod tests {
         let budget = test_budget(1, 4096);
         let client = LocalBrokerCommandGateway {
             sender,
-            budget: budget.clone(),
+            budgets: test_budgets(budget.clone()),
             rejected: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             broker_name: "broker-a".to_owned(),
             context_deadline: None,
@@ -4893,7 +5039,7 @@ mod tests {
         let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
         let client = LocalBrokerCommandGateway {
             sender,
-            budget: test_budget(1, 4096),
+            budgets: test_budgets(test_budget(1, 4096)),
             rejected: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             broker_name: "broker-a".to_owned(),
             context_deadline: Some(Instant::now()),
@@ -4975,11 +5121,12 @@ mod tests {
                 io_max_inflight: 2,
                 ..Default::default()
             };
-            let budget = local_command_budget(&config).unwrap();
+            let budgets = LocalCommandBudgets::from_config(&config).unwrap();
+            let budget = budgets.commands.clone();
             let (sender, receiver) = mpsc::channel(config.command_queue_capacity);
             let client = LocalBrokerCommandGateway {
                 sender,
-                budget: budget.clone(),
+                budgets,
                 rejected: Arc::new(AtomicU64::new(0)),
                 broker_name: "test".into(),
                 context_deadline: None,
