@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(client):** Explain how Push and LitePull reset offsets, including Push process-queue cleanup and the possibility that the in-memory offset is removed ([#16442](https://github.com/mxsm/rocketmq-rust/issues/16442)).
 - **docs(transport):** Clarify that `Connection` send methods require exclusive mutable access and that the channel layer serializes sends with a mutex ([#16455](https://github.com/mxsm/rocketmq-rust/issues/16455)).
 - **docs(store):** Explain that `MappedFile::get_recent_swap_map_time` returns the construction time until the first successful swap, and that a rejected swap leaves the timestamp unchanged ([#16419](https://github.com/mxsm/rocketmq-rust/issues/16419)).
 - **perf(proxy):** Look up the receipt of an acknowledged message by its message ID instead of searching the receipts that the Proxy renews for all consumers. With 20,000 tracked receipts, an acknowledgement of a consumer without automatic renewal spent 183 µs on the search, now 0.4 µs. The Broker no longer locks every shard of a group's in-flight counters for each acknowledgement ([#16426](https://github.com/mxsm/rocketmq-rust/issues/16426)).
