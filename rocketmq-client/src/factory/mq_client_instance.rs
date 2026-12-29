@@ -1298,44 +1298,7 @@ impl MQClientInstance {
         topic: &CheetahString,
         deadline: RequestDeadline,
     ) -> Result<Option<TopicPublishInfo>, RetryInput> {
-        self.route_refresh_state.metrics.record_attempt();
-        let started = Instant::now();
-        let Some(mq_client_api_impl) = self.mq_client_api_impl.load_full() else {
-            self.route_refresh_state.metrics.record_failure();
-            self.record_topic_route_refresh_finish(
-                TopicRouteRefreshKind::RouteMiss,
-                started,
-                TopicRouteApplyStatus::Unchanged,
-            );
-            return Err(RetryInput::BusinessError(ClientError::not_started()));
-        };
-        let (request_version, _turn) = match self.take_route_miss_turn(topic, deadline).await {
-            RouteMissTurn::Query { request_version, turn } => (request_version, turn),
-            RouteMissTurn::Applied => return Ok(self.reuse_applied_route(topic, started)),
-            RouteMissTurn::TimedOut => {
-                self.record_single_route_refresh_failure(started);
-                return Err(route_miss_turn_timed_out(deadline));
-            }
-        };
-
-        let topic_route_data = match mq_client_api_impl
-            .get_topic_route_info_once(topic, deadline, true)
-            .await
-        {
-            Ok(Some(topic_route_data)) => topic_route_data,
-            Ok(None) => {
-                self.record_single_route_refresh_failure(started);
-                return Ok(None);
-            }
-            Err(input) => {
-                self.record_single_route_refresh_failure(started);
-                return Err(input);
-            }
-        };
-
-        Ok(self
-            .apply_topic_publish_info_once(topic, topic_route_data, request_version, started)
-            .await)
+        self.lookup_topic_publish_info_once(topic, deadline, None).await
     }
 
     /// Performs initial producer route preparation without creating a second retry authority.
@@ -1348,6 +1311,16 @@ impl MQClientInstance {
         topic: &CheetahString,
         producer_config: &ProducerConfig,
         deadline: RequestDeadline,
+    ) -> Result<Option<TopicPublishInfo>, RetryInput> {
+        self.lookup_topic_publish_info_once(topic, deadline, Some(producer_config.default_topic_queue_nums()))
+            .await
+    }
+
+    async fn lookup_topic_publish_info_once(
+        &self,
+        topic: &CheetahString,
+        deadline: RequestDeadline,
+        default_topic_queue_nums: Option<u32>,
     ) -> Result<Option<TopicPublishInfo>, RetryInput> {
         self.route_refresh_state.metrics.record_attempt();
         let started = Instant::now();
@@ -1364,28 +1337,22 @@ impl MQClientInstance {
             }
         };
 
-        let topic_route_data = match mq_client_api_impl
+        let mut route = mq_client_api_impl
             .get_topic_route_info_once(topic, deadline, true)
-            .await
-        {
+            .await;
+        if let (Ok(None), Some(limit)) = (&route, default_topic_queue_nums) {
+            route = mq_client_api_impl.get_default_topic_route_info_once(deadline).await;
+            if let Ok(Some(default_route)) = &mut route {
+                cap_default_topic_route_queue_nums(default_route, limit);
+            }
+        }
+
+        let topic_route_data = match route {
             Ok(Some(topic_route_data)) => topic_route_data,
-            Ok(None) => match mq_client_api_impl.get_default_topic_route_info_once(deadline).await {
-                Ok(Some(mut topic_route_data)) => {
-                    cap_default_topic_route_queue_nums(
-                        &mut topic_route_data,
-                        producer_config.default_topic_queue_nums(),
-                    );
-                    topic_route_data
-                }
-                Ok(None) => {
-                    self.record_single_route_refresh_failure(started);
-                    return Ok(None);
-                }
-                Err(input) => {
-                    self.record_single_route_refresh_failure(started);
-                    return Err(input);
-                }
-            },
+            Ok(None) => {
+                self.record_single_route_refresh_failure(started);
+                return Ok(None);
+            }
             Err(input) => {
                 self.record_single_route_refresh_failure(started);
                 return Err(input);
