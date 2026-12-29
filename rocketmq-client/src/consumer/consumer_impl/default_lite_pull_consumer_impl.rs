@@ -1746,6 +1746,7 @@ impl DefaultLitePullConsumerImpl {
             return Err(crate::mq_client_err!("setAssignTag only can be called before start."));
         }
 
+        FilterAPI::build_subscription_data(&topic, &sub_expression).map_err(crate::ClientError::illegal_argument)?;
         self.set_subscription_type(SubscriptionType::Assign).await?;
 
         let mut map = self.topic_to_sub_expression.write().await;
@@ -3600,6 +3601,7 @@ fn consume_request_queue_limit(queue_count: usize, queue_bytes: usize) -> Budget
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::error_assertions::assert_invalid_argument;
     use crate::test_support::error_assertions::client_exception;
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::AtomicU64;
@@ -4478,6 +4480,12 @@ mod tests {
             .await
             .expect("valid assign filter should be accepted before start");
         assert_eq!(*impl_.subscription_type.read().await, SubscriptionType::Assign);
+
+        let error = impl_
+            .set_sub_expression_for_assign(topic.clone(), "||")
+            .await
+            .expect_err("an invalid replacement must leave the previous filter intact");
+        assert_invalid_argument(&error);
         let map = impl_.topic_to_sub_expression.read().await;
         assert_eq!(
             map.get(&topic).map(|expression| expression.as_str()),
