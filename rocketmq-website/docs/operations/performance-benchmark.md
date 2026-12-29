@@ -154,4 +154,12 @@ taskset -c 8-15 cargo run --release -p rocketmq-proxy --example grpc_send_benchm
   --connections 4 --inflight 64
 ```
 
+`grpc_consume_benchmark` of the same package receives and acknowledges messages through the Proxy. Create the consumer group first and start the benchmark before the messages are sent, because a new group may start at the end of the topic:
+
+```bash
+taskset -c 8-15 cargo run --release -p rocketmq-proxy --example grpc_consume_benchmark -- \
+  --endpoint http://127.0.0.1:8081 --topic BenchTopic --group BenchGroup --message-count 200000 \
+  --connections 4 --ack-inflight 64
+```
+
 Run the Java side with the same message size, in-flight limits and CPU placement, use a fresh Broker per scenario, and compare medians of several rotated runs rather than single results. Follow the workload checklist in [capacity and performance](capacity-performance.md#run-a-comparable-workload).
