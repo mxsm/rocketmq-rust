@@ -923,7 +923,9 @@ impl DefaultMQPushConsumer {
             .is_some_and(|consumer_impl| consumer_impl.is_pause())
     }
 
-    /// Returns whether the registered listener consumes messages orderly.
+    /// Returns the orderly consumption flag set when the consumer selects its
+    /// consumption service during startup. The flag starts as `false`.
+    /// Registering an orderly listener alone does not set it.
     ///
     /// Mirrors Java `DefaultMQPushConsumer.isConsumeOrderly`.
     pub fn is_consume_orderly(&self) -> bool {
