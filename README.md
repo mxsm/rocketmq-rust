@@ -51,7 +51,7 @@
 
 **RocketMQ-Rust** reimplements Apache RocketMQ in Rust: the NameServer, Broker, Controller and Proxy services, an async client SDK, and the tooling to operate them. It keeps RocketMQ's model of topics, queues, consumer groups and NameServer routing, speaks the RocketMQ remoting protocol, and serves the gRPC `MessagingService` through its Proxy, while relying on Rust's ownership model for memory safety and on Tokio for asynchronous I/O.
 
-> **Status:** [`1.1.0`](https://github.com/mxsm/rocketmq-rust/releases/tag/v1.1.0) is the current stable release. Development for `1.2.0` continues on `main`. All 28 publishable workspace crates are available on [crates.io](https://crates.io/crates/rocketmq-client-rust), and 13 container images are published on [Docker Hub](https://hub.docker.com/u/mxsm) and [GHCR](https://github.com/mxsm?tab=packages&repo_name=rocketmq-rust). RocketMQ-Rust is an independent community distribution, not an official Apache Software Foundation release.
+> **Status:** [`1.1.0`](https://github.com/mxsm/rocketmq-rust/releases/tag/v1.1.0) is the current stable release. Development for `1.2.0` continues on `main`. The workspace contains 32 crates, 30 of them publishable; 28 are available on [crates.io](https://crates.io/crates/rocketmq-client-rust), while `rocketmq-tui-protocol` and `rocketmq-tui-transport` are not published yet, and 13 container images are published on [Docker Hub](https://hub.docker.com/u/mxsm) and [GHCR](https://github.com/mxsm?tab=packages&repo_name=rocketmq-rust). RocketMQ-Rust is an independent community distribution, not an official Apache Software Foundation release.
 
 ### 🎯 Why RocketMQ-Rust?
 
