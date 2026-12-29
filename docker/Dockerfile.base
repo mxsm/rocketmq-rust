@@ -155,10 +155,11 @@ ARG ROCKETMQ_BROKER_BOLT=true
 # services keep the baseline: they are not on the message path, and RocksDB in the Controller
 # does not build for x86-64-v3 alone.
 ARG ROCKETMQ_BROKER_TARGET_CPU=
-# Builds the Proxy with PGO: an instrumented Proxy in cluster mode, in front of the final Broker,
-# is trained on loopback gRPC sends by scripts/pgo-train-proxy.sh and the merged profile guides
-# the release build. It measured 10%-17% less Proxy CPU per message. Set it to false for a faster
-# build without PGO.
+# Builds the Proxy with PGO: scripts/pgo-train-proxy.sh trains an instrumented Proxy on loopback
+# gRPC sends and consumption, in cluster mode in front of the final Broker and in local mode, and
+# the merged profile guides the release build. It measured 10%-17% less Proxy CPU per message for
+# sends in cluster mode and 17%-22% less in local mode. Set it to false for a faster build without
+# PGO.
 ARG ROCKETMQ_PROXY_PGO=true
 
 RUN <<EOF
@@ -279,14 +280,13 @@ case "${ROCKETMQ_PROXY_PGO}" in
         proxy_pgo=/tmp/rocketmq-pgo-proxy
         proxy_mangling="-C symbol-mangling-version=v0"
         RUSTFLAGS="${proxy_mangling} -Cprofile-generate=${proxy_pgo}/raw" cargo build --locked --release --target-dir /workspace/target/pgo-generate-proxy --package rocketmq-proxy --features "${proxy_features}" --bin rocketmq-proxy-rust
-        cargo build --locked --release --package rocketmq-client-rust --example client-production-benchmark
-        cargo build --locked --release --package rocketmq-proxy --example grpc_send_benchmark
+        cargo build --locked --release --package rocketmq-proxy --example grpc_send_benchmark --example grpc_consume_benchmark
         bash scripts/pgo-train-proxy.sh \
             /workspace/target/pgo-generate-proxy/release/rocketmq-proxy-rust \
             /workspace/target/release/rocketmq-namesrv-rust \
             "${broker_binary}" \
-            /workspace/target/release/examples/client-production-benchmark \
             /workspace/target/release/examples/grpc_send_benchmark \
+            /workspace/target/release/examples/grpc_consume_benchmark \
             "${proxy_pgo}/work" \
             "${proxy_pgo}/raw"
         host="$(rustc -vV | sed -n 's/^host: //p')"
