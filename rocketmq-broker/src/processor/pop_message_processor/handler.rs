@@ -46,6 +46,7 @@ use super::resume::PopStoreReadRequest;
 use super::resume::PopStoreReadResult;
 use super::PopMessageProcessor;
 use crate::filter::expression_message_filter::ExpressionMessageFilter;
+use crate::long_polling::embedded_pop::BacklogRetry;
 use crate::long_polling::pop_deferred::deadline::{LongPollingDeadline, PopWaitDecision};
 use crate::long_polling::pop_deferred::service::PopDeferredPreparationStatus;
 use crate::long_polling::pop_deferred::service::PopDeferredPrepareError;
@@ -194,6 +195,7 @@ where
             Err(_) => return self.invalid_reply(opaque),
         };
 
+        let mut backlog = BacklogRetry::default();
         loop {
             if control.is_cancelled() {
                 return self.reply_with_code(ResponseCode::PollingTimeout, "embedded POP request expired");
@@ -204,11 +206,13 @@ where
                     let mut head = suspension.head;
                     head.set_code_ref(ResponseCode::PollingTimeout);
                     if let Some((arrival, deadline)) = &wait {
+                        let retry = backlog.next_delay(suspension.rest_num);
                         tokio::select! {
                             biased;
                             _ = control.cancelled() => {}
                             _ = tokio::time::sleep_until(deadline.protocol_at()) => {}
                             _ = arrival.notified() => continue,
+                            _ = tokio::time::sleep(retry.unwrap_or_default()), if retry.is_some() => continue,
                         }
                     }
                     return BrokerResponseParts::command(head)?.into_response_action();
@@ -646,18 +650,31 @@ mod tests {
     use std::time::Duration;
 
     use cheetah_string::CheetahString;
+    use rocketmq_model::common::config::TopicConfig;
     use rocketmq_model::common::constant::consume_init_mode::ConsumeInitMode;
+    use rocketmq_model::common::constant::PermName;
     use rocketmq_protocol::code::request_code::RequestCode;
     use rocketmq_protocol::code::response_code::ResponseCode;
+    use rocketmq_protocol::protocol::header::namesrv::topic_operation_header::TopicRequestHeader;
     use rocketmq_protocol::protocol::header::pop_message_request_header::PopMessageRequestHeader;
+    use rocketmq_protocol::rpc::rpc_request_header::RpcRequestHeader;
+    use rocketmq_runtime::common::time_utils::current_millis;
+    use rocketmq_runtime::RuntimeContext;
+    use rocketmq_security_api::AuthenticatedRequestContext;
+    use rocketmq_security_api::AuthorizationDecision;
+    use rocketmq_security_api::Principal;
+    use rocketmq_security_api::RequestPolicy;
     use rocketmq_transport::api::AdmissionController;
     use rocketmq_transport::api::AdmissionLimits;
+    use rocketmq_transport::api::AuthorizedCommandDispatcher;
     use rocketmq_transport::api::DeferredAdmission;
     use rocketmq_transport::api::DeferredExpiryMargins;
     use rocketmq_transport::api::DeferredWaitLimits;
+    use rocketmq_transport::api::EmbeddedDispatchResult;
     use rocketmq_transport::api::RemotingRequest;
     use rocketmq_transport::api::RequestProcessor;
     use rocketmq_transport::api::ResponseAction;
+    use rocketmq_transport::api::TransportSecurity;
 
     use super::super::tests::new_test_runtime;
     use super::super::PopMessageProcessor;
@@ -667,6 +684,7 @@ mod tests {
     use crate::long_polling::pop_deferred::index::PopCriteriaLimits;
     use crate::long_polling::pop_deferred::service::PopDeferredPrepareError;
     use crate::long_polling::pop_deferred::service::PopDeferredService;
+    use crate::processor::processor_service::pop_buffer_merge_service::retirement_tests::Fixture;
     use crate::processor::processor_test_support::start_processor_server;
 
     #[derive(Clone)]
@@ -680,6 +698,14 @@ mod tests {
             request: &mut RemotingRequest,
         ) -> crate::broker_error::BrokerResult<ResponseAction> {
             self.inner.process_shared(request).await
+        }
+    }
+
+    struct AllowEmbeddedPolicy;
+
+    impl RequestPolicy for AllowEmbeddedPolicy {
+        fn evaluate_authenticated(&self, _context: AuthenticatedRequestContext<'_>) -> AuthorizationDecision {
+            AuthorizationDecision::Allow
         }
     }
 
@@ -821,5 +847,112 @@ mod tests {
         let root = runtime.message_store_config().store_path_root_dir.to_string();
         drop(runtime);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn waiting_in_process_pops_share_a_backlog_that_no_arrival_announces() {
+        let topic = CheetahString::from_static_str("retirement-topic");
+        let group = CheetahString::from_static_str("retirement-group");
+        let mut fixture = Fixture::new().await;
+        let readable = TopicConfig::with_perm(topic.clone(), 1, 1, PermName::PERM_READ | PermName::PERM_WRITE);
+        let topics = fixture.broker.runtime_state_mut().topic_config_manager_handle();
+        let _ = topics.update_topic_config(readable, 0);
+        drop(topics);
+        let admin = fixture.broker.admin_runtime_for_test();
+        for _ in 0..3 {
+            let message = crate::test_support::append_message(topic.clone(), bytes::Bytes::from_static(b"body"));
+            assert!(admin.put_message(message).await.unwrap().is_ok());
+        }
+        fixture.broker.reput_message_store_once_for_test().await;
+        let processor = Arc::clone(&fixture.processor);
+        let context = RuntimeContext::from_current("pop-embedded-backlog-request");
+        let service = context.service_context("proxy");
+        let dispatcher = AuthorizedCommandDispatcher::new(
+            ArcHeldPopProcessor {
+                inner: Arc::clone(&processor),
+            },
+            Vec::new(),
+            Arc::new(TransportSecurity::secure_enforced(
+                Some(Arc::new(AllowEmbeddedPolicy)),
+                None,
+            )),
+            Arc::new(AdmissionController::new(AdmissionLimits::default())),
+        );
+        let pop = async || {
+            let header = PopMessageRequestHeader {
+                consumer_group: group.clone(),
+                topic: topic.clone(),
+                queue_id: 0,
+                max_msg_nums: 1,
+                invisible_time: 30_000,
+                poll_time: 60_000,
+                born_time: current_millis(),
+                init_mode: ConsumeInitMode::MIN,
+                exp_type: None,
+                exp: None,
+                order: Some(false),
+                attempt_id: None,
+                topic_request_header: Some(TopicRequestHeader {
+                    rpc: Some(RpcRequestHeader {
+                        broker_name: Some(processor.context.policy.snapshot().broker_name.clone()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+            };
+            let mut command = RemotingCommand::create_request_command(RequestCode::PopMessage, header);
+            command.make_custom_header_to_net();
+            let result = dispatcher
+                .dispatch_embedded_wait_response_for_client(
+                    service.task_group(),
+                    Principal::new("broker-proxy"),
+                    Some("198.51.100.20:50001".parse().unwrap()),
+                    None,
+                    command,
+                )
+                .await
+                .unwrap();
+            let EmbeddedDispatchResult::Reply(response) = result else {
+                panic!("an in-process POP ends with a reply")
+            };
+            ResponseCode::from(response.response_code())
+        };
+
+        // Another POP holds the queue while both requests read it, so both start to wait.
+        let locks = processor.queue_lock_manager();
+        assert!(locks.try_lock(&topic, &group, 0).await);
+        {
+            let mut both = std::pin::pin!(async { tokio::join!(pop(), pop()) });
+            let early = tokio::time::timeout(Duration::from_millis(100), &mut both).await;
+            assert!(early.is_err(), "{early:?}");
+            locks.unlock(&topic, &group, 0).await;
+            let codes = tokio::time::timeout(Duration::from_secs(10), both)
+                .await
+                .expect("the stored messages end the wait long before the poll time");
+            assert_eq!(codes, (ResponseCode::Success, ResponseCode::Success));
+        }
+
+        // The POP that takes the last message has nothing to pass on, one that leaves a message has.
+        let arrivals = processor.embedded_arrivals.get().unwrap();
+        let listener = arrivals.listen(&topic, &group, 0, Vec::new());
+        let mut waiting = Box::pin(listener.notified());
+        assert!(futures::poll!(&mut waiting).is_pending());
+        assert_eq!(pop().await, ResponseCode::Success);
+        assert!(futures::poll!(&mut waiting).is_pending());
+        for _ in 0..2 {
+            let message = crate::test_support::append_message(topic.clone(), bytes::Bytes::from_static(b"body"));
+            assert!(admin.put_message(message).await.unwrap().is_ok());
+        }
+        fixture.broker.reput_message_store_once_for_test().await;
+        assert_eq!(pop().await, ResponseCode::Success);
+        assert!(futures::poll!(&mut waiting).is_ready());
+
+        drop(waiting);
+        drop(listener);
+        drop(dispatcher);
+        assert!(service.task_group().shutdown(Duration::from_secs(5)).await.is_healthy());
+        drop(processor);
+        drop(admin);
+        fixture.close().await;
     }
 }
