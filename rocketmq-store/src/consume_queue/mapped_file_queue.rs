@@ -1509,11 +1509,14 @@ impl MappedFileQueue {
     /// This is a critical method for disk space management.
     ///
     /// # Arguments
-    /// * `expired_time` - Maximum time a file can exist (milliseconds)
-    /// * `delete_files_interval` - Interval between deleting files (milliseconds)
-    /// * `interval_forcibly` - Force deletion interval (milliseconds)
-    /// * `clean_immediately` - Whether to clean immediately
-    /// * `delete_file_batch_max` - Maximum files to delete in one batch
+    /// * `expired_time` - Retention in milliseconds since the last modification.
+    ///   A negative value skips cleanup even when `clean_immediately` is set.
+    /// * `delete_files_interval` - Milliseconds between legacy deletion attempts.
+    /// * `interval_forcibly` - Force interval in milliseconds for legacy deletion.
+    /// * `clean_immediately` - Skip the age check. The newest file is still retained
+    ///   and the batch limit still applies.
+    /// * `delete_file_batch_max` - Maximum candidates per batch. A nonpositive
+    ///   value skips cleanup.
     ///
     /// # Returns
     /// Legacy namespace removals, or accepted retirement tickets in managed mode.
