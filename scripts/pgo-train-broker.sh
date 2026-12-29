@@ -155,14 +155,22 @@ cleanup() {
 trap cleanup EXIT
 
 # client <topic> <scenario> <count> <inflight> [option]...
+# The client measures latencies, so it rejects a run in which the wall clock stepped back between
+# the store time of a message and its delivery, as the time synchronization of a virtual machine
+# can do. The training needs only the load. In the follow mode the client completes it all the
+# same: it prints its feed only after it has sent every message, and acknowledges what it receives.
 client() {
   local topic="$1" scenario="$2" count="$3" inflight="$4"
   local log="${HOME_DIR}/client-${topic}-${scenario}-${inflight}-${BASHPID}.log"
   if ! RUST_LOG=error "${CLIENT_BIN}" --namesrv 127.0.0.1:9876 --topic "${topic}" --scenario "${scenario}" \
     --message-count "${count}" --message-size 1024 --batch-size 32 --inflight "${inflight}" \
     --timeout-ms 10000 "${@:5}" > "${log}" 2>&1; then
+    if grep -q '^\[ClockError\] ' "${log}" && grep -q '^\[Feed\] ' "${log}"; then
+      echo "training client ${scenario} on ${topic} rejected its latencies after a clock step; the load is complete"
+      return 0
+    fi
     echo "training client ${scenario} on ${topic} failed; log:" >&2
-    tail -n 50 "${log}" >&2 || true
+    { grep -v ' INFO' "${log}" || true; } | tail -n 50 >&2
     return 1
   fi
 }
