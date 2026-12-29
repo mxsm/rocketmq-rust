@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(transport):** Clarify that sending through one `Connection` requires exclusive mutable access and callers must serialize shared sends ([#16455](https://github.com/mxsm/rocketmq-rust/issues/16455)).
+
+### Changed
 - **docs(store):** Explain that `MappedFile::get_recent_swap_map_time` returns the construction time until the first successful swap, and that a rejected swap leaves the timestamp unchanged ([#16419](https://github.com/mxsm/rocketmq-rust/issues/16419)).
 - **perf(proxy):** Look up the receipt of an acknowledged message by its message ID instead of searching the receipts that the Proxy renews for all consumers. With 20,000 tracked receipts, an acknowledgement of a consumer without automatic renewal spent 183 µs on the search, now 0.4 µs. The Broker no longer locks every shard of a group's in-flight counters for each acknowledgement ([#16426](https://github.com/mxsm/rocketmq-rust/issues/16426)).
 - **perf(proxy):** Train the profile-guided optimization of the Proxy in the release images with consumers and in local mode too, not only with sends in cluster mode. In local mode, the Proxy uses 15%-17% less CPU per message than with the previous training and passes 15%-20% more messages. The optimized build of the Proxy takes up to 20 minutes longer ([#16436](https://github.com/mxsm/rocketmq-rust/issues/16436)).

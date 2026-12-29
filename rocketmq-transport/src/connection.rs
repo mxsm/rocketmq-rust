@@ -645,7 +645,8 @@ impl ConnectionStateHandle {
 ///
 /// ## Threading
 ///
-/// - Safe for concurrent sends (internal buffering)
+/// - Sending requires exclusive access (`&mut self`). Callers sharing one
+///   connection must serialize sends.
 /// - Receives must be sequential (single reader)
 /// - State monitoring: Multiple tasks can watch state via `subscribe()`
 ///
