@@ -19,10 +19,12 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use cheetah_string::CheetahString;
 use parking_lot::Mutex;
+use rocketmq_store::ArcMessageFilter;
 use tokio::sync::Notify;
 
 #[derive(Default)]
@@ -41,6 +43,17 @@ struct Signal {
     notify: Notify,
     // True while the POP waits, false while it reads the store or has already been woken.
     parked: AtomicBool,
+    filter: OnceLock<ArcMessageFilter>,
+}
+
+impl Signal {
+    fn wants(&self, tags_code: Option<i64>) -> bool {
+        tags_code.is_none()
+            || self
+                .filter
+                .get()
+                .is_none_or(|filter| filter.is_matched_by_consume_queue(tags_code, None))
+    }
 }
 
 impl EmbeddedPopArrivals {
@@ -73,10 +86,19 @@ impl EmbeddedPopArrivals {
         }
     }
 
-    pub(crate) fn arriving(&self, topic: &CheetahString, queue: Option<i32>, group: Option<&CheetahString>) {
+    pub(crate) fn arriving(
+        &self,
+        topic: &CheetahString,
+        queue: Option<i32>,
+        group: Option<&CheetahString>,
+        tags_code: Option<i64>,
+    ) {
         if let Some(listeners) = self.topics.lock().get(topic) {
             for listener in listeners {
-                if group.is_none_or(|group| group == &listener.group) && listener.reads(queue) {
+                if group.is_none_or(|group| group == &listener.group)
+                    && listener.reads(queue)
+                    && listener.signal.wants(tags_code)
+                {
                     listener.signal.parked.store(false, Ordering::Relaxed);
                     // One permit survives an arrival between registration, the store read and await.
                     listener.signal.notify.notify_one();
@@ -116,6 +138,11 @@ pub(crate) struct EmbeddedPopWait<'a> {
 }
 
 impl EmbeddedPopWait<'_> {
+    /// Keeps the arrival of messages that the filter does not take from ending the wait.
+    pub(crate) fn filter_by(&self, filter: &ArcMessageFilter) {
+        self.signal.filter.get_or_init(|| Arc::clone(filter));
+    }
+
     pub(crate) async fn notified(&self) {
         self.signal.parked.store(true, Ordering::Relaxed);
         let _parked = Parked(&self.signal.parked);
@@ -134,8 +161,8 @@ impl Drop for Parked<'_> {
 
 /// Paces the retries of a waiting POP that got nothing although its queues hold messages.
 ///
-/// Another POP held the queue lock, or the filter skipped the part of the backlog that was read. No
-/// arrival announces these messages again, so the POP has to come back by itself.
+/// Another POP held the queue lock. No arrival announces these messages again, so the POP has to come
+/// back by itself.
 #[derive(Default)]
 pub(crate) struct BacklogRetry {
     rest: Option<i64>,
@@ -193,20 +220,53 @@ mod tests {
         let group = CheetahString::from_static_str("GroupA");
         let retry = CheetahString::from_static_str("%RETRY%GroupA+TopicA");
         let waiter = arrivals.listen(&topic, &group, 2, vec![retry.to_string()]);
-        arrivals.arriving(&topic, Some(1), None);
-        arrivals.arriving(&topic, None, Some(&"GroupB".into()));
+        arrivals.arriving(&topic, Some(1), None, None);
+        arrivals.arriving(&topic, None, Some(&"GroupB".into()), None);
         assert!(matches!(poll!(Box::pin(waiter.notified())), Poll::Pending));
-        arrivals.arriving(&topic, Some(2), None);
+        arrivals.arriving(&topic, Some(2), None, None);
         assert!(matches!(poll!(Box::pin(waiter.notified())), Poll::Ready(())));
-        arrivals.arriving(&retry, Some(0), None);
+        arrivals.arriving(&retry, Some(0), None, None);
         assert!(matches!(poll!(Box::pin(waiter.notified())), Poll::Ready(())));
         let second = arrivals.listen(&topic, &group, -1, vec![]);
         drop(waiter);
         assert_eq!(arrivals.topics.lock().len(), 1);
-        arrivals.arriving(&topic, Some(11), None);
+        arrivals.arriving(&topic, Some(11), None, None);
         second.notified().await;
         drop(second);
         assert!(arrivals.topics.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_arrivals_that_the_filter_takes_end_a_wait() {
+        struct TagCode(i64);
+        impl rocketmq_store::MessageFilter for TagCode {
+            fn is_matched_by_consume_queue(&self, code: Option<i64>, _: Option<&rocketmq_store::CqExtUnit>) -> bool {
+                code == Some(self.0)
+            }
+
+            fn is_matched_by_commit_log(
+                &self,
+                _: Option<&[u8]>,
+                _: Option<&HashMap<CheetahString, CheetahString>>,
+            ) -> bool {
+                true
+            }
+        }
+
+        let arrivals = EmbeddedPopArrivals::default();
+        let topic = CheetahString::from_static_str("TopicA");
+        let waiter = arrivals.listen(&topic, &"GroupA".into(), -1, vec![]);
+        waiter.filter_by(&(Arc::new(TagCode(7)) as ArcMessageFilter));
+        let mut waiting = Box::pin(waiter.notified());
+        for tags_code in [Some(0), Some(6)] {
+            arrivals.arriving(&topic, Some(2), None, tags_code);
+        }
+        assert!(poll!(&mut waiting).is_pending());
+        arrivals.arriving(&topic, Some(2), None, Some(7));
+        assert!(poll!(&mut waiting).is_ready());
+        // A signal without a message, such as the last ack of an ordered queue.
+        arrivals.arriving(&topic, None, None, None);
+        assert!(poll!(Box::pin(waiter.notified())).is_ready());
     }
 
     #[tokio::test]

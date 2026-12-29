@@ -308,7 +308,7 @@ where
         properties: Option<&HashMap<CheetahString, CheetahString>>,
     ) {
         if let Some(embedded) = self.embedded_pop.get() {
-            embedded.arriving(topic, Some(queue_id), None);
+            embedded.arriving(topic, Some(queue_id), None, tags_code);
         }
         match self.pop.latch_arrival(
             topic,
@@ -334,13 +334,13 @@ where
         topic: &CheetahString,
         queue_id: i32,
         logic_offset: i64,
-        _tags_code: Option<i64>,
+        tags_code: Option<i64>,
         _message_store_time: i64,
         _filter_bitmap: Option<&[u8]>,
         _properties: Option<&Properties>,
     ) {
         if let Some(embedded) = self.embedded_pop.get() {
-            embedded.arriving(topic, Some(queue_id), None);
+            embedded.arriving(topic, Some(queue_id), None, tags_code);
         }
         match self.pop.latch_offset(topic, queue_id, logic_offset) {
             Ok(PendingArrivalAdmissionStatus::Accepted) => self.produce_pending_pop_offsets(),
@@ -405,7 +405,7 @@ where
         consumer_group: &CheetahString,
     ) -> Option<PopWakeupCompletion> {
         if let Some(embedded) = self.embedded_pop.get() {
-            embedded.arriving(topic, None, Some(consumer_group));
+            embedded.arriving(topic, None, Some(consumer_group), None);
         }
         for key in self.pop.forced_target_batch(topic, consumer_group) {
             let Ok(route) =
