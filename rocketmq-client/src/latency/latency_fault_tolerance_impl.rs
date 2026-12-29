@@ -561,11 +561,11 @@ impl FaultItem {
     }
 
     fn update_not_available_duration_at(&self, not_available_duration: u64, now: u64) {
-        if not_available_duration > 0
-            && now + not_available_duration > self.start_timestamp.load(std::sync::atomic::Ordering::Relaxed)
-        {
-            self.start_timestamp
-                .store(now + not_available_duration, std::sync::atomic::Ordering::Release);
+        if not_available_duration == 0 {
+            return;
+        }
+        let deadline = now.saturating_add(not_available_duration);
+        if self.start_timestamp.fetch_max(deadline, AtomicOrdering::Release) < deadline {
             info!("{} will be isolated for {} ms.", self.name, not_available_duration);
         }
     }
@@ -758,6 +758,19 @@ mod tests {
                 .store(timeout_millis, std::sync::atomic::Ordering::Release);
             true
         }
+    }
+
+    #[test]
+    fn broker_isolation_keeps_the_latest_deadline_without_wrapping() {
+        let item = FaultItem::new("broker-a".into());
+        item.update_not_available_duration_at(100, 10);
+        item.update_not_available_duration_at(5, 20);
+        assert!(!item.is_available_at(109));
+        assert!(item.is_available_at(110));
+
+        item.update_not_available_duration_at(u64::MAX, 120);
+        assert!(!item.is_available_at(120));
+        assert_eq!(item.get_start_timestamp(), u64::MAX);
     }
 
     #[test]
