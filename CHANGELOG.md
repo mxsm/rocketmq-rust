@@ -246,6 +246,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(client):** Use the client message ID when a consumer rebuilds a retry message with a missing or blank origin ID ([#15440](https://github.com/mxsm/rocketmq-rust/issues/15440)).
 - **test(sre):** Restore the PostgreSQL capacity freeze and investigation checks by modeling the Prometheus range that covers their evidence ([#16251](https://github.com/mxsm/rocketmq-rust/issues/16251)).
 - **fix(store):** Record the last timer source the enqueue stage read, so the timer enqueue latency metric and the POP revive timer lag check report the real delay in milliseconds instead of always 0 ([#15573](https://github.com/mxsm/rocketmq-rust/issues/15573)).
+- **fix(client):** Keep the latest broker isolation deadline across concurrent latency updates and prevent timestamp overflow ([#16450](https://github.com/mxsm/rocketmq-rust/issues/16450)).
 - **fix(client):** Use the producer namespace for both the physical message ID lookup and the unique key fallback in `view_message` ([#16293](https://github.com/mxsm/rocketmq-rust/issues/16293)).
 - **fix(client):** Apply the producer namespace to the recall topic so the route lookup and broker request match the scheduled message ([#16161](https://github.com/mxsm/rocketmq-rust/issues/16161)).
 - **fix(client):** Report validation and queue selection failures to the callback of an accepted `send_with_selector_callback_timeout` call ([#16241](https://github.com/mxsm/rocketmq-rust/issues/16241)).
