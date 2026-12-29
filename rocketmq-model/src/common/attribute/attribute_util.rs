@@ -30,10 +30,20 @@ impl AttributeUtil {
     ///
     /// # Arguments
     ///
-    /// * `create` - If true, we're creating new attributes, otherwise updating existing ones
+    /// * `create` - Set to `true` for creation, which accepts only `+name` operations.
+    ///   Set to `false` to modify changeable attributes.
     /// * `all` - Map of all supported attributes
     /// * `current_attributes` - Current attribute values
-    /// * `new_attributes` - New attribute operations (prefixed with + or -)
+    /// * `new_attributes` - Use `+name` to set a value. In modification mode this
+    ///   adds a missing attribute or updates an existing one. Use `-name` to delete
+    ///   an existing attribute; deletion is not supported during creation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ModelContractViolation`] when an operation key is malformed or duplicated,
+    /// creation contains a delete operation, a delete targets a missing key, an operation
+    /// targets an unsupported attribute, an update or delete targets an immutable attribute,
+    /// or an added/updated value does not satisfy the attribute's validation rules.
     ///
     /// # Returns
     ///

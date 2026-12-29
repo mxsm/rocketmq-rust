@@ -307,8 +307,8 @@ pub trait AssignmentControl: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if the expression is blank, the consumer has already started, or
-    /// the subscription cannot be switched to manual assignment mode.
+    /// Returns an error if the tag expression is blank or invalid, the consumer has already
+    /// started, or the subscription cannot be switched to manual assignment mode.
     async fn set_sub_expression_for_assign(&self, topic: &str, sub_expression: &str) -> crate::ClientResult<()>;
 
     /// Seeks the fetch position of the specified [`MessageQueue`] to the given offset.
