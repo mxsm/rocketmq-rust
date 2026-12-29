@@ -2033,7 +2033,7 @@ impl MessageProducer for DefaultMQProducer {
             .default_mqproducer_impl
             .as_ref()
             .ok_or(ClientError::not_initialized("DefaultMQProducerImpl not initialized"))?
-            .invoke_message_queue_selector(msg.message(), selector, &arg, self.send_msg_timeout() as u64)
+            .select_outgoing_queue(&msg, selector, &arg, self.send_msg_timeout() as u64)
             .await?;
         let mq = self.client_config.snapshot().queue_with_resolved_namespace(mq);
         self.dispatch_to_queue(msg, mq, None).await
@@ -2076,7 +2076,7 @@ impl MessageProducer for DefaultMQProducer {
             .default_mqproducer_impl
             .as_ref()
             .ok_or(ClientError::not_initialized("DefaultMQProducerImpl not initialized"))?
-            .invoke_message_queue_selector(msg.message(), selector, &arg, self.send_msg_timeout() as u64)
+            .select_outgoing_queue(&msg, selector, &arg, self.send_msg_timeout() as u64)
             .await?;
         let mq = self.client_config.snapshot().queue_with_resolved_namespace(mq);
         self.dispatch_to_queue(msg, mq, send_callback).await?;
