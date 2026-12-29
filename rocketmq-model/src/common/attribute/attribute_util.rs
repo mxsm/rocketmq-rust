@@ -30,10 +30,13 @@ impl AttributeUtil {
     ///
     /// # Arguments
     ///
-    /// * `create` - If true, we're creating new attributes, otherwise updating existing ones
+    /// * `create` - Set to `true` for creation, which accepts only `+name` operations.
+    ///   Set to `false` to modify changeable attributes.
     /// * `all` - Map of all supported attributes
     /// * `current_attributes` - Current attribute values
-    /// * `new_attributes` - New attribute operations (prefixed with + or -)
+    /// * `new_attributes` - Use `+name` to set a value. In modification mode this
+    ///   adds a missing attribute or updates an existing one. Use `-name` to delete
+    ///   an existing attribute; deletion is not supported during creation.
     ///
     /// # Returns
     ///
