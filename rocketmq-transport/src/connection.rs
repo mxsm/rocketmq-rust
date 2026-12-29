@@ -645,7 +645,8 @@ impl ConnectionStateHandle {
 ///
 /// ## Threading
 ///
-/// - Safe for concurrent sends (internal buffering)
+/// - Send methods require `&mut self`; the caller must serialize sends when sharing a connection.
+///   The channel layer serializes sends with a mutex.
 /// - Receives must be sequential (single reader)
 /// - State monitoring: Multiple tasks can watch state via `subscribe()`
 ///

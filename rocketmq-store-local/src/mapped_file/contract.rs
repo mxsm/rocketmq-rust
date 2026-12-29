@@ -510,11 +510,9 @@ pub trait MappedFile {
     ///   least one expired observation. Live generations remain mapped.
     fn clean_swaped_map(&self, force: bool);
 
-    /// Retrieves the timestamp of the most recent swap operation.
-    ///
-    /// # Returns
-    /// A `i64` representing the timestamp (in milliseconds since the epoch) when the last swap
-    /// operation occurred.
+    /// Returns the timestamp in milliseconds since the Unix epoch used to measure
+    /// swap intervals. `DefaultMappedFile` initializes it at construction and
+    /// updates it after each successful swap. A rejected swap leaves it unchanged.
     fn get_recent_swap_map_time(&self) -> i64;
 
     /// Gets the access count of the mapped byte buffer since the last swap.

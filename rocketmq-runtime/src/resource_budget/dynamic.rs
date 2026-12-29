@@ -72,7 +72,8 @@ pub enum DynamicKeyRegistrationFailure {
 /// Why a dynamic key refused an admission.
 #[derive(Debug)]
 pub enum DynamicKeyAdmissionRejection {
-    /// Admission is closed because the key was retired.
+    /// This key or a dynamic ancestor has closed admission. The registration
+    /// may still be held.
     Closed,
     /// The key's budget rejected the admission.
     Budget(BudgetRejection),
@@ -162,8 +163,9 @@ impl DynamicBudgetKey {
     ///
     /// # Errors
     ///
-    /// Returns [`DynamicKeyAdmissionRejection::Closed`] once the key is
-    /// retiring, or the budget rejection when the key's budget is full.
+    /// Returns [`DynamicKeyAdmissionRejection::Closed`] when this key or a
+    /// dynamic ancestor has closed admission. Other budget rejections are
+    /// returned as [`DynamicKeyAdmissionRejection::Budget`].
     pub fn try_acquire(
         &self,
         bytes: usize,
