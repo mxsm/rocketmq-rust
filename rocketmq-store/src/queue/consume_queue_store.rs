@@ -117,7 +117,10 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// * `flush_least_pages` - The minimum number of pages to flush
     ///
     /// # Returns
-    /// `true` if any data has been flushed
+    /// The local store forwards the queue's flush result. For mapped file queues,
+    /// `false` means at least one participating queue reported a change to its
+    /// durable offset. `true` means none reported a change and can also follow
+    /// a logged flush error.
     fn flush(&self, consume_queue: &dyn ConsumeQueueTrait, flush_least_pages: i32) -> bool;
 
     /// Clean expired data from min physical offset
