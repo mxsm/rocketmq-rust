@@ -239,6 +239,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **docs(namesrv):** Clarify the deadline and durability behavior of `KVConfigManager::delete_kv_config`, including missing keys and timeouts after submission ([#15993](https://github.com/mxsm/rocketmq-rust/issues/15993)).
 
 - **fix(admin-cli):** Read a `consumeMessage` begin or end timestamp without milliseconds (`yyyy-MM-dd#HH:mm:ss`) in the local time zone, like the form with milliseconds, instead of UTC ([#16018](https://github.com/mxsm/rocketmq-rust/issues/16018)).
+- **fix(client):** Catch unwinding panics from Push queue listeners so the shared rebalance task can continue ([#16471](https://github.com/mxsm/rocketmq-rust/issues/16471)).
 - **fix(client):** Reject invalid LitePull assignment filters before replacing the current tag expression ([#16446](https://github.com/mxsm/rocketmq-rust/issues/16446)).
 - **fix(client):** Retry a failed LitePull offset lookup before choosing a starting position for a queue without a stored offset ([#16080](https://github.com/mxsm/rocketmq-rust/issues/16080)).
 - **fix(client):** Validate Classic Pull timeouts in whole milliseconds so they stay positive and long polls outlast broker suspension ([#16391](https://github.com/mxsm/rocketmq-rust/issues/16391)).
