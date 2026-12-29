@@ -24,13 +24,13 @@ use crate::time::current_millis;
 ///
 /// This structure tracks cold data access patterns by maintaining:
 /// - An atomic counter for cold access accumulation
-/// - Timestamp of the last cold read operation
+/// - A cold-read timestamp initialized to the creation time
 /// - Timestamp when this tracker was created
 #[derive(Debug)]
 pub struct AccAndTimeStamp {
     /// Atomic counter for cold data access accumulation
     cold_acc: AtomicU64,
-    /// Timestamp (in milliseconds) of the last cold read operation
+    /// Stored cold-read timestamp in milliseconds, initially the creation time.
     last_cold_read_time_millis: AtomicU64,
     /// Timestamp (in milliseconds) when this structure was created
     create_time_millis: u64,
@@ -102,10 +102,10 @@ impl AccAndTimeStamp {
         &self.cold_acc
     }
 
-    /// Get the timestamp of the last cold read operation
-    ///
-    /// # Returns
-    /// Timestamp in milliseconds since epoch
+    /// Returns the stored cold-read timestamp in milliseconds since the Unix epoch.
+    /// It starts at the creation time. Changing the counter alone leaves this
+    /// timestamp unchanged. Use `set_last_cold_read_time_millis` to supply a value
+    /// or `update_last_cold_read_time` to record the current time.
     #[inline]
     pub fn get_last_cold_read_time_millis(&self) -> u64 {
         self.last_cold_read_time_millis.load(Ordering::Relaxed)
