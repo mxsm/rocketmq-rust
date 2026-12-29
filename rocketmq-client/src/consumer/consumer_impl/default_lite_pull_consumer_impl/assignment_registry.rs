@@ -20,8 +20,10 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use cheetah_string::CheetahString;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use tokio::sync::Mutex;
+use tokio::sync::OwnedMutexGuard;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
@@ -133,6 +135,7 @@ impl AssignmentEntry {
 /// Canonical lifecycle registry for LitePull queue assignments.
 pub(super) struct AssignmentRegistry {
     entries: RwLock<HashMap<MessageQueue, Arc<AssignmentEntry>>>,
+    topic_updates: parking_lot::Mutex<HashMap<CheetahString, Arc<Mutex<()>>>>,
     closed: AtomicBool,
 }
 
@@ -140,8 +143,27 @@ impl AssignmentRegistry {
     pub(super) fn new() -> Self {
         Self {
             entries: RwLock::new(HashMap::new()),
+            topic_updates: parking_lot::Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
         }
+    }
+
+    pub(super) async fn lock_topic_update(&self, topic: &str) -> OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.topic_updates.lock();
+            if let Some(lock) = locks.get(topic) {
+                Arc::clone(lock)
+            } else {
+                // Holders and waiters each own an Arc. Reclaim idle locks before growing the map.
+                if locks.len() == locks.capacity() {
+                    locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+                }
+                let lock = Arc::new(Mutex::new(()));
+                locks.insert(CheetahString::from_slice(topic), Arc::clone(&lock));
+                lock
+            }
+        };
+        lock.lock_owned().await
     }
 
     pub(super) async fn ensure(&self, message_queue: MessageQueue) -> Option<Arc<AssignmentEntry>> {
