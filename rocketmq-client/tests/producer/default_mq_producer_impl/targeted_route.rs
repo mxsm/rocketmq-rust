@@ -153,6 +153,68 @@ impl TargetedRouteFixture {
 }
 
 #[tokio::test]
+async fn default_timeout_selectors_send_batches_to_the_selected_queue() {
+    use rocketmq_protocol::code::request_code::RequestCode;
+    use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::parse_request_header;
+
+    let fixture = TargetedRouteFixture::start().await;
+    let producer = fixture.namespaced_producer("batch-selector");
+    let inner = producer.default_mq_producer_impl().unwrap();
+    assert!(
+        fixture
+            .instance
+            .register_producer(producer.producer_group().as_str(), inner.registry_owner().unwrap())
+            .await
+    );
+
+    let message = || Message::builder().topic("Orders").body_slice(b"item").build_unchecked();
+    let batch = || MessageBatch::try_from(vec![message(), message()]).unwrap();
+
+    let mut invalid = batch();
+    invalid.messages[1].set_body(None);
+    let error = producer
+        .send_with_selector(invalid, |_, _, _| panic!("invalid batch reached the selector"), ())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        client_exception(&error).response_code(),
+        ResponseCode::MessageIllegal.to_i32()
+    );
+
+    let select = |queues: &[MessageQueue], msg: &Message, _: &()| {
+        assert_eq!(msg.topic().as_str(), "Orders");
+        queues.iter().find(|queue| queue.queue_id() == 2).cloned()
+    };
+    fixture.accept_send(2);
+    producer.send_with_selector(batch(), select, ()).await.unwrap().unwrap();
+
+    fixture.accept_send(2);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let callback: ArcSendCallback = Arc::new(move |result: Option<&SendResult>, _: Option<&ClientError>| {
+        tx.try_send(result.is_some()).unwrap();
+    });
+    producer
+        .send_with_selector_callback(batch(), select, (), Some(callback))
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap(),
+        Some(true)
+    );
+    let processor = fixture.processor.clone();
+    fixture.shutdown().await;
+    let requests = processor.send_requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests.iter() {
+        let code = RequestCode::from(request.code());
+        assert_eq!(code, RequestCode::SendBatchMessage);
+        let header = parse_request_header(request, code).unwrap();
+        assert_eq!(header.queue_id, 2);
+        assert_eq!(header.topic.as_str(), "tenant%Orders");
+    }
+}
+
+#[tokio::test]
 async fn send_results_use_the_producer_namespace_even_on_a_shared_client() {
     let fixture = TargetedRouteFixture::start().await;
     let mut runtime = fixture.producer.runtime_snapshot().as_ref().clone();

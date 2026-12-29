@@ -262,6 +262,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(client):** Keep the latest broker isolation deadline across concurrent latency updates and prevent timestamp overflow ([#16450](https://github.com/mxsm/rocketmq-rust/issues/16450)).
 - **fix(client):** Use the producer namespace for both the physical message ID lookup and the unique key fallback in `view_message` ([#16293](https://github.com/mxsm/rocketmq-rust/issues/16293)).
 - **fix(client):** Apply the producer namespace to the recall topic so the route lookup and broker request match the scheduled message ([#16161](https://github.com/mxsm/rocketmq-rust/issues/16161)).
+- **fix(client):** Validate batch members before selecting a queue in the default-timeout producer send methods ([#16497](https://github.com/mxsm/rocketmq-rust/issues/16497)).
 - **fix(client):** Report validation and queue selection failures to the callback of an accepted `send_with_selector_callback_timeout` call ([#16241](https://github.com/mxsm/rocketmq-rust/issues/16241)).
 - **fix(client):** Remove the producer namespace from the topic in synchronous and asynchronous send results, including when producers share a client ([#15704](https://github.com/mxsm/rocketmq-rust/issues/15704)).
 - **fix(client):** Remove endpoint-derived namespace prefixes from LitePull and Classic Pull result topics and report the resolved namespace to LitePull consume hooks ([#15748](https://github.com/mxsm/rocketmq-rust/issues/15748)).
