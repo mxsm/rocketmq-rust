@@ -97,7 +97,7 @@ impl FilterServerTable {
         self.inner.remove(broker_addr_info).map(|(_, v)| v)
     }
 
-    /// Check if broker has filter servers registered
+    /// Returns whether this broker has an entry, even if its server list is empty.
     ///
     /// # Arguments
     /// * `broker_addr_info` - Broker address info
@@ -110,7 +110,7 @@ impl FilterServerTable {
         self.inner.is_empty()
     }
 
-    /// Get the number of brokers with filter servers
+    /// Counts broker entries, including those with empty server lists.
     pub fn len(&self) -> usize {
         self.inner.len()
     }
