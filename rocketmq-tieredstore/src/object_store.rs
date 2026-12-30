@@ -18,6 +18,8 @@
 pub mod backend;
 pub mod fencing;
 mod format;
+pub mod upload;
+pub use format::ManifestPageV1;
 pub mod metadata;
 pub mod policy;
 

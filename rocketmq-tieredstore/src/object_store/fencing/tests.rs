@@ -63,12 +63,15 @@ async fn append(session: &mut Session, value: u8) {
     let log = Bytes::from(vec![value]);
     let cq = Bytes::from(vec![value; 20]);
     let chunk = ChunkV1 {
+        commit_log_pages: Vec::new(),
+        consume_queue_pages: Vec::new(),
         commit_log: ObjectRef::new(ObjectKind::CommitLog, offset, offset + 1, &log).unwrap(),
         consume_queue: ObjectRef::new(ObjectKind::ConsumeQueue, offset, offset + 1, &cq).unwrap(),
         first_timestamp_ms: 100,
         last_timestamp_ms: 100,
     };
     let manifest = ChunkManifestV1 {
+        index: None,
         queue: next.queue,
         source_epoch: next.source_epoch,
         chunks: vec![chunk.clone()],

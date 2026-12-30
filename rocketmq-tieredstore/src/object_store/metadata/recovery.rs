@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 
-use super::super::{ChunkManifestV1, ObjectRef};
+use super::super::{ChunkManifestV1, ObjectKind, ObjectRef};
 use super::*;
 
 /// Immutable startup view. Refresh from CURRENT before writing or when
@@ -76,8 +76,8 @@ impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
                 check_lineage(&predecessor, checkpoint).map_err(|_| MetadataError::Corrupt(FormatError::Conflict))?;
             }
             let mut log_end = None;
-            for reference in &checkpoint.manifests {
-                let manifest = self.verify_manifest(&ctx, checkpoint, reference).await?;
+            for reference in self.manifest_leaves(&ctx, &publication).await? {
+                let manifest = self.verify_manifest(&ctx, checkpoint, &reference).await?;
                 if log_end.is_some_and(|end| manifest.chunks.first().is_none_or(|c| c.commit_log.start != end)) {
                     return Err(MetadataError::Corrupt(FormatError::InvalidRange));
                 }
@@ -92,8 +92,8 @@ impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
         Ok(cache)
     }
 
-    /// Check new manifests and their immediate neighbors. Rechecking the
-    /// entire history on every append would make network traffic quadratic.
+    // Reuse unchanged subtrees. A new directory may group existing roots,
+    // but cannot replace a retained leaf with a different logical history.
     pub(super) async fn verify_additions(
         &self,
         ctx: &RequestContext,
@@ -103,23 +103,65 @@ impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
         let old = prior
             .map(Publication::checkpoint)
             .filter(|old| old.source_epoch == next.source_epoch);
-        let added = |entry: &ObjectRef| {
-            old.is_none_or(|old| entry.start < old.min_queue_offset || entry.end > old.visible_queue_offset)
-        };
-        let mut log_end = None;
-        for (i, reference) in next.manifests.iter().enumerate() {
-            let touches_addition = added(reference)
-                || (i > 0 && added(&next.manifests[i - 1]))
-                || next.manifests.get(i + 1).is_some_and(added);
-            if !touches_addition {
-                log_end = None;
+        let mut stack: Vec<_> = next.manifests.iter().rev().copied().collect();
+        let mut end = None;
+        while let Some(reference) = stack.pop() {
+            let previous = if let Some(old) =
+                old.filter(|old| reference.start < old.visible_queue_offset && reference.end > old.min_queue_offset)
+            {
+                Some(
+                    self.entry_at(ctx, old, reference.start.max(old.min_queue_offset), reference.kind)
+                        .await?,
+                )
+            } else {
+                None
+            };
+            let shared = previous == Some(reference);
+            if shared {
+                if let Some(previous_end) = end {
+                    let first = self.leaf_at(ctx, next, reference.start).await?;
+                    let head = self.read_leaf(ctx, next, first).await?;
+                    if head.chunks.first().is_none_or(|c| c.commit_log.start != previous_end) {
+                        return Err(MetadataError::Invalid(FormatError::InvalidRange));
+                    }
+                }
+                end = None;
                 continue;
             }
-            let manifest = self.verify_manifest(ctx, next, reference).await?;
-            if log_end.is_some_and(|end| manifest.chunks.first().is_none_or(|c| c.commit_log.start != end)) {
+            if matches!(reference.kind, ObjectKind::ManifestPage(_)) {
+                let page = self.page(ctx, next, reference).await?;
+                stack.extend(page.children.into_iter().rev());
+                continue;
+            }
+            if let Some(old) = old {
+                if let Some(prior) = previous {
+                    // Attaching an index is allowed only when all previously
+                    // published CL, CQ and integrity references are identical.
+                    let mut before = self.read_leaf(ctx, old, prior).await?;
+                    let after = self.read_leaf(ctx, next, reference).await?;
+                    if before.index.is_some() || after.index.is_none() {
+                        return Err(MetadataError::Invalid(FormatError::Conflict));
+                    }
+                    before.index = after.index;
+                    if before != after {
+                        return Err(MetadataError::Invalid(FormatError::Conflict));
+                    }
+                }
+                if end.is_none() && reference.start > next.min_queue_offset {
+                    let previous = self.leaf_at(ctx, old, reference.start - 1).await?;
+                    end = self
+                        .read_leaf(ctx, old, previous)
+                        .await?
+                        .chunks
+                        .last()
+                        .map(|c| c.commit_log.end);
+                }
+            }
+            let manifest = self.verify_manifest(ctx, next, &reference).await?;
+            if end.is_some_and(|e| manifest.chunks.first().is_none_or(|c| c.commit_log.start != e)) {
                 return Err(MetadataError::Invalid(FormatError::InvalidRange));
             }
-            log_end = manifest.chunks.last().map(|chunk| chunk.commit_log.end);
+            end = manifest.chunks.last().map(|chunk| chunk.commit_log.end);
         }
         if let Some(index) = next.index_generation {
             if old.and_then(|old| old.index_generation) != Some(index) {
@@ -135,13 +177,10 @@ impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
         checkpoint: &QueueCheckpointV1,
         reference: &ObjectRef,
     ) -> Result<ChunkManifestV1, MetadataError> {
-        let key = reference.key(checkpoint.queue, checkpoint.source_epoch);
-        let bytes = self
-            .immutable(ctx, &key, reference.sha256, ChunkManifestV1::MAX_BYTES)
-            .await?;
-        let manifest = checkpoint
-            .resolve_manifest(reference, &bytes)
-            .map_err(MetadataError::Corrupt)?;
+        let manifest = self.read_leaf(ctx, checkpoint, *reference).await?;
+        if let Some(index) = manifest.index {
+            self.verify_payload(ctx, checkpoint, index).await?;
+        }
         for chunk in &manifest.chunks {
             self.verify_payload(ctx, checkpoint, chunk.commit_log).await?;
             self.verify_payload(ctx, checkpoint, chunk.consume_queue).await?;
@@ -159,6 +198,13 @@ impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
         let head = self.backend.head(ctx, &key).await?;
         if head.size != reference.size || head.checksum.is_some_and(|actual| actual != reference.sha256) {
             return Err(MetadataError::Corrupt(FormatError::DigestMismatch));
+        }
+        if head.checksum.is_none() {
+            let bytes = self
+                .backend
+                .get_range(&ctx.clone().with_checksum(reference.sha256), &key, 0..head.size)
+                .await?;
+            reference.verify(&bytes).map_err(MetadataError::Corrupt)?;
         }
         Ok(())
     }

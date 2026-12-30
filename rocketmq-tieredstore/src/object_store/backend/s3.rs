@@ -26,6 +26,7 @@ mod multipart;
 mod tests;
 
 use std::fmt;
+use std::future::Future;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -178,6 +179,15 @@ fn version(call: Call<'_>, metadata: &Metadata) -> Result<ObjectVersion, CloudSt
         .ok_or_else(|| call.error(Kind::Corruption))
 }
 
+// Nested checkpoint verification and upload futures would otherwise retain the
+// entire OpenDAL request state in every caller, overflowing small worker stacks.
+fn bounded<'a, T: 'a>(
+    call: Call<'a>,
+    request: impl Future<Output = Result<T, CloudStoreError>> + 'a,
+) -> impl Future<Output = Result<T, CloudStoreError>> + 'a {
+    Box::pin(call.run(request))
+}
+
 fn translate(call: Call<'_>, error: opendal::Error) -> CloudStoreError {
     // OpenDAL errors can contain full request paths, headers and arbitrary XML bodies.
     // Export their typed category only.
@@ -312,17 +322,20 @@ impl CloudObjectBackend for S3Backend {
 
     async fn head(&self, ctx: &RequestContext, key: &str) -> Result<ObjectMetadata, CloudStoreError> {
         let call = Call::new(ctx, BACKEND, Operation::Head, key);
-        call.run(self.limits.retry(call, 0, || async {
-            let metadata = self.stat(call).await?;
-            call.check_checksum(metadata.checksum)?;
-            Ok(metadata)
-        }))
+        bounded(
+            call,
+            self.limits.retry(call, 0, || async {
+                let metadata = self.stat(call).await?;
+                call.check_checksum(metadata.checksum)?;
+                Ok(metadata)
+            }),
+        )
         .await
     }
 
     async fn get_range(&self, ctx: &RequestContext, key: &str, range: Range<u64>) -> Result<Bytes, CloudStoreError> {
         let call = Call::new(ctx, BACKEND, Operation::GetRange, key);
-        call.run(async {
+        bounded(call, async {
             let len = range
                 .end
                 .checked_sub(range.start)
@@ -368,7 +381,7 @@ impl CloudObjectBackend for S3Backend {
         data: Bytes,
     ) -> Result<ObjectVersion, CloudStoreError> {
         let call = Call::new(ctx, BACKEND, Operation::PutIfAbsent, key);
-        call.run(async {
+        bounded(call, async {
             let checksum = call.body_checksum(&data)?;
             self.limits
                 .retry(call, data.len(), || async {
@@ -406,24 +419,27 @@ impl CloudObjectBackend for S3Backend {
         data: Bytes,
     ) -> Result<ObjectVersion, CloudStoreError> {
         let call = Call::new(ctx, BACKEND, Operation::CompareAndSwap, key);
-        call.run(self.limits.once(call, data.len(), async {
-            // Reject wildcards and ETag lists. A CAS must refer to exactly one version.
-            if expected.0.is_empty()
-                || expected.0.contains(['*', ','])
-                || !expected.0.bytes().all(|b| b.is_ascii_graphic())
-            {
-                return Err(call.error(Kind::InvalidRequest));
-            }
-            let checksum = call.body_checksum(&data)?;
-            let metadata = self
-                .operator
-                .write_with(key, data)
-                .if_match(&expected.0)
-                .user_metadata([(SHA256.to_owned(), checksum.to_string())])
-                .await
-                .map_err(|e| translate(call, e))?;
-            version(call, &metadata)
-        }))
+        bounded(
+            call,
+            self.limits.once(call, data.len(), async {
+                // Reject wildcards and ETag lists. A CAS must refer to exactly one version.
+                if expected.0.is_empty()
+                    || expected.0.contains(['*', ','])
+                    || !expected.0.bytes().all(|b| b.is_ascii_graphic())
+                {
+                    return Err(call.error(Kind::InvalidRequest));
+                }
+                let checksum = call.body_checksum(&data)?;
+                let metadata = self
+                    .operator
+                    .write_with(key, data)
+                    .if_match(&expected.0)
+                    .user_metadata([(SHA256.to_owned(), checksum.to_string())])
+                    .await
+                    .map_err(|e| translate(call, e))?;
+                version(call, &metadata)
+            }),
+        )
         .await
     }
 
@@ -435,8 +451,7 @@ impl CloudObjectBackend for S3Backend {
         checksum: Digest,
     ) -> Result<MultipartUpload, CloudStoreError> {
         let call = Call::new(ctx, BACKEND, Operation::BeginMultipart, key);
-        call.run(self.limits.once(call, 0, self.begin(call, size, checksum)))
-            .await
+        bounded(call, self.limits.once(call, 0, self.begin(call, size, checksum))).await
     }
 
     async fn upload_part(
@@ -447,7 +462,8 @@ impl CloudObjectBackend for S3Backend {
         data: Bytes,
     ) -> Result<UploadedPart, CloudStoreError> {
         let call = Call::new(ctx, BACKEND, Operation::UploadPart, &upload.key);
-        call.run(
+        bounded(
+            call,
             self.limits
                 .once(call, data.len(), self.part(call, upload, number, data)),
         )
@@ -461,18 +477,17 @@ impl CloudObjectBackend for S3Backend {
         parts: &[UploadedPart],
     ) -> Result<ObjectVersion, CloudStoreError> {
         let call = Call::new(ctx, BACKEND, Operation::CompleteMultipart, &upload.key);
-        call.run(self.limits.once(call, 0, self.complete(call, upload, parts)))
-            .await
+        bounded(call, self.limits.once(call, 0, self.complete(call, upload, parts))).await
     }
 
     async fn abort_multipart(&self, ctx: &RequestContext, upload: &MultipartUpload) -> Result<(), CloudStoreError> {
         let call = Call::new(ctx, BACKEND, Operation::AbortMultipart, &upload.key);
-        call.run(self.limits.once(call, 0, self.abort(call, upload))).await
+        bounded(call, self.limits.once(call, 0, self.abort(call, upload))).await
     }
 
     async fn delete_batch(&self, ctx: &RequestContext, keys: &[String]) -> Result<DeleteBatchResult, CloudStoreError> {
         let call = Call::new(ctx, BACKEND, Operation::DeleteBatch, "");
-        call.run(async {
+        bounded(call, async {
             call.check_batch(keys)?;
             // OpenDAL's bulk delete exposes only an aggregate error. Preserve a per-key
             // outcome so cleanup can persist progress and retry just the failures.
@@ -504,7 +519,7 @@ impl CloudObjectBackend for S3Backend {
         limit: usize,
     ) -> Result<ListPage, CloudStoreError> {
         let call = Call::new(ctx, BACKEND, Operation::ListPage, prefix);
-        call.run(async {
+        bounded(call, async {
             call.check_page(limit, continuation)?;
             self.limits
                 .retry(call, 0, || self.list(call, continuation, limit))

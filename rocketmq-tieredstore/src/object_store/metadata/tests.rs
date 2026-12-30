@@ -161,12 +161,15 @@ async fn fresh_cache_restores_the_chain_and_message_bytes_without_listing() {
     let log = Bytes::from_static(b"message");
     let cq = Bytes::from_static(&[0; 20]);
     let chunk = ChunkV1 {
+        commit_log_pages: Vec::new(),
+        consume_queue_pages: Vec::new(),
         commit_log: ObjectRef::new(ObjectKind::CommitLog, 0, 7, &log).unwrap(),
         consume_queue: ObjectRef::new(ObjectKind::ConsumeQueue, 0, 1, &cq).unwrap(),
         first_timestamp_ms: 10,
         last_timestamp_ms: 10,
     };
     let manifest = ChunkManifestV1 {
+        index: None,
         queue: id,
         source_epoch: 1,
         chunks: vec![chunk.clone()],
