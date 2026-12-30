@@ -687,9 +687,7 @@ pub struct Connection {
     state_rx: watch::Receiver<ConnectionState>,
 
     // === Identification ===
-    /// Unique identifier for this connection instance
-    ///
-    /// Generated via UUID, stable across the connection lifetime
+    /// Stable ID of the underlying connection, shared by its queued handles.
     connection_id: ConnectionId,
 
     telemetry: TransportTelemetry,
@@ -1805,11 +1803,9 @@ impl Connection {
         .await
     }
 
-    /// Gets the unique identifier for this connection.
+    /// Returns the ID of the underlying connection.
     ///
-    /// # Returns
-    ///
-    /// Reference to the connection ID (UUID-based string)
+    /// Queued response handles created for the same network session share this ID.
     #[inline]
     pub fn connection_id(&self) -> &ConnectionId {
         &self.connection_id
