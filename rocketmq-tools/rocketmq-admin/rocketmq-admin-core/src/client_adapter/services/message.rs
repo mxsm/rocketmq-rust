@@ -1625,6 +1625,53 @@ impl MessageService {
         Ok(trace_views)
     }
 
+    async fn print_queue_offsets(
+        admin: &DefaultMQAdminExt,
+        broker_addr: &CheetahString,
+        mq: &MessageQueue,
+        begin_timestamp: Option<u64>,
+        end_timestamp: Option<u64>,
+    ) -> CanonicalResult<Range<i64>> {
+        let mut min_offset = admin
+            .min_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
+            .await
+            .map_err(|error| errors::broker_operation_failed_by("min_offset", error))?;
+        let mut max_offset = admin
+            .max_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
+            .await
+            .map_err(|error| errors::broker_operation_failed_by("max_offset", error))?;
+
+        if let Some(begin_timestamp) = begin_timestamp {
+            min_offset = admin
+                .search_offset(
+                    broker_addr.clone(),
+                    mq.topic().clone(),
+                    mq.queue_id(),
+                    begin_timestamp,
+                    PULL_TIMEOUT_MILLIS,
+                )
+                .await
+                .map_err(|error| errors::broker_operation_failed_by("search_begin_offset", error))?
+                as i64;
+        }
+
+        if let Some(end_timestamp) = end_timestamp {
+            max_offset = admin
+                .search_offset(
+                    broker_addr.clone(),
+                    mq.topic().clone(),
+                    mq.queue_id(),
+                    end_timestamp,
+                    PULL_TIMEOUT_MILLIS,
+                )
+                .await
+                .map_err(|error| errors::broker_operation_failed_by("search_end_offset", error))?
+                as i64;
+        }
+
+        Ok(min_offset..max_offset)
+    }
+
     pub async fn print_messages_by_request_with_credentials<F>(
         request: PrintMessagesRequest,
         credentials: Option<crate::core::security::AdminCredentials>,
@@ -1663,52 +1710,18 @@ impl MessageService {
         }
 
         for (mq, broker_addr) in message_queues {
-            let mut min_offset = admin
-                .min_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
-                .await
-                .map_err(|error| errors::broker_operation_failed_by("min_offset", error))?;
-
-            let mut max_offset = admin
-                .max_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
-                .await
-                .map_err(|error| errors::broker_operation_failed_by("max_offset", error))?;
-
-            if let Some(begin_timestamp) = request.begin_timestamp {
-                min_offset = admin
-                    .search_offset(
-                        broker_addr.clone(),
-                        request.topic.clone(),
-                        mq.queue_id(),
-                        begin_timestamp,
-                        PULL_TIMEOUT_MILLIS,
-                    )
-                    .await
-                    .map_err(|error| errors::broker_operation_failed_by("search_begin_offset", error))?
-                    as i64;
-            }
-
-            if let Some(end_timestamp) = request.end_timestamp {
-                max_offset = admin
-                    .search_offset(
-                        broker_addr.clone(),
-                        request.topic.clone(),
-                        mq.queue_id(),
-                        end_timestamp,
-                        PULL_TIMEOUT_MILLIS,
-                    )
-                    .await
-                    .map_err(|error| errors::broker_operation_failed_by("search_end_offset", error))?
-                    as i64;
-            }
+            let offsets =
+                Self::print_queue_offsets(admin, &broker_addr, &mq, request.begin_timestamp, request.end_timestamp)
+                    .await?;
 
             sink(MessagePullEvent::QueueRange {
                 mq: mq.clone(),
-                min_offset,
-                max_offset,
+                min_offset: offsets.start,
+                max_offset: offsets.end,
             })?;
 
-            let mut offset = min_offset;
-            'read_queue: while offset < max_offset {
+            let mut offset = offsets.start;
+            'read_queue: while offset < offsets.end {
                 let pull_result = admin
                     .pull_message_from_queue(
                         broker_addr.as_str(),
@@ -1793,47 +1806,13 @@ impl MessageService {
             .map_err(crate::IntoCanonicalError::into_canonical_error)?;
         let mq = MessageQueue::from_parts(request.topic.clone(), request.broker_name.clone(), request.queue_id);
 
-        let mut min_offset = admin
-            .min_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
-            .await
-            .map_err(|error| errors::broker_operation_failed_by("min_offset", error))?;
-        let mut max_offset = admin
-            .max_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
-            .await
-            .map_err(|error| errors::broker_operation_failed_by("max_offset", error))?;
-
-        if let Some(begin_timestamp) = request.begin_timestamp {
-            min_offset = admin
-                .search_offset(
-                    broker_addr.clone(),
-                    request.topic.clone(),
-                    request.queue_id,
-                    begin_timestamp,
-                    PULL_TIMEOUT_MILLIS,
-                )
-                .await
-                .map_err(|error| errors::broker_operation_failed_by("search_begin_offset", error))?
-                as i64;
-        }
-
-        if let Some(end_timestamp) = request.end_timestamp {
-            max_offset = admin
-                .search_offset(
-                    broker_addr.clone(),
-                    request.topic.clone(),
-                    request.queue_id,
-                    end_timestamp,
-                    PULL_TIMEOUT_MILLIS,
-                )
-                .await
-                .map_err(|error| errors::broker_operation_failed_by("search_end_offset", error))?
-                as i64;
-        }
+        let offsets =
+            Self::print_queue_offsets(admin, &broker_addr, &mq, request.begin_timestamp, request.end_timestamp).await?;
 
         let mut tag_cal_map: BTreeMap<String, i64> = BTreeMap::new();
-        let mut offset = min_offset;
+        let mut offset = offsets.start;
 
-        'read_queue: while offset < max_offset {
+        'read_queue: while offset < offsets.end {
             let pull_result = admin
                 .pull_message_from_queue(
                     broker_addr.as_str(),
