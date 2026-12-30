@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(namesrv):** Clarify the average name-lookup cost, cluster and address scans, and broker-data cloning in `BrokerAddrTable` ([#16528](https://github.com/mxsm/rocketmq-rust/issues/16528)).
 - **docs(store):** Document when `HAClient::get_master_address` can return an empty string: `DefaultHAClient` does so when the address is unset or its lock is busy, and `AutoSwitchHAClient` falls back to its delegate when its local address is unavailable ([#16420](https://github.com/mxsm/rocketmq-rust/issues/16420)).
 - **build(docker):** Build the release images with two builds at a time, and train the Proxy in front of the instrumented Broker. The complete build with the profile-guided optimization takes 62 minutes instead of 125 on a machine with 16 logical CPUs, with the same compiler flags. The training of the Broker no longer fails when the wall clock steps back while the client measures latencies ([#16516](https://github.com/mxsm/rocketmq-rust/issues/16516)).
 - **docs(runtime):** Clarify that `ABORT_CONFIRMATION_TIMEOUT` is a one-second allowance after expired waits, and that an interrupted service uses the larger of it and the remaining shutdown time ([#16489](https://github.com/mxsm/rocketmq-rust/issues/16489)).
