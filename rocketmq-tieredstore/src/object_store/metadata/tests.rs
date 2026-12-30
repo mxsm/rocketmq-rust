@@ -28,6 +28,7 @@ fn initial() -> QueueCheckpointV1 {
     QueueCheckpointV1 {
         queue: QueueId::new("east", "broker-a", 17, 2).unwrap(),
         profile: Profile::default(),
+        coverage: None,
         policy_epoch: 1,
         policy_sha256: Digest::of(b"java"),
         writer_id: Digest::of(b"first"),

@@ -17,6 +17,7 @@
 
 mod index;
 mod multipart;
+mod prepend;
 #[cfg(test)]
 mod tests;
 
