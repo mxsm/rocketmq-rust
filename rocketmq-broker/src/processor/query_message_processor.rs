@@ -18,9 +18,15 @@ use std::sync::Weak;
 use cheetah_string::CheetahString;
 use rocketmq_error::PublicErrorView;
 use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::common::mix_all;
+use rocketmq_model::common::mix_all::DLQ_GROUP_TOPIC_PREFIX;
+use rocketmq_model::common::mix_all::RETRY_GROUP_TOPIC_PREFIX;
 use rocketmq_model::common::mix_all::UNIQUE_MSG_QUERY_FLAG;
+use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::Properties;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
+use rocketmq_protocol::message::frame::FrameView;
 use rocketmq_protocol::protocol::header::query_message_request_header::QueryMessageRequestHeader;
 use rocketmq_protocol::protocol::header::query_message_response_header::QueryMessageResponseHeader;
 use rocketmq_protocol::protocol::header::view_message_request_header::ViewMessageRequestHeader;
@@ -31,6 +37,7 @@ use rocketmq_store::BrokerReadStore;
 use rocketmq_store::QueryMessageRequest;
 use rocketmq_store::QueryMessageResult;
 use rocketmq_store::SelectMappedBufferResult;
+use rocketmq_store::TIMER_TOPIC;
 use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
 use rocketmq_transport::api::error_response as remoting_error_response;
@@ -123,6 +130,50 @@ fn unsafe_index_query_remark(query_message_result: &QueryMessageResult) -> Optio
             query_message_result.index_safe_phyoffset, query_message_result.index_confirm_phyoffset
         )
     })
+}
+
+const REAL_TOPIC_STORAGE_TOPICS: [&str; 5] = [
+    TopicValidator::RMQ_SYS_SCHEDULE_TOPIC,
+    TIMER_TOPIC,
+    TopicValidator::RMQ_SYS_TRANS_HALF_TOPIC,
+    TopicValidator::RMQ_SYS_ROCKSDB_TRANS_HALF_TOPIC,
+    TopicValidator::RMQ_SYS_TRANS_CHECK_MAX_TIME_TOPIC,
+];
+
+fn topic_allows_lmq(topic: &str) -> bool {
+    !topic.starts_with(RETRY_GROUP_TOPIC_PREFIX)
+        && !topic.starts_with(DLQ_GROUP_TOPIC_PREFIX)
+        && !topic.starts_with(TopicValidator::SYSTEM_TOPIC_PREFIX)
+        && topic != TopicValidator::RMQ_SYS_SCHEDULE_TOPIC
+}
+
+/// Checks a requested topic against the stored message whose frame is `frame`, following the Java
+/// Broker: a message stored under a scheduling, timer or transaction system topic belongs to its
+/// `REAL_TOPIC`, and a Light Message Queue topic matches one of the message's `INNER_MULTI_DISPATCH`
+/// entries when the stored topic allows LMQ dispatch.
+fn view_message_topic_matches(request_topic: &str, frame: &FrameView<'_>) -> bool {
+    let stored_topic = frame.topic();
+    let logical_topic = if REAL_TOPIC_STORAGE_TOPICS.contains(&stored_topic) {
+        Properties::get_from_text(frame.properties(), MessageConst::PROPERTY_REAL_TOPIC).unwrap_or_default()
+    } else {
+        stored_topic
+    };
+    if request_topic == logical_topic {
+        return true;
+    }
+    if mix_all::is_lmq(Some(request_topic)) && !logical_topic.is_empty() && topic_allows_lmq(logical_topic) {
+        if let Some(multi_dispatch) =
+            Properties::get_from_text(frame.properties(), MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
+        {
+            if multi_dispatch
+                .split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER)
+                .any(|dispatch_topic| dispatch_topic == request_topic)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 struct QueryResponseParts {
@@ -371,6 +422,36 @@ where
             }
         };
         if let Some(result) = select_mapped_buffer_result {
+            if let Some(request_topic) = request_header.topic.as_deref().filter(|topic| !topic.trim().is_empty()) {
+                let bytes = match result.try_into_owner_bytes() {
+                    Ok(bytes) => bytes,
+                    Err(_) => {
+                        return Ok(QueryResponseParts::command(
+                            response
+                                .set_code(ResponseCode::SystemError)
+                                .set_remark("decode message by the offset failed"),
+                        ));
+                    }
+                };
+                let frame = match FrameView::parse(&bytes) {
+                    Ok(frame) => frame,
+                    Err(_) => {
+                        return Ok(QueryResponseParts::command(
+                            response
+                                .set_code(ResponseCode::SystemError)
+                                .set_remark("decode message by the offset failed"),
+                        ));
+                    }
+                };
+                if !view_message_topic_matches(request_topic, &frame) {
+                    return Ok(QueryResponseParts::command(
+                        response
+                            .set_code(ResponseCode::NoPermission)
+                            .set_remark("The topic does not match the message"),
+                    ));
+                }
+                return Ok(QueryResponseParts::bytes(response, bytes));
+            }
             return Ok(QueryResponseParts::bytes(response, result.into_owner_bytes()));
         }
         Ok(QueryResponseParts::command(
@@ -760,5 +841,128 @@ mod tests {
         assert_eq!(ResponseCode::QueryNotFound as i32, response.response_code());
         assert_eq!(ResponseBodyKind::Empty, response.body_kind());
         assert_eq!(0, response.body_len());
+    }
+
+    fn view_frame(topic: &str, properties: &[(&str, &str)]) -> Bytes {
+        use rocketmq_model::message::{StoreMeta, StoredMessage};
+
+        let mut stored = StoredMessage {
+            topic: topic.into(),
+            body: Some(Bytes::from_static(b"view-body")),
+            properties: Properties::new(),
+            meta: StoreMeta::default(),
+        };
+        for (key, value) in properties {
+            stored.properties.set(*key, value).unwrap();
+        }
+        let mut output = bytes::BytesMut::new();
+        rocketmq_protocol::message::frame::encode_frame(&stored, &mut output).unwrap();
+        output.freeze()
+    }
+
+    async fn view_response(view_body: Bytes, topic: Option<&str>) -> ResponseAction {
+        let processor = QueryMessageProcessor::new(
+            64,
+            TestQueryStore {
+                query_body: None,
+                view_body: Some(view_body),
+            },
+        );
+        let mut request = RemotingCommand::create_request_command(
+            RequestCode::ViewMessageById,
+            ViewMessageRequestHeader {
+                topic: topic.map(CheetahString::from_slice),
+                offset: 7,
+            },
+        );
+        request.make_custom_header_to_net();
+        processor
+            .process_command(&mut request, RequestCode::ViewMessageById as i32, 0)
+            .await
+            .expect("view remoting response")
+    }
+
+    #[tokio::test]
+    async fn view_rejects_another_topic() {
+        let body = view_frame("TopicA", &[]);
+        let ResponseAction::Reply(response) = view_response(body.clone(), Some("TopicB")).await else {
+            panic!("view rejection must return an inline reply");
+        };
+
+        assert_eq!(ResponseCode::NoPermission as i32, response.response_code());
+        assert_eq!(ResponseBodyKind::Empty, response.body_kind());
+        assert_eq!(
+            response
+                .into_embedded_response()
+                .head()
+                .remark()
+                .map(CheetahString::as_str),
+            Some("The topic does not match the message")
+        );
+    }
+
+    #[tokio::test]
+    async fn view_accepts_the_matching_topic_and_blank_topic() {
+        let body = view_frame("TopicA", &[]);
+        for topic in [Some("TopicA"), None, Some("")] {
+            let ResponseAction::Reply(response) = view_response(body.clone(), topic).await else {
+                panic!("view must return an inline reply");
+            };
+            assert_eq!(ResponseCode::Success as i32, response.response_code());
+            assert_eq!(ResponseBodyKind::Bytes, response.body_kind());
+            assert_eq!(body.len(), response.body_len());
+        }
+    }
+
+    #[tokio::test]
+    async fn view_compares_real_topic_for_system_storage_topics() {
+        let body = view_frame(
+            TopicValidator::RMQ_SYS_SCHEDULE_TOPIC,
+            &[(MessageConst::PROPERTY_REAL_TOPIC, "TopicA")],
+        );
+        let ResponseAction::Reply(matched) = view_response(body.clone(), Some("TopicA")).await else {
+            panic!("view must return an inline reply");
+        };
+        assert_eq!(ResponseCode::Success as i32, matched.response_code());
+
+        let ResponseAction::Reply(denied) = view_response(body, Some("TopicB")).await else {
+            panic!("view rejection must return an inline reply");
+        };
+        assert_eq!(ResponseCode::NoPermission as i32, denied.response_code());
+    }
+
+    #[tokio::test]
+    async fn view_matches_an_lmq_dispatch_entry() {
+        let body = view_frame(
+            "TopicA",
+            &[(MessageConst::PROPERTY_INNER_MULTI_DISPATCH, "%LMQ%TopicA$child")],
+        );
+        let ResponseAction::Reply(matched) = view_response(body.clone(), Some("%LMQ%TopicA$child")).await else {
+            panic!("view must return an inline reply");
+        };
+        assert_eq!(ResponseCode::Success as i32, matched.response_code());
+
+        let ResponseAction::Reply(denied) = view_response(body, Some("%LMQ%TopicA$other")).await else {
+            panic!("view rejection must return an inline reply");
+        };
+        assert_eq!(ResponseCode::NoPermission as i32, denied.response_code());
+    }
+
+    #[tokio::test]
+    async fn view_reports_decode_failure_for_a_requested_topic() {
+        let ResponseAction::Reply(response) = view_response(Bytes::from_static(b"not-a-frame"), Some("TopicA")).await
+        else {
+            panic!("decode failure must return an inline reply");
+        };
+
+        assert_eq!(ResponseCode::SystemError as i32, response.response_code());
+        assert_eq!(
+            response
+                .into_embedded_response()
+                .head()
+                .remark()
+                .map(CheetahString::as_str),
+            Some("decode message by the offset failed")
+        );
     }
 }
