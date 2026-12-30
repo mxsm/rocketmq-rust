@@ -241,14 +241,10 @@ pub trait MappedFile {
     /// `true` if the write operation was successful, `false` otherwise.
     fn put_slice(&self, data: &[u8], index: usize) -> bool;
 
-    /// Retrieves the file offset based on the current write position.
+    /// Returns the starting byte offset of this file segment in the queue.
     ///
-    /// This method calculates and returns the file offset corresponding to the current write
-    /// position. It is useful for determining the physical file location that corresponds to a
-    /// logical position in the file.
-    ///
-    /// # Returns
-    /// The file offset as a `u64`.
+    /// The offset stays fixed as writes advance. Add a byte position within
+    /// the file to this base to obtain its absolute offset.
     fn get_file_from_offset(&self) -> u64;
 
     /// Flushes eligible data and returns the durable byte position within the file.
