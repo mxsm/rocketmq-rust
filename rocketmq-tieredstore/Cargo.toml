@@ -86,3 +86,7 @@ required-features = ["serde"]
 name              = "tieredstore_dispatch_bench"
 harness           = false
 required-features = ["serde"]
+
+[[example]]
+name              = "tiered_object_inspect"
+required-features = ["tiered-s3"]

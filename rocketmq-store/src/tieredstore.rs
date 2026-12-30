@@ -417,7 +417,7 @@ impl TieredStoreDecorator {
     }
 
     pub async fn start(&self) -> Result<(), StoreError> {
-        self.start_object_mirror()?;
+        self.start_object_mirror().await?;
         self.store.start().await?;
         if let (Some(pin), Some(pull)) = (&self.pin, self.store.pull_dispatcher()) {
             pin.start(pull.clone()).await?;

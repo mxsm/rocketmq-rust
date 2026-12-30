@@ -1151,6 +1151,16 @@ impl MessageStoreEngine for LocalFileMessageStore {
     fn get_runtime_info(&self) -> HashMap<String, String> {
         // First get the base runtime info from the store stats service
         let mut result = self.store_stats_service.get_runtime_info();
+        #[cfg(feature = "tiered-s3")]
+        if let Some(value) = self
+            .tiered_store
+            .as_ref()
+            .and_then(|tier| tier.object_snapshot())
+            .and_then(|snapshot| serde_json::to_string(&snapshot).ok())
+        {
+            result.insert("tieredObjectStorageMetricsV1".to_owned(), value);
+        }
+
         if let Some(value) = self
             .store_progress
             .sample(self)

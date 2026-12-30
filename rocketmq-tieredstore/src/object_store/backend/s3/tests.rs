@@ -70,6 +70,10 @@ async fn s3_backend_contract() {
     config.endpoint = Some(required("TIERED_S3_ENDPOINT"));
     let backend = S3Backend::new(config).unwrap();
     let prefix = format!("rocketmq-contract/{:032x}", rand::random::<u128>());
+    backend
+        .check_startup(&super::super::contract::request(), &prefix)
+        .await
+        .unwrap();
     CloudObjectBackendContract::run(backend.clone(), prefix.clone()).await;
     // Some S3-compatible services enforce If-None-Match for PutObject only.
     // Check CompleteMultipartUpload separately, with an intervening winner.
