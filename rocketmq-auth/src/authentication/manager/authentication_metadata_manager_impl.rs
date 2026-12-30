@@ -43,8 +43,9 @@ use crate::AuthServiceError;
 ///
 /// # Concurrency
 ///
-/// Thread-safe through `Arc<RwLock<>>` for mutable provider references.
-/// Read operations acquire read locks, write operations acquire write locks.
+/// Each lock protects an optional provider handle. The manager holds read
+/// locks while it creates, updates or deletes users. Replacing a provider
+/// or taking it during shutdown requires a write lock.
 pub struct AuthenticationMetadataManagerImpl<A, B>
 where
     A: AuthenticationMetadataProvider + 'static,

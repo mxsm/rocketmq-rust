@@ -133,9 +133,9 @@ impl PopInflightMessageCounter {
     /// * `check_point` - PopCheckPoint containing message metadata
     ///
     /// # Behavior
-    /// - Extracts topic, group, queueId from checkpoint
-    /// - Validates checkpoint.pop_time >= should_start_time
-    /// - Always decrements by 1 (represents single message ACK)
+    /// - Ignores checkpoints with `pop_time` earlier than `should_start_time`.
+    /// - Otherwise, subtracts one from the counter for the checkpoint's topic,
+    ///   consumer group and queue ID if that counter exists.
     pub fn decrement_in_flight_message_num_checkpoint(&self, check_point: &PopCheckPoint) {
         if check_point.pop_time < self.should_start_time.load(Ordering::SeqCst) as i64 {
             return;

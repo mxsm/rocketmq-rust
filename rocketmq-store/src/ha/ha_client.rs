@@ -45,10 +45,10 @@ pub trait HAClient: Sync {
     /// * `new_address` - The new HA address to connect to
     async fn update_ha_master_address(&self, new_address: &str);
 
-    /// Get the current master address
-    ///
-    /// # Returns
-    /// The master address as a string
+    /// Returns the stored master address when it is immediately available.
+    /// `DefaultHAClient` returns an empty string if the address is unset or its
+    /// lock is busy. `AutoSwitchHAClient` tries its delegate when the local
+    /// address is unavailable.
     fn get_master_address(&self) -> String;
 
     /// Get the current HA master address

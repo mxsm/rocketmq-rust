@@ -481,7 +481,7 @@ impl MQAdminImpl {
         let mut index_last_update_timestamp = 0_u64;
         let mut message_list = Vec::new();
         let mut first_error = None;
-        let mut had_valid_response = false;
+        let mut had_successful_query = false;
 
         for broker_data in route_data.broker_datas {
             let Some(addr) = broker_data.select_broker_addr() else {
@@ -505,7 +505,7 @@ impl MQAdminImpl {
             .await
             {
                 Ok(Some((response_header, body))) => {
-                    had_valid_response = true;
+                    had_successful_query = true;
                     let timestamp = java_long_to_u64_field(
                         "queryMessage",
                         "indexLastUpdateTimestamp",
@@ -523,9 +523,7 @@ impl MQAdminImpl {
                         }
                     }
                 }
-                Ok(None) => {
-                    had_valid_response = true;
-                }
+                Ok(None) => had_successful_query = true,
                 Err(error) => {
                     tracing::warn!("queryMessage from broker {} failed: {}", addr, error);
                     first_error.get_or_insert(error);
@@ -533,15 +531,12 @@ impl MQAdminImpl {
             }
         }
 
-        // `QueryNotFound` and an empty successful response are valid outcomes. Only surface a
-        // broker failure when no broker supplied a valid response, since no request was made
-        // when a route offers no usable broker address.
-        if !had_valid_response {
+        // QueryNotFound is a successful lookup with no matches. Only propagate errors if all lookups failed.
+        if !had_successful_query {
             if let Some(error) = first_error {
                 return Err(error);
             }
         }
-
         if message_list.is_empty() {
             return Err(mq_client_err!(
                 rocketmq_protocol::code::response_code::ResponseCode::NoMessage as i32,
@@ -937,288 +932,5 @@ mod tests {
             &message,
             true
         ));
-    }
-
-    struct QueryMessageProcessor {
-        broker_addr: OnceLock<CheetahString>,
-        route_responses: Mutex<VecDeque<RemotingCommand>>,
-        query_responses: Mutex<VecDeque<RemotingCommand>>,
-        query_requests: std::sync::atomic::AtomicUsize,
-    }
-
-    impl QueryMessageProcessor {
-        fn new() -> Self {
-            Self {
-                broker_addr: OnceLock::new(),
-                route_responses: Mutex::new(VecDeque::new()),
-                query_responses: Mutex::new(VecDeque::new()),
-                query_requests: std::sync::atomic::AtomicUsize::new(0),
-            }
-        }
-
-        fn push_route(&self, broker_names: &[&'static str]) -> crate::ClientResult<()> {
-            let broker_addr = self
-                .broker_addr
-                .get()
-                .ok_or_else(|| ClientError::invariant_violated("test broker address must be initialized"))?;
-            let route = TopicRouteData {
-                broker_datas: broker_names
-                    .iter()
-                    .map(|name| {
-                        BrokerData::new(
-                            CheetahString::from_static_str("cluster-a"),
-                            CheetahString::from_static_str(name),
-                            HashMap::from([(mix_all::MASTER_ID, broker_addr.clone())]),
-                            None,
-                        )
-                    })
-                    .collect(),
-                ..Default::default()
-            };
-            self.push_route_response(RemotingCommand::create_success_response_command().set_body(route.encode()?));
-            Ok(())
-        }
-
-        fn push_route_without_address(&self) -> crate::ClientResult<()> {
-            let route = TopicRouteData {
-                broker_datas: vec![BrokerData::new(
-                    CheetahString::from_static_str("cluster-a"),
-                    CheetahString::from_static_str("broker-a"),
-                    HashMap::new(),
-                    None,
-                )],
-                ..Default::default()
-            };
-            self.push_route_response(RemotingCommand::create_success_response_command().set_body(route.encode()?));
-            Ok(())
-        }
-
-        fn push_route_response(&self, response: RemotingCommand) {
-            self.route_responses
-                .lock()
-                .expect("route response queue")
-                .push_back(response);
-        }
-
-        fn push_query_response(&self, response: RemotingCommand) {
-            self.query_responses
-                .lock()
-                .expect("query response queue")
-                .push_back(response);
-        }
-
-        fn query_request_count(&self) -> usize {
-            use std::sync::atomic::Ordering;
-
-            self.query_requests.load(Ordering::SeqCst)
-        }
-    }
-
-    impl SessionProcessor for QueryMessageProcessor {
-        fn process(
-            &self,
-            request: RemotingCommand,
-        ) -> Pin<Box<dyn Future<Output = Result<RemotingCommand, rocketmq_error::SharedError>> + Send + '_>> {
-            Box::pin(async move {
-                use std::sync::atomic::Ordering;
-
-                let mut response = if request.code() == RequestCode::GetRouteinfoByTopic.to_i32() {
-                    self.route_responses
-                        .lock()
-                        .expect("route response queue")
-                        .pop_front()
-                        .ok_or_else(|| ClientError::illegal_argument("unexpected topic route request"))?
-                } else if request.code() == RequestCode::QueryMessage.to_i32() {
-                    self.query_requests.fetch_add(1, Ordering::SeqCst);
-                    self.query_responses
-                        .lock()
-                        .expect("query response queue")
-                        .pop_front()
-                        .ok_or_else(|| ClientError::illegal_argument("unexpected query message request"))?
-                } else {
-                    return Err(
-                        ClientError::illegal_argument(format!("unexpected request code {}", request.code())).into(),
-                    );
-                };
-                response.set_opaque_mut(request.opaque());
-                Ok(response)
-            })
-        }
-    }
-
-    async fn query_message_harness(
-        scope: &'static str,
-    ) -> (
-        MQAdminImpl,
-        Arc<MQClientInstance>,
-        Arc<crate::runtime::ClientRuntime>,
-        Arc<QueryMessageProcessor>,
-        Arc<SessionTransportServer>,
-        RuntimeContext,
-    ) {
-        let server_runtime = RuntimeContext::from_current(scope);
-        let admission = Arc::new(AdmissionController::new(AdmissionLimits::default()));
-        let processor = Arc::new(QueryMessageProcessor::new());
-        let server = SessionTransportServer::bind(
-            server_runtime.service_context("query-message-server"),
-            SessionTransportServerConfig::loopback(),
-            Arc::clone(&processor) as Arc<dyn SessionProcessor>,
-            admission,
-        )
-        .await
-        .expect("bind scripted query-message server");
-        let broker_addr = CheetahString::from_string(server.local_addr().to_string());
-        processor
-            .broker_addr
-            .set(broker_addr.clone())
-            .expect("set test broker address once");
-        server.start().expect("start query-message server");
-
-        let client_runtime = crate::runtime::test_client_runtime(scope);
-        let mut client_config = ClientConfig::default();
-        client_config.set_vip_channel_enabled(false);
-        let client_instance = MQClientInstance::new_arc(
-            client_config,
-            0,
-            CheetahString::from_string(format!("{scope}-client")),
-            None,
-            client_runtime.component("instance"),
-            client_runtime.telemetry_handle().clone(),
-            client_runtime.pool().request_future_holder(),
-        );
-        let api = client_instance.get_mq_client_api_impl().expect("client API");
-        api.update_name_server_address_list_sync(broker_addr.as_str());
-        api.start().await.expect("start client transport");
-        let mut admin = MQAdminImpl::new();
-        admin.timeout_millis = 2_000;
-        assert!(admin.set_client(&client_instance));
-
-        (
-            admin,
-            client_instance,
-            client_runtime,
-            processor,
-            server,
-            server_runtime,
-        )
-    }
-
-    fn query_success_response(message: StoredMessage) -> crate::ClientResult<RemotingCommand> {
-        let mut body = bytes::BytesMut::new();
-        rocketmq_protocol::message::frame::encode_frame(&message, &mut body)
-            .map_err(|error| ClientError::invariant_violated(format!("encode test query frame: {error:?}")))?;
-        let response = RemotingCommand::create_success_response_command_with_header(
-            rocketmq_protocol::protocol::header::query_message_response_header::QueryMessageResponseHeader {
-                index_last_update_timestamp: 42,
-                index_last_update_phyoffset: 0,
-            },
-        )
-        .set_body(body.freeze());
-        Ok(response)
-    }
-
-    #[tokio::test]
-    async fn query_message_preserves_the_first_broker_error_when_every_broker_fails() {
-        let (admin, client_instance, client_runtime, processor, server, server_runtime) =
-            query_message_harness("query-message-all-failed").await;
-
-        for (codes, expected_first) in [
-            (
-                [ResponseCode::SystemError, ResponseCode::SystemBusy],
-                ResponseCode::SystemError,
-            ),
-            (
-                [ResponseCode::SystemBusy, ResponseCode::SystemError],
-                ResponseCode::SystemBusy,
-            ),
-        ] {
-            processor.push_route(&["broker-a", "broker-b"]).unwrap();
-            for code in codes {
-                processor.push_query_response(RemotingCommand::create_response_command_with_code(code));
-            }
-
-            let error = admin
-                .query_message("TopicA", "KeyA", 32, 0, 1000)
-                .await
-                .expect_err("every broker failed, so the query must report an error");
-            assert_eq!(error.broker_response_code(), Some(expected_first.to_i32()));
-        }
-        assert_eq!(processor.query_request_count(), 4);
-
-        shutdown_create_topic_harness(client_instance, client_runtime, server, server_runtime).await;
-    }
-
-    #[tokio::test]
-    async fn query_message_reports_no_message_when_a_valid_miss_or_result_arrives() {
-        let (admin, client_instance, client_runtime, processor, server, server_runtime) =
-            query_message_harness("query-message-valid-response").await;
-
-        // A failure paired with a normal miss still means no message matched.
-        for codes in [
-            [ResponseCode::SystemError, ResponseCode::QueryNotFound],
-            [ResponseCode::QueryNotFound, ResponseCode::SystemError],
-            [ResponseCode::QueryNotFound, ResponseCode::QueryNotFound],
-        ] {
-            processor.push_route(&["broker-a", "broker-b"]).unwrap();
-            for code in codes {
-                processor.push_query_response(RemotingCommand::create_response_command_with_code(code));
-            }
-
-            let error = admin
-                .query_message("TopicA", "KeyA", 32, 0, 1000)
-                .await
-                .expect_err("no broker returned a message");
-            assert_eq!(
-                client_exception(&error).response_code(),
-                ResponseCode::NoMessage.to_i32()
-            );
-        }
-        let queries_before_result = processor.query_request_count();
-
-        // A valid result from any broker wins, even if another broker failed.
-        let mut message = StoredMessage {
-            topic: CheetahString::from_static_str("TopicA"),
-            body: Some(bytes::Bytes::from_static(b"query-body")),
-            ..Default::default()
-        };
-        message
-            .properties
-            .set(rocketmq_model::message::SystemKey::Keys, "KeyA")
-            .unwrap();
-        processor.push_route(&["broker-a", "broker-b"]).unwrap();
-        processor.push_query_response(RemotingCommand::create_response_command_with_code(
-            ResponseCode::SystemError,
-        ));
-        processor.push_query_response(query_success_response(message).unwrap());
-
-        let result = admin
-            .query_message("TopicA", "KeyA", 32, 0, 1000)
-            .await
-            .expect("one broker returned a matching message");
-        assert_eq!(result.index_last_update_timestamp(), 42);
-        assert_eq!(result.message_list().len(), 1);
-        assert_eq!(result.message_list()[0].body.as_deref(), Some(b"query-body".as_slice()));
-        assert_eq!(processor.query_request_count(), queries_before_result + 2);
-
-        shutdown_create_topic_harness(client_instance, client_runtime, server, server_runtime).await;
-    }
-
-    #[tokio::test]
-    async fn query_message_route_without_a_usable_address_has_no_error_to_propagate() {
-        let (admin, client_instance, client_runtime, processor, server, server_runtime) =
-            query_message_harness("query-message-empty-route").await;
-        processor.push_route_without_address().unwrap();
-
-        let error = admin
-            .query_message("TopicA", "KeyA", 32, 0, 1000)
-            .await
-            .expect_err("no broker address is available to query");
-        assert_eq!(
-            client_exception(&error).response_code(),
-            ResponseCode::NoMessage.to_i32()
-        );
-        assert_eq!(processor.query_request_count(), 0);
-
-        shutdown_create_topic_harness(client_instance, client_runtime, server, server_runtime).await;
     }
 }

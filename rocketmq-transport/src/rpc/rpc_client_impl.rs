@@ -196,9 +196,11 @@ impl RpcClientImpl {
         }
     }
 
-    /// Registers a client hook for request/response interception
+    /// Registers a hook that runs before broker address lookup.
     ///
-    /// Hooks are executed in registration order before each request.
+    /// Hooks run in registration order with the request header and no response.
+    /// Returning an error or `Ok(Some(response))` skips later hooks and the
+    /// network request. A supplied response is still subject to the deadline.
     pub fn register_client_hook(&mut self, client_hook: RpcClientHookFn) {
         self.client_hook_list.push(client_hook);
     }

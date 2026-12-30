@@ -1096,13 +1096,25 @@ impl DefaultLitePullConsumerImpl {
     }
 
     async fn update_assigned_message_queue_for_topic(&self, topic: &str, assigned: &HashSet<MessageQueue>) {
-        self.assigned_message_queue
+        struct BatchCleanup<'a>(&'a DefaultLitePullConsumerImpl);
+
+        impl Drop for BatchCleanup<'_> {
+            fn drop(&mut self) {
+                self.0.discard_dropped_batches();
+            }
+        }
+
+        let dropped = self
+            .assigned_message_queue
             .update_assigned_message_queue_for_topic(topic, assigned.iter().cloned())
             .await;
+        // A cancelled shutdown may already have removed the registry entry. Clean up
+        // before releasing the topic lock, even if the next update sees no change.
+        let _cleanup = dropped.then(|| BatchCleanup(self));
+        self.assignment_registry.reconcile_topic(topic, assigned).await;
     }
 
-    async fn update_pull_task_for_topic(&self, topic: &str, assigned: &HashSet<MessageQueue>) -> ClientResult<()> {
-        self.assignment_registry.reconcile_topic(topic, assigned).await;
+    async fn update_pull_task_for_topic(&self, assigned: &HashSet<MessageQueue>) -> ClientResult<()> {
         for mq in assigned {
             let Some(entry) = self.assignment_registry.ensure(mq.clone()).await else {
                 return Err(crate::mq_client_err!("LitePull assignment registry is closed"));
@@ -1120,12 +1132,22 @@ impl DefaultLitePullConsumerImpl {
         mq_all: &HashSet<MessageQueue>,
         mq_divided: &HashSet<MessageQueue>,
     ) -> ClientResult<()> {
+        // The listener and periodic sync can overlap. Keep replacement pulls behind
+        // the previous update's task shutdown and cached-batch cleanup for this topic.
+        let _update = self.assignment_registry.lock_topic_update(topic).await;
         let assigned = match self.consumer_config.load().message_model {
             MessageModel::Broadcasting => mq_all,
             MessageModel::Clustering => mq_divided,
         };
+        // A queued rebalance must not restore assignments after unsubscribe.
+        if !assigned.is_empty()
+            && !self.rebalance_impl.get_subscription_inner().contains_key(topic)
+            && *self.subscription_type.read().await == SubscriptionType::Subscribe
+        {
+            return Ok(());
+        }
         self.update_assigned_message_queue_for_topic(topic, assigned).await;
-        self.update_pull_task_for_topic(topic, assigned).await
+        self.update_pull_task_for_topic(assigned).await
     }
 
     /// Updates assigned message queues for ASSIGN mode.
@@ -1138,9 +1160,19 @@ impl DefaultLitePullConsumerImpl {
             }
         }
 
-        self.assigned_message_queue
+        // A cancelled assign may already have retired the pull task before updating the queue map.
+        if self
+            .assigned_message_queue
             .update_assigned_message_queue(assigned_set)
-            .await;
+            .await
+        {
+            self.discard_dropped_batches();
+        }
+    }
+
+    fn discard_dropped_batches(&self) {
+        self.consume_requests
+            .retain(|request| !request.process_queue.is_dropped());
     }
 
     /// Starts pull tasks for assigned queues in ASSIGN mode.
@@ -2066,9 +2098,14 @@ impl DefaultLitePullConsumerImpl {
         pull_offset: i64,
     ) -> ClientResult<()> {
         process_queue.put_message(&messages).await;
-        if let Err(rejected) =
+        let enqueue = {
+            let _assignments = self.assigned_message_queue.read_assignments().await;
+            if process_queue.is_dropped() {
+                return Ok(());
+            }
             self.enqueue_consume_request(LitePullConsumeRequest::new(messages, mq.clone(), process_queue.clone()))
-        {
+        };
+        if let Err(rejected) = enqueue {
             let retry_offset = rejected
                 .first()
                 .map_or(pull_offset, |message| message.meta.queue_offset);
@@ -2677,6 +2714,7 @@ impl DefaultLitePullConsumerImpl {
     pub async fn unsubscribe(&self, topic: impl Into<CheetahString>) -> ClientResult<()> {
         let _transition = self.lifecycle_transition.lock().await;
         let topic = topic.into();
+        let _update = self.assignment_registry.lock_topic_update(topic.as_str()).await;
 
         // Remove from rebalance_impl subscription
         self.rebalance_impl.get_subscription_inner().remove(&topic);
@@ -2688,8 +2726,7 @@ impl DefaultLitePullConsumerImpl {
         self.assigned_message_queue
             .remove_assigned_message_queue(topic.as_str())
             .await;
-        self.consume_requests
-            .retain(|request| !request.process_queue.is_dropped());
+        self.discard_dropped_batches();
 
         Ok(())
     }
@@ -4313,6 +4350,15 @@ mod tests {
         impl_.assignment_registry.remove_and_wait(&mq).await;
     }
 
+    async fn cache_assigned_batch(consumer: &DefaultLitePullConsumerImpl, mq: &MessageQueue) {
+        let queue = consumer.assigned_message_queue.get_process_queue(mq).await.unwrap();
+        let message = Arc::new(crate::consumer::consumer_impl::process_queue::fixture_message(0));
+        consumer
+            .cache_lite_pull_batch(vec![message], mq, &queue, 0)
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn assign_update_aborts_removed_pull_tasks_like_java() {
         struct DropFlag(Arc<AtomicBool>);
@@ -4326,6 +4372,12 @@ mod tests {
         let impl_ = test_consumer("lite_pull_assign_abort_group");
         let removed_mq = MessageQueue::from_parts("topic-assign-abort", "broker-a", 0);
         let retained_mq = MessageQueue::from_parts("topic-assign-abort", "broker-a", 1);
+        impl_
+            .assign(vec![removed_mq.clone(), retained_mq.clone()])
+            .await
+            .unwrap();
+        cache_assigned_batch(&impl_, &removed_mq).await;
+        cache_assigned_batch(&impl_, &retained_mq).await;
         let task_aborted = Arc::new(AtomicBool::new(false));
         let task_aborted_inner = Arc::clone(&task_aborted);
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
@@ -4360,9 +4412,11 @@ mod tests {
             .expect("lite pull assign abort test task should start")
             .expect("lite pull assign abort test task should report startup");
 
-        impl_
-            .update_assigned_message_queue_for_assign(std::slice::from_ref(&retained_mq))
-            .await;
+        impl_.assign(vec![retained_mq.clone()]).await.unwrap();
+
+        assert_eq!(impl_.consume_request_queue_snapshot().reserved_count, 1);
+        let (remaining, _, _) = impl_.consume_requests.try_pop_budgeted().unwrap().into_parts();
+        assert_eq!(remaining.message_queue, retained_mq);
 
         assert!(impl_.assignment_registry.get(&removed_mq).await.is_none());
         for _ in 0..20 {
@@ -4777,7 +4831,7 @@ mod tests {
 
         // Queue both writers ahead of the poll's offset update. The old batch has
         // passed its dropped check when the poll waits for the assignment map.
-        let guard = assignments.hold_assignments_for_test().await;
+        let guard = assignments.read_assignments().await;
         let remove = assignments.update_assigned_message_queue_for_topic("orders", []);
         let replace = assignments.update_assigned_message_queue_for_topic("orders", [mq.clone()]);
         let poll = client.poll_with_timeout(0);
@@ -5330,6 +5384,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn overlapping_rebalances_wait_for_retired_batches_before_starting_replacement_pulls() {
+        check_overlapping_rebalances(false).await;
+    }
+
+    #[tokio::test]
+    async fn rebalance_retry_releases_retired_batches_after_cancelled_shutdown() {
+        check_overlapping_rebalances(true).await;
+    }
+
+    async fn check_overlapping_rebalances(cancel_first: bool) {
+        let consumer = Arc::new(test_consumer("lite_pull_overlapping_rebalances"));
+        consumer.bind_self();
+        consumer.subscribe("orders", "*").await.unwrap();
+        let old = MessageQueue::from_parts("orders", "broker-a", 0);
+        let next = MessageQueue::from_parts("orders", "broker-a", 1);
+        let all = HashSet::from([old.clone(), next.clone()]);
+        let assigned = HashSet::from([next.clone()]);
+
+        consumer.assigned_message_queue.put(old.clone()).await;
+        cache_assigned_batch(&consumer, &old).await;
+        let old_queue = consumer.assigned_message_queue.get_process_queue(&old).await.unwrap();
+        let registry = &consumer.assignment_registry;
+        let entry = registry.ensure(old.clone()).await.unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        let task = spawn_lite_pull_task(
+            &consumer.service_context,
+            "lite-pull-retiring-task",
+            cancelled.clone(),
+            async move {
+                let _ = wait.await;
+            },
+        )
+        .unwrap();
+        assert!(registry
+            .install_task(&old, &entry, entry.next_task_generation(), task)
+            .await
+            .is_ok());
+
+        // The listener and the periodic sync can both apply the same assignment.
+        let update = || consumer.update_assign_queue_and_start_pull_task("orders", &all, &assigned);
+        let mut first = Box::pin(update());
+        let second = update();
+        tokio::pin!(second);
+        assert!(futures::poll!(first.as_mut()).is_pending());
+        assert!(cancelled.load(AtomicOrdering::Acquire));
+        assert_eq!(consumer.consume_request_queue_snapshot().reserved_count, 1);
+
+        assert!(registry.get(&old).await.is_none());
+        assert!(futures::poll!(second.as_mut()).is_pending());
+        assert!(registry.get(&next).await.is_none());
+
+        let unsubscribe = consumer.unsubscribe("orders");
+        let stale = update();
+        tokio::pin!(unsubscribe, stale);
+        assert!(futures::poll!(unsubscribe.as_mut()).is_pending());
+        assert!(futures::poll!(stale.as_mut()).is_pending());
+
+        if cancel_first {
+            drop(first);
+            assert_eq!(consumer.consume_request_queue_snapshot().reserved_count, 0);
+            // A pull that was already processing a response must not refill the old slot.
+            let late = Arc::new(crate::consumer::consumer_impl::process_queue::fixture_message(1));
+            consumer
+                .cache_lite_pull_batch(vec![late], &old, &old_queue, 1)
+                .await
+                .unwrap();
+            assert_eq!(consumer.consume_request_queue_snapshot().reserved_count, 0);
+            release.send(()).unwrap();
+        } else {
+            release.send(()).unwrap();
+            first.await.unwrap();
+        }
+        second.await.unwrap();
+        assert_eq!(consumer.consume_request_queue_snapshot().reserved_count, 0);
+        assert!(registry.get(&next).await.unwrap().has_task().await);
+
+        unsubscribe.await.unwrap();
+        stale.await.unwrap();
+        assert!(consumer.assignment().await.is_empty());
+        assert!(registry.get(&next).await.is_none());
+    }
+
+    #[tokio::test]
     async fn rebalance_update_assigns_divided_queues_and_starts_pull_tasks() {
         let impl_ = Arc::new(DefaultLitePullConsumerImpl::new(
             crate::runtime::test_client_runtime("lite-pull-impl-test"),
@@ -5350,10 +5488,12 @@ mod tests {
             .update_assign_queue_and_start_pull_task("topic-a", &all, &HashSet::from([mq0.clone()]))
             .await
             .expect("first rebalance update should start mq0");
+        cache_assigned_batch(&impl_, &mq0).await;
         impl_
             .update_assign_queue_and_start_pull_task("topic-a", &all, &HashSet::from([mq1.clone()]))
             .await
             .expect("second rebalance update should switch to mq1");
+        assert_eq!(impl_.consume_request_queue_snapshot().reserved_count, 0);
 
         let assigned = impl_.assignment().await;
         assert!(!assigned.contains(&mq0));

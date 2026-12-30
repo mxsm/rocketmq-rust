@@ -34,8 +34,10 @@ use crate::route::types::RouteBrokerName;
 /// including cluster membership and broker addresses (master/slaves).
 ///
 /// # Performance
-/// - Read operations: O(1) average with sharded locking
-/// - Write operations: O(1) average, per-entry lock
+/// - Looking up a broker by name takes O(1) on average.
+/// - Cluster queries scan the table. Address searches inspect each eligible
+///   broker's addresses until they find a match or exhaust the table.
+/// - Updating or removing an address clones the selected broker's data.
 ///
 /// # Example
 /// ```no_run
