@@ -79,8 +79,8 @@ fn expect_applied<T>(result: Result<ResponseTransitionResult<T>, TransportContra
     }
 }
 
-fn expect_taken(outcome: DeferredResponderTakeResult) -> DeferredResponder {
-    match outcome {
+fn expect_taken(responder_take_result: DeferredResponderTakeResult) -> DeferredResponder {
+    match responder_take_result {
         DeferredResponderTakeResult::Taken(responder) => responder,
         _ => panic!("deferred response ownership should be available"),
     }
