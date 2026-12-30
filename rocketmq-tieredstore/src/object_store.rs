@@ -15,6 +15,7 @@
 //! Object storage control records. Only a verified CURRENT chain makes payloads visible.
 //! The local file provider and the Broker's default configuration are independent of this protocol.
 
+pub mod backend;
 mod format;
 pub mod policy;
 
