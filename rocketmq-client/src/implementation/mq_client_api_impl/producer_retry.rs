@@ -504,22 +504,8 @@ impl MQClientAPIImpl {
         broker_name: &CheetahString,
         source: SendResultSource<'_>,
         response: &RemotingCommand,
-        addr: &CheetahString,
+        send_status: SendStatus,
     ) -> crate::ClientResult<SendResult> {
-        let response_code = ResponseCode::from(response.code());
-        let send_status = match response_code {
-            ResponseCode::FlushDiskTimeout => SendStatus::FlushDiskTimeout,
-            ResponseCode::FlushSlaveTimeout => SendStatus::FlushSlaveTimeout,
-            ResponseCode::SlaveNotAvailable => SendStatus::SlaveNotAvailable,
-            ResponseCode::Success => SendStatus::SendOk,
-            _ => {
-                return Err(client_broker_err!(
-                    response.code(),
-                    response.remark().map_or("".to_string(), |s| s.to_string()),
-                    addr
-                ))
-            }
-        };
         let response_header = response.decode_command_custom_header_fast::<SendMessageResponseHeader>()?;
         SendResultIds::from_outgoing(source.outgoing).build_result(
             source.outgoing.message().topic(),
