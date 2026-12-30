@@ -30,7 +30,7 @@ pub trait MessageFilter: Send + Sync {
         true
     }
 
-    /// Checks if the message is matched by the consume queue.
+    /// Checks whether the message passes the consume-queue prefilter.
     ///
     /// # Arguments
     ///
@@ -39,7 +39,8 @@ pub trait MessageFilter: Send + Sync {
     ///
     /// # Returns
     ///
-    /// * `true` if the message is matched, `false` otherwise.
+    /// * `false` rejects the message at this stage. `true` allows further filtering
+    ///   and does not guarantee a final match.
     fn is_matched_by_consume_queue(&self, tags_code: Option<i64>, cq_ext_unit: Option<&CqExtUnit>) -> bool;
 
     /// Checks if the message is matched by the commit log.
