@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(namesrv):** Clarify that `BrokerLiveTable::get_stale_version_brokers` returns every broker whose data version differs from the expected one, including newer versions ([#16545](https://github.com/mxsm/rocketmq-rust/issues/16545)).
 - **docs(store):** Clarify `HAService::join_master` behavior and `# Errors` conditions between `DefaultHAService` (returns `Ok(())` without modifying replication or logs) and `AutoSwitchHAService` ([#16522](https://github.com/mxsm/rocketmq-rust/issues/16522)).
 - **docs(namesrv):** Clarify the average name-lookup cost, cluster and address scans, and broker-data cloning in `BrokerAddrTable` ([#16528](https://github.com/mxsm/rocketmq-rust/issues/16528)).
 - **docs(broker):** Correct the `PopInflightMessageCounter::decrement_in_flight_message_num_checkpoint` Rustdoc: old checkpoints return early, and a decrement happens only when the counter for the checkpoint's topic, consumer group and queue ID exists ([#16512](https://github.com/mxsm/rocketmq-rust/issues/16512)).

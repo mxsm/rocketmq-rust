@@ -543,15 +543,16 @@ impl BrokerLiveTable {
         self.expiry_index.clear();
     }
 
-    /// Get brokers with stale data versions
+    /// Finds brokers whose data version differs from `expected_version`.
     ///
-    /// Useful for detecting brokers that need configuration updates.
+    /// Both older and newer versions match, so the result alone does not show
+    /// which side needs an update.
     ///
     /// # Arguments
     /// * `expected_version` - Expected data version
     ///
     /// # Returns
-    /// Vector of broker address info with stale versions
+    /// Addresses of brokers whose data version differs from the expected one.
     pub fn get_stale_version_brokers(&self, expected_version: &DataVersion) -> Vec<Arc<BrokerAddrInfo>> {
         self.inner
             .iter()
