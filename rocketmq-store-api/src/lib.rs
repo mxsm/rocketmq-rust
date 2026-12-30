@@ -48,6 +48,7 @@ pub use checkpoint::CheckpointRestoreVerification;
 pub use checkpoint::CheckpointStorageIdentity;
 pub use checkpoint::CheckpointStoreKind;
 pub use checkpoint::CHECKPOINT_SCHEMA_VERSION;
+pub use checkpoint_artifact::checkpoint_sha256;
 pub use checkpoint_artifact::file_uri_to_path;
 pub use checkpoint_artifact::hash_checkpoint_directory;
 pub use checkpoint_artifact::path_to_file_uri;
