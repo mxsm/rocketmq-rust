@@ -57,7 +57,14 @@ pub trait HAClient: Sync {
     /// The HA master address as a string
     fn get_ha_master_address(&self) -> String;
 
-    /// Get the timestamp of the last read operation
+    /// Get the read activity timestamp in milliseconds since the Unix epoch.
+    ///
+    /// In `DefaultHAClient`, the timestamp is initialized at construction and
+    /// refreshed when an endpoint becomes active and after successful reads
+    /// from the current endpoint. It can therefore be nonzero before the first
+    /// read completes. Closing the master connection resets it to zero. The
+    /// housekeeping loop uses it to expire connections that see no read
+    /// activity within `ha_housekeeping_interval`.
     ///
     /// # Returns
     /// Timestamp in milliseconds since epoch
