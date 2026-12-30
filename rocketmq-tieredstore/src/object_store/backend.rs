@@ -23,6 +23,8 @@
 pub(crate) mod contract;
 mod memory;
 mod request;
+#[cfg(feature = "tiered-s3")]
+pub mod s3;
 #[cfg(test)]
 mod tests;
 
