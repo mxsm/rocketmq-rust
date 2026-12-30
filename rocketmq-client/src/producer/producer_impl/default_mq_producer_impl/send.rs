@@ -977,8 +977,44 @@ impl DefaultMQProducerImpl {
         let runtime = self.runtime_snapshot();
         self.make_sure_state_ok()?;
         Validators::check_message(msg, runtime.producer_config.as_ref())?;
+        self.select_validated_message_queue(msg, selector, arg, timeout, begin_start_time, &runtime)
+            .await
+    }
+
+    pub(crate) async fn select_outgoing_queue<S, T>(
+        &self,
+        msg: &Outgoing,
+        selector: S,
+        arg: &T,
+        timeout: u64,
+    ) -> crate::ClientResult<MessageQueue>
+    where
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync,
+        T: Send,
+    {
+        let begin_start_time = Instant::now();
+        let runtime = self.runtime_snapshot();
+        self.make_sure_state_ok()?;
+        Self::validate_outgoing(msg, runtime.producer_config.as_ref())?;
+        self.select_validated_message_queue(msg.message(), selector, arg, timeout, begin_start_time, &runtime)
+            .await
+    }
+
+    async fn select_validated_message_queue<S, T>(
+        &self,
+        msg: &Message,
+        selector: S,
+        arg: &T,
+        timeout: u64,
+        begin_start_time: Instant,
+        runtime: &ProducerRuntimeSnapshot,
+    ) -> crate::ClientResult<MessageQueue>
+    where
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync,
+        T: Send,
+    {
         let topic_publish_info = self
-            .try_to_find_topic_publish_info_with_runtime(msg.topic(), &runtime)
+            .try_to_find_topic_publish_info_with_runtime(msg.topic(), runtime)
             .await;
         if let Some(topic_publish_info) = topic_publish_info {
             if topic_publish_info.ok() {
