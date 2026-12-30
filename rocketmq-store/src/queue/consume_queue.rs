@@ -64,13 +64,11 @@ pub trait ConsumeQueueTrait: FileQueueLifeCycle {
         count: i32,
     ) -> Option<Box<dyn Iterator<Item = CqUnit> + Send + '_>>;
 
-    /// Get a CqUnit at a specified index
+    /// Returns the consume-queue unit covering the logical message offset `index`,
+    /// or `None` if no unit is found.
     ///
-    /// # Parameters
-    /// * `index` - The index to retrieve
-    ///
-    /// # Returns
-    /// The CqUnit at the specified index
+    /// For `BatchConsumeQueue`, the returned unit's `queue_offset` is the start
+    /// of the batch and can be less than `index`.
     fn get(&self, index: i64) -> Option<CqUnit>;
 
     /// Get a CqUnit and its store time at a specified index
