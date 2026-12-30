@@ -243,11 +243,10 @@ impl LatencyTracker {
         best.map(|(addr, _)| addr).or(first_cold).or(first_unhealthy)
     }
 
-    /// Gets P99 latency for a nameserver.
+    /// Returns the stored P99 latency for this NameServer, or `None` if it has no metrics entry.
     ///
-    /// # Returns
-    ///
-    /// P99 latency, or `None` if no metrics available
+    /// An entry with only failed requests returns `Some(Duration::ZERO)` until the
+    /// first successful sample. Later failures leave the stored percentile unchanged.
     pub fn get_p99(&self, addr: &CheetahString) -> Option<Duration> {
         let metrics = self.metrics.read();
         metrics.get(addr).map(|m| m.p99)
