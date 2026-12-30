@@ -259,6 +259,9 @@ record!(ChunkManifestV1, b"TMF1", 4 * 1024 * 1024);
 pub struct QueueCheckpointV1 {
     pub queue: QueueId,
     pub profile: Profile,
+    /// Frozen lower bound and live cutover. Old checkpoints default to unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<super::backfill::CoverageTarget>,
     pub policy_epoch: u64,
     pub policy_sha256: Digest,
     pub writer_id: Digest,

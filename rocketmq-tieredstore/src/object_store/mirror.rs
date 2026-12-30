@@ -29,6 +29,7 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 
 use super::backend::{CloudObjectBackend, RequestContext};
+use super::backfill::{anchor, previous_batch, Backfill, ByteBudget, CoverageReport, CoverageTarget, QueueCoverage};
 use super::fencing::{WriterId, WriterSession};
 use super::metadata::{MetadataError, ObjectMetadataStore};
 use super::policy::{ScopeRules, TieredDataScopePolicy};
@@ -49,6 +50,8 @@ pub struct TopicBinding {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ObjectStorageConfig {
+    #[serde(default)]
+    pub backfill: Backfill,
     pub s3: Option<S3StorageConfig>,
     pub topics: BTreeMap<String, TopicBinding>,
     pub writer_epoch: u64,
@@ -79,6 +82,7 @@ impl std::error::Error for MirrorError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RemoteProgress {
+    pub target: Option<CoverageTarget>,
     pub first: u64,
     pub next: u64,
     pub source_end: u64,
@@ -93,6 +97,7 @@ struct State {
     retired: BTreeSet<String>,
     in_flight: BTreeMap<String, tokio_util::sync::CancellationToken>,
     unknown: usize,
+    inventory_seen: bool,
 }
 
 /// Clones share the last confirmed remote snapshot. A missing sample always pins.
@@ -104,6 +109,38 @@ pub struct MirrorStatus {
 }
 
 impl MirrorStatus {
+    /// Compare every configured queue to the current local boundary. Unknown
+    /// offsets and unavailable input count against completeness.
+    pub fn coverage(&self, source: &dyn LocalQueueSource) -> CoverageReport {
+        // The WAL sampler supplies the complete Broker inventory, including
+        // topics missing from the configured bindings. Unknown is never complete.
+        let missing = {
+            let state = self.state.read();
+            state.unknown + usize::from(!state.inventory_seen)
+        };
+        let mut report = CoverageReport {
+            queues: Vec::new(),
+            missing,
+            scope: self.policy.descriptor().data_scope,
+        };
+        for (topic, binding) in self.topics.iter() {
+            let decision = self.policy.decide(topic);
+            if !decision.uploads() {
+                continue;
+            }
+            for id in 0..binding.queues as i32 {
+                let entry = self
+                    .progress(topic, id)
+                    .zip(source.queue_range(topic, id))
+                    .and_then(|(p, r)| QueueCoverage::from_source(topic, id, decision.reason().code(), p, r));
+                match entry {
+                    Some(q) => report.queues.push(q),
+                    None => report.missing += 1,
+                }
+            }
+        }
+        report
+    }
     pub fn progress(&self, topic: &str, id: i32) -> Option<RemoteProgress> {
         self.state.read().published.get(&(topic.to_owned(), id)).copied()
     }
@@ -131,7 +168,9 @@ impl MirrorStatus {
                     && self.topics.get(*name).is_none_or(|t| *id < 0 || *id as u32 >= t.queues)
             })
             .count();
-        self.state.write().unknown = missing;
+        let mut state = self.state.write();
+        state.unknown = missing;
+        state.inventory_seen = true;
     }
 
     pub fn ready(&self) -> bool {
@@ -161,7 +200,11 @@ impl MirrorStatus {
         let Some(range) = source.queue_range(topic, id) else {
             return Some(0);
         };
-        let Ok(cursor) = i64::try_from(progress.next) else {
+        let historical = progress
+            .target
+            .map(|t| t.requested.max(range.min_offset.max(0) as u64))
+            .filter(|start| *start < progress.first);
+        let Ok(cursor) = i64::try_from(historical.unwrap_or(progress.next)) else {
             return Some(0);
         };
         if cursor < range.min_offset || cursor > range.max_offset || range.min_offset < 0 {
@@ -191,6 +234,8 @@ pub struct ObjectMirror<B> {
     chunk: ChunkConfig,
     lanes: Vec<(Lane, QueueId)>,
     active: BTreeMap<Lane, ChunkUploader<B>>,
+    budget: ByteBudget,
+
     refresh: BTreeMap<Lane, Instant>,
 }
 
@@ -266,6 +311,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             chunk,
             lanes,
             active: BTreeMap::new(),
+            budget: ByteBudget::default(),
             refresh: BTreeMap::new(),
         })
     }
@@ -296,10 +342,21 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         ctx: &RequestContext,
         lane: &Lane,
         queue: QueueId,
-        first: u64,
+        source: &dyn LocalQueueSource,
         now: u64,
     ) -> Result<ChunkUploader<B>, MirrorError> {
         let descriptor = self.status.policy.descriptor();
+        let range = source.queue_range(&lane.0, lane.1);
+        let target = range
+            .map(|range| self.config.backfill.plan(source, &lane.0, lane.1, range, now))
+            .transpose()?;
+        // Begin at the confirmed cutover. Historical records below it are
+        // prepended with separate credit, independently of live publication.
+        let first = target.map_or(0, |t| t.barrier);
+        let physical = range
+            .map(|r| anchor(source, &lane.0, lane.1, r, first))
+            .transpose()?
+            .unwrap_or_default();
         let initial = QueueCheckpointV1 {
             queue,
             profile: Profile {
@@ -314,17 +371,24 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             previous: None,
             min_queue_offset: first,
             visible_queue_offset: first,
-            source_commit_log_offset: 0,
+            source_commit_log_offset: physical,
+            coverage: target,
             manifests: Vec::new(),
             index_generation: None,
             index_visible_queue_offset: 0,
             created_at_ms: now,
         };
-        let owner = WriterSession::acquire_checked(&self.store, ctx, self.writer, &initial, |cp| {
+        let mut owner = WriterSession::acquire_checked(&self.store, ctx, self.writer, &initial, |cp| {
+            let changed = cp.policy_sha256 != initial.policy_sha256 || cp.profile != initial.profile;
             cp.source_epoch == initial.source_epoch
-                && cp.profile == initial.profile
-                && cp.policy_epoch == initial.policy_epoch
-                && cp.policy_sha256 == initial.policy_sha256
+                && cp.profile.storage_format == initial.profile.storage_format
+                && cp.profile.upload_mode == initial.profile.upload_mode
+                && cp.policy_epoch <= initial.policy_epoch
+                && (!changed
+                    || (cp.policy_epoch < initial.policy_epoch
+                        && (cp.profile.data_scope != DataScope::RuleBased
+                            || cp.manifests.is_empty()
+                            || !self.status.permits_read(&lane.0))))
         })
         .await
         .map_err(|error| match error {
@@ -335,18 +399,25 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         if cp.source_epoch != initial.source_epoch {
             return Err(MirrorError::InvalidSource);
         }
-        if cp.policy_epoch != initial.policy_epoch
-            || cp.policy_sha256 != initial.policy_sha256
-            || cp.profile != initial.profile
-        {
-            return Err(MirrorError::PolicyMismatch);
+        if initial.policy_epoch > cp.policy_epoch || (cp.coverage.is_none() && target.is_some()) {
+            let mut next = owner.publication().successor();
+            if cp.coverage.is_none() && cp.visible_queue_offset == 0 && cp.manifests.is_empty() && target.is_some() {
+                next.min_queue_offset = first;
+                next.visible_queue_offset = first;
+                next.source_commit_log_offset = physical;
+            }
+            next.policy_epoch = initial.policy_epoch;
+            next.policy_sha256 = initial.policy_sha256;
+            next.profile = initial.profile;
+            next.coverage = target;
+            owner.publish(ctx, &next).await.map_err(metadata_error)?;
         }
         ChunkUploader::open(ctx, owner, lane.0.clone(), self.chunk)
             .await
             .map_err(upload_error)
     }
 
-    /// Drive one bounded batch for a queue. Callers must discard buffers when
+    /// Drive one slot of a rotating sweep. Visit 0..queue_count() in order. Callers must discard buffers when
     /// a term ends, including a cancellation that interrupted this method.
     ///
     /// # Errors
@@ -358,7 +429,10 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         slot: usize,
         now_ms: u64,
     ) -> Result<(), MirrorError> {
-        let (lane, queue) = self.lanes.get(slot).cloned().ok_or(MirrorError::InvalidConfiguration)?;
+        let index = self
+            .budget
+            .lane(slot, self.lanes.len(), self.chunk.target_size.max(16 * 1024 * 1024))?;
+        let (lane, queue) = self.lanes[index].clone();
         if ctx.writer_epoch != self.writer_epoch()
             || ctx.cancellation.is_cancelled()
             || self.status.state.read().retired.contains(&lane.0)
@@ -394,6 +468,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
                         first: 0,
                         next: 0,
                         source_end: 0,
+                        target: None,
                         error: None,
                     })
                     .error = Some(error);
@@ -422,12 +497,22 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         let expired = self.refresh.get(lane).is_none_or(|due| *due <= now);
         if !expired
             && !self.active.contains_key(lane)
-            && self
-                .status
-                .progress(topic, *id)
-                .is_some_and(|p| p.error.is_none() && range.is_none_or(|r| p.next == r.max_offset as u64))
+            && self.status.progress(topic, *id).is_some_and(|p| {
+                p.error.is_none()
+                    && range.is_none_or(|r| {
+                        p.next == r.max_offset as u64 && p.target.is_some_and(|t| p.first <= t.requested.max(first))
+                    })
+            })
         {
             return Ok(());
+        }
+        if range.is_some()
+            && self
+                .active
+                .get(lane)
+                .is_some_and(|active| active.publication().checkpoint().coverage.is_none())
+        {
+            self.active.remove(lane);
         }
         let mut uploader = match self.active.remove(lane) {
             Some(mut active) => {
@@ -446,7 +531,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
                 }
                 active
             }
-            None => self.acquire(ctx, lane, queue, first, now_ms).await?,
+            None => self.acquire(ctx, lane, queue, source, now_ms).await?,
         };
         if expired {
             self.refresh.insert(lane.clone(), now + Duration::from_secs(30));
@@ -478,7 +563,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
                         .commit_log_offset
                         .checked_add(i64::from(unit.size))
                         .ok_or(MirrorError::InvalidSource)?;
-                    if end > source.upload_limit() {
+                    if end > source.upload_limit() || !self.budget.live(unit.size as usize) {
                         break;
                     }
                     let message = source
@@ -510,11 +595,23 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         } else {
             uploader.flush_due(ctx).await.map_err(upload_error)?;
         }
+        if let Some(target) = uploader.publication().checkpoint().coverage {
+            let end = uploader.publication().checkpoint().min_queue_offset;
+            let start = first.max(target.requested);
+            if start < end && range.is_some() {
+                let records = previous_batch(source, topic, *id, start..end, &mut self.budget)?;
+                if !records.is_empty() {
+                    uploader.flush(ctx).await.map_err(upload_error)?;
+                    uploader.prepend(ctx, &records).await.map_err(upload_error)?;
+                }
+            }
+        }
         let cp = uploader.publication().checkpoint();
         let progress = RemoteProgress {
             first: cp.min_queue_offset,
             next: cp.visible_queue_offset,
             source_end: cp.source_commit_log_offset,
+            target: cp.coverage,
             error: None,
         };
         let mut state = self.status.state.write();

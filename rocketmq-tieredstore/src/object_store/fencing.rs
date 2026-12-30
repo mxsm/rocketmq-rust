@@ -222,6 +222,7 @@ impl<B: CloudObjectBackend> WriterSession<B> {
         if source_epoch <= next.source_epoch {
             return Err(MetadataError::Invalid(FormatError::InvalidIdentity));
         }
+        next.coverage = None;
         next.source_epoch = source_epoch;
         next.min_queue_offset = first_queue_offset;
         next.visible_queue_offset = first_queue_offset;
