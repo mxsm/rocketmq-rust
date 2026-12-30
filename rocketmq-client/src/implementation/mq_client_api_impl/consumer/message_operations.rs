@@ -236,11 +236,11 @@ impl MQClientAPIImpl {
             .await
     }
 
-    /// Searches for the queue offset whose store timestamp is closest to `timestamp`.
+    /// Requests a queue offset for the store timestamp `timestamp` using `boundary_type`.
     ///
-    /// When `boundary_type` is [`BoundaryType::Lower`], the returned offset is the earliest one
-    /// whose store timestamp is greater than or equal to `timestamp`.  When
-    /// [`BoundaryType::Upper`], the latest such offset is returned.
+    /// In a single-message consume queue, [`BoundaryType::Lower`] selects the first
+    /// exact match and [`BoundaryType::Upper`] the last. Between two timestamps,
+    /// `Lower` selects the following record and `Upper` the preceding record.
     ///
     /// Mirrors `MQClientAPIImpl.searchOffset` in the Java implementation.
     ///
