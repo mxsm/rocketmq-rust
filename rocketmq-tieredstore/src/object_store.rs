@@ -17,6 +17,7 @@
 
 pub mod backend;
 mod format;
+pub mod metadata;
 pub mod policy;
 
 use std::fmt;
