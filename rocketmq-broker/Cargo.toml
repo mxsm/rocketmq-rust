@@ -38,6 +38,7 @@ rocksdb_store    = ["rocketmq-store/rocksdb_store", "dep:rocketmq-store-rocksdb"
 rocksdb-store    = ["rocksdb_store"]
 extended_timeline = ["rocketmq-store/extended_timeline"]
 tieredstore      = ["local_file_store", "rocketmq-store/tieredstore"]
+tiered-s3        = ["tieredstore", "rocketmq-store/tiered-s3"]
 observability    = ["otel-metrics", "otel-traces"]
 otel-metrics     = [
   "rocketmq-observability/otel-metrics",

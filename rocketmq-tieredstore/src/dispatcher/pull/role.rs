@@ -72,6 +72,20 @@ impl<P: TieredStoreProvider> PullDispatcher<P> {
         self.context.signals.master.load(Ordering::Acquire)
     }
 
+    /// A token bound to the current primary term. It never becomes valid again
+    /// after a demotion, even if this process immediately regains ownership.
+    pub fn master_term(&self) -> Option<CancellationToken> {
+        if !self.is_master() {
+            return None;
+        }
+        self.context
+            .role
+            .term
+            .borrow()
+            .as_ref()
+            .map(CancellationToken::child_token)
+    }
+
     pub fn holds_wal_pin(&self) -> bool {
         self.context.role.pinned.load(Ordering::Acquire)
     }

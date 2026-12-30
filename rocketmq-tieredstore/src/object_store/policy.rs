@@ -36,9 +36,8 @@ pub struct PolicyDescriptor {
 }
 
 /// A rule may restrict ordinary reads but cannot grant access to internal topics.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "SCREAMING_SNAKE_CASE"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ScopeAction {
     Include,
     ArchiveOnly,

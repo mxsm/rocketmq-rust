@@ -66,6 +66,9 @@ pub struct TieredStoreConfig {
     /// Maximum age of an active local index before publication.
     pub index_seal_interval: Duration,
     pub message_index_enable: bool,
+    /// Optional independent object copy. Local WAL retention waits for both owners.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub object_storage: Option<crate::object_store::mirror::ObjectStorageConfig>,
     pub storage_provider_id: String,
     pub metadata_provider: String,
     /// Period between durable metadata and dispatch checkpoints.
@@ -141,6 +144,7 @@ impl Default for TieredStoreConfig {
             index_file_max_index_num: 20_000_000,
             index_seal_interval: Duration::from_secs(3600),
             message_index_enable: true,
+            object_storage: None,
             storage_provider_id: "posix".to_owned(),
             metadata_provider: "json".to_owned(),
             metadata_flush_interval: Duration::from_secs(1),
