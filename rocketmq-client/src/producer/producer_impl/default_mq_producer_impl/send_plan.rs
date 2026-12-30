@@ -15,6 +15,7 @@
 use bytes::Bytes;
 use cheetah_string::CheetahText;
 use rocketmq_protocol::code::request_code::RequestCode;
+use rocketmq_protocol::code::response_code::ResponseCode;
 
 use super::*;
 
@@ -101,6 +102,13 @@ impl DefaultMQProducerImpl {
                 }
                 for member in &batch.messages {
                     Validators::check_message(member, config)?;
+                    // A batch has one request code and cannot dispatch a member to the broker's reply processor.
+                    if member.property(MessageConst::PROPERTY_MESSAGE_TYPE) == Some(mix_all::REPLY_MESSAGE_FLAG) {
+                        return Err(mq_client_err!(
+                            ResponseCode::MessageIllegal,
+                            "Reply messages must be sent individually"
+                        ));
+                    }
                 }
                 Ok(())
             }

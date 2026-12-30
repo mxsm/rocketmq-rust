@@ -153,6 +153,42 @@ impl TargetedRouteFixture {
 }
 
 #[tokio::test]
+async fn explicit_batch_rejects_a_reply_member_but_single_reply_still_uses_the_reply_command() {
+    use rocketmq_protocol::code::request_code::RequestCode;
+
+    let fixture = TargetedRouteFixture::start().await;
+    let producer = fixture.namespaced_producer("reply-batch");
+    let mut request = Message::default();
+    request
+        .put_property(MessageConst::PROPERTY_CLUSTER, "ClusterA")
+        .unwrap();
+    let reply = crate::MessageUtil::create_reply_message(&request, b"answer").unwrap();
+    let queue = MessageQueue::from_parts(reply.topic().clone(), "broker-a", 2);
+    let ordinary = Message::builder()
+        .topic(reply.topic().clone())
+        .body_slice(b"ordinary")
+        .build_unchecked();
+    fixture.accept_send(2);
+    let error = producer
+        .send_batch_to_queue(vec![ordinary, reply.clone()], queue.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        client_exception(&error).response_code(),
+        ResponseCode::MessageIllegal.to_i32()
+    );
+    producer.send_to_queue(reply, queue).await.unwrap().unwrap();
+    let processor = fixture.processor.clone();
+    fixture.shutdown().await;
+    let requests = processor.send_requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(matches!(
+        RequestCode::from(requests[0].code()),
+        RequestCode::SendReplyMessage | RequestCode::SendReplyMessageV2
+    ));
+}
+
+#[tokio::test]
 async fn default_timeout_selectors_send_batches_to_the_selected_queue() {
     use rocketmq_protocol::code::request_code::RequestCode;
     use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::parse_request_header;
