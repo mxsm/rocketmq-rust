@@ -16,6 +16,8 @@
 //! The local file provider and the Broker's default configuration are independent of this protocol.
 
 pub mod backend;
+pub mod cleanup;
+pub use format::DeletionV1;
 pub mod backfill;
 pub mod fencing;
 mod format;

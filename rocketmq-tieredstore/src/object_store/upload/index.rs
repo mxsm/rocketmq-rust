@@ -39,6 +39,10 @@ impl<B: CloudObjectBackend> ChunkUploader<B> {
             return Ok(false);
         }
         let store = self.owner.store().clone();
+        let _staged = store
+            .uploads(next.queue)
+            .try_read_owned()
+            .map_err(|_| MetadataError::Conflict)?;
         let mut manifest = store
             .manifest_at(&ctx, self.publication(), offset)
             .await?

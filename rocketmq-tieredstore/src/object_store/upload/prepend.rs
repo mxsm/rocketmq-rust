@@ -23,6 +23,15 @@ impl<B: CloudObjectBackend> ChunkUploader<B> {
     /// offsets. The caller pins the source until this publication is confirmed.
     pub(crate) async fn prepend(&mut self, ctx: &RequestContext, messages: &[LocalMessage]) -> Result<(), UploadError> {
         self.check_owner(ctx)?;
+        if self.publication().deletion().is_some() {
+            return Err(MetadataError::Conflict.into());
+        }
+        let _staged = self
+            .owner
+            .store()
+            .uploads(self.publication().checkpoint().queue)
+            .try_read_owned()
+            .map_err(|_| MetadataError::Conflict)?;
         let mut next = self.publication().successor();
         let end = next.min_queue_offset;
         let start = end.checked_sub(messages.len() as u64).ok_or(UploadError::Position)?;

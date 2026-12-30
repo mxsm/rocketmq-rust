@@ -27,6 +27,7 @@ use bytes::Bytes;
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
 use super::backend::{CloudObjectBackend, CloudStoreError, CloudStoreErrorKind as Kind, ObjectVersion, RequestContext};
+use super::format::DeletionV1;
 use super::{check_publication_support, CurrentV1, Digest, FormatError, QueueCheckpointV1, QueueId};
 pub use recovery::MetadataCache;
 
@@ -99,11 +100,16 @@ pub struct Publication {
     checkpoint: Arc<QueueCheckpointV1>,
     digest: Digest,
     version: ObjectVersion,
+    deletion: Option<DeletionV1>,
 }
 
 impl Publication {
     pub fn checkpoint(&self) -> &QueueCheckpointV1 {
         &self.checkpoint
+    }
+
+    pub fn deletion(&self) -> Option<DeletionV1> {
+        self.deletion
     }
 
     pub fn digest(&self) -> Digest {
@@ -147,6 +153,7 @@ pub struct ObjectMetadataStore<B> {
     backend: B,
     // Fixed shards bound memory even when a large number of queues comes and goes.
     leases: Arc<[Arc<RwLock<()>>; 64]>,
+    uploads: Arc<[Arc<RwLock<()>>; 64]>,
 }
 
 impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
@@ -158,7 +165,13 @@ impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
         Ok(Self {
             backend,
             leases: Arc::new(std::array::from_fn(|_| Arc::new(RwLock::new(())))),
+            uploads: Arc::new(std::array::from_fn(|_| Arc::new(RwLock::new(())))),
         })
+    }
+
+    pub(super) fn uploads(&self, queue: QueueId) -> Arc<RwLock<()>> {
+        let shard = queue.topic_id.wrapping_mul(31).wrapping_add(u64::from(queue.queue_id)) % 64;
+        self.uploads[shard as usize].clone()
     }
 
     pub(super) fn lease(&self, queue: QueueId) -> Arc<RwLock<()>> {
@@ -178,7 +191,7 @@ impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
 
     // HEAD may omit a digest. Hash the bytes independently and never use an
     // ETag as a checksum. Bound the GET even if an object has a malicious size.
-    async fn immutable(
+    pub(super) async fn immutable(
         &self,
         ctx: &RequestContext,
         key: &str,
@@ -233,12 +246,12 @@ impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
         &self,
         ctx: &RequestContext,
         next: &QueueCheckpointV1,
-        digest: Digest,
+        pointer: CurrentV1,
         error: CloudStoreError,
     ) -> Result<Publication, MetadataError> {
         let observed = self.load(ctx, next.queue).await?;
         if let Some(actual) = &observed {
-            if actual.digest == digest {
+            if actual.digest == pointer.checkpoint && actual.deletion == pointer.deletion {
                 return Ok(actual.clone());
             }
             if fenced_by(next, actual.checkpoint()) {
@@ -338,6 +351,7 @@ impl<B: CloudObjectBackend> TieredRemoteMetadataStore for ObjectMetadataStore<B>
             checkpoint: Arc::new(checkpoint),
             digest: pointer.checkpoint,
             version: before.version,
+            deletion: pointer.deletion,
         }))
     }
 
@@ -346,6 +360,36 @@ impl<B: CloudObjectBackend> TieredRemoteMetadataStore for ObjectMetadataStore<B>
         parent: &RequestContext,
         prior: Option<&Publication>,
         next: &QueueCheckpointV1,
+    ) -> Result<Publication, MetadataError> {
+        let deletion = prior.and_then(Publication::deletion);
+        if let Some(old) = prior.filter(|_| deletion.is_some()) {
+            let checkpoint = old.checkpoint();
+            if next.source_epoch != checkpoint.source_epoch || next.min_queue_offset != checkpoint.min_queue_offset {
+                return Err(MetadataError::Conflict);
+            }
+            if matches!(deletion, Some(DeletionV1::Sweep(_))) {
+                // Only a takeover may cross an interrupted sweep. It keeps
+                // both the cursor and the exact published ranges intact.
+                let mut takeover = old.successor();
+                takeover.writer_id = next.writer_id;
+                takeover.writer_epoch = next.writer_epoch;
+                takeover.created_at_ms = next.created_at_ms;
+                if next.writer_epoch <= checkpoint.writer_epoch || next != &takeover {
+                    return Err(MetadataError::Conflict);
+                }
+            }
+        }
+        self.swap(parent, prior, next, deletion).await
+    }
+}
+
+impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
+    pub(super) async fn swap(
+        &self,
+        parent: &RequestContext,
+        prior: Option<&Publication>,
+        next: &QueueCheckpointV1,
+        deletion: Option<DeletionV1>,
     ) -> Result<Publication, MetadataError> {
         if parent.writer_epoch != next.writer_epoch {
             return Err(MetadataError::Fenced);
@@ -366,6 +410,7 @@ impl<B: CloudObjectBackend> TieredRemoteMetadataStore for ObjectMetadataStore<B>
             queue: next.queue,
             writer_epoch: next.writer_epoch,
             checkpoint: Digest::of(&bytes),
+            deletion,
         };
         self.create_checkpoint(&ctx, pointer, Bytes::from(bytes)).await?;
         let key = next.queue.current_key();
@@ -380,9 +425,10 @@ impl<B: CloudObjectBackend> TieredRemoteMetadataStore for ObjectMetadataStore<B>
                 checkpoint: Arc::new(next.clone()),
                 version,
                 digest: pointer.checkpoint,
+                deletion,
             }),
             Err(error) if ambiguous(error.kind) || matches!(error.kind, Kind::Conflict | Kind::PreconditionFailed) => {
-                self.reconcile(&ctx, next, pointer.checkpoint, error).await
+                self.reconcile(&ctx, next, pointer, error).await
             }
             Err(error) => Err(error.into()),
         }

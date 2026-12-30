@@ -44,6 +44,9 @@ pub enum Backfill {
 /// Frozen at activation. A moving minimum must never turn loss into coverage.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CoverageTarget {
+    /// Intentionally expired prefix. The original request remains frozen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_floor: Option<u64>,
     pub requested: u64,
     pub barrier: u64,
     pub can_complete: bool,
@@ -95,6 +98,7 @@ impl Backfill {
             return Err(MirrorError::Unavailable);
         }
         Ok(CoverageTarget {
+            retention_floor: None,
             requested,
             barrier,
             can_complete,

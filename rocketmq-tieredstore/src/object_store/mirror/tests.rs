@@ -63,6 +63,7 @@ impl LocalQueueSource for Local {
 
 fn config(epoch: u64) -> ObjectStorageConfig {
     ObjectStorageConfig {
+        cleanup: Default::default(),
         s3: None,
         backfill: Default::default(),
         topics: BTreeMap::from([("Orders".to_owned(), TopicBinding { topic_id: 9, queues: 3 })]),
@@ -183,4 +184,92 @@ async fn retire_cancels_an_inflight_acquisition_before_any_source_copy() {
     assert_eq!(pending.await, Err(MirrorError::Fenced));
     assert!(status.progress("Orders", 2).is_none());
     assert_eq!(status.protected_offset(&local, "Orders", 2), Some(0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn maintenance_uses_the_owner_lane_and_does_not_resurrect_expired_history() {
+    let backend = MemoryObjectBackend::default();
+    let mut mirror = mirror(backend, 1);
+    mirror.config.cleanup.retention_ms = Some(1);
+    mirror.config.cleanup.interval_ms = 10;
+    let local = Local(7_000_128);
+    let now = 1_700_000_001_000;
+    mirror.pump(&request(1), &local, 2, now).await.unwrap();
+    assert_eq!(mirror.status().progress("Orders", 2).unwrap().next, 801);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    mirror.pump(&request(1), &local, 2, now).await.unwrap();
+    assert_eq!(mirror.status().progress("Orders", 2).unwrap().first, 801);
+    tokio::time::advance(super::super::reader::MAX_READER_LIFETIME).await;
+    mirror.pump(&request(1), &local, 2, now).await.unwrap();
+    let progress = mirror.status().progress("Orders", 2).unwrap();
+    assert_eq!((progress.first, progress.next), (801, 801));
+    assert_eq!(progress.target.unwrap().retention_floor, Some(801));
+    assert_eq!(mirror.status().protected_offset(&local, "Orders", 2), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn retired_incarnation_cleanup_requires_explicit_opt_in() {
+    let backend = MemoryObjectBackend::default();
+    let mut mirror = mirror(backend, 1);
+    let local = Local(7_000_128);
+    mirror.pump(&request(1), &local, 2, 100).await.unwrap();
+    mirror.status().retire("Orders");
+    assert_eq!(mirror.pump(&request(1), &local, 2, 100).await, Err(MirrorError::Fenced));
+    mirror.config.cleanup.delete_retired = true;
+    mirror.pump(&request(1), &local, 2, 100).await.unwrap();
+    tokio::time::advance(super::super::reader::MAX_READER_LIFETIME).await;
+    mirror.pump(&request(1), &local, 2, 100).await.unwrap();
+    let queue = QueueId::new("east", "broker-a", 9, 2).unwrap();
+    let cache = mirror.store.rebuild(&request(1), &[queue]).await.unwrap();
+    let view = cache.get(queue).unwrap();
+    assert!(view.deletion().is_none());
+    assert!(view.checkpoint().manifests.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn takeover_resumes_an_interrupted_sweep_before_upgrading_policy() {
+    use super::super::cleanup::{CleanupWorker, GcConfig};
+    use super::super::reader::MAX_READER_LIFETIME;
+    use super::super::{ObjectKind, ObjectRef};
+
+    let backend = MemoryObjectBackend::default();
+    let mut old = mirror(backend.clone(), 1);
+    let local = Local(7_000_128);
+    let queue = QueueId::new("east", "broker-a", 9, 2).unwrap();
+    let lane = ("Orders".to_owned(), 2);
+    let mut owner = old
+        .acquire(&request(1), &lane, queue, &local, 0)
+        .await
+        .unwrap()
+        .into_session();
+    let unused = Bytes::from_static(b"orphan");
+    let key = ObjectRef::new(ObjectKind::CommitLog, 0, 6, &unused)
+        .unwrap()
+        .key(queue, 1);
+    backend.put_if_absent(&request(1), &key, unused).await.unwrap();
+    let mut worker = CleanupWorker::default();
+    let gc = GcConfig {
+        dry_run: false,
+        grace_ms: MAX_READER_LIFETIME.as_millis() as u64,
+        ..GcConfig::default()
+    };
+    worker.sweep(&request(1), &mut owner, &gc, &[]).await.unwrap();
+    tokio::time::advance(MAX_READER_LIFETIME).await;
+    backend.inject(Operation::DeleteBatch, Fault::TimeoutBefore);
+    assert!(worker.sweep(&request(1), &mut owner, &gc, &[]).await.is_err());
+    assert!(owner.publication().deletion().is_some());
+
+    let mut takeover = mirror(backend, 2);
+    takeover.config.policy_epoch = 2;
+    assert_eq!(
+        takeover.pump(&request(2), &local, 2, 1).await,
+        Err(MirrorError::Unavailable)
+    );
+    tokio::time::advance(MAX_READER_LIFETIME).await;
+    takeover.pump(&request(2), &local, 2, 2).await.unwrap();
+    let cache = takeover.store.rebuild(&request(2), &[queue]).await.unwrap();
+    let current = cache.get(queue).unwrap();
+    assert!(current.deletion().is_none());
+    assert_eq!(current.checkpoint().policy_epoch, 2);
+    assert_eq!(current.checkpoint().visible_queue_offset, 801);
 }

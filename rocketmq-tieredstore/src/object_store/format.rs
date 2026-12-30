@@ -336,12 +336,22 @@ impl QueueCheckpointV1 {
 
 record!(QueueCheckpointV1, b"TCP1", 1024 * 1024);
 
+/// A durable pointer to the next immutable deletion batch. Retention allows
+/// suffix appends while old readers finish. A sweep briefly fences new writes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum DeletionV1 {
+    Retention(Digest),
+    Sweep(Digest),
+}
+
 /// The sole mutable record. Only a conditional write may select a checkpoint.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CurrentV1 {
     pub queue: QueueId,
     pub writer_epoch: u64,
     pub checkpoint: Digest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletion: Option<DeletionV1>,
 }
 
 impl CurrentV1 {
@@ -360,6 +370,7 @@ impl CurrentV1 {
             queue: snapshot.queue,
             writer_epoch: snapshot.writer_epoch,
             checkpoint: Digest::of(&snapshot.encode()?),
+            deletion: None,
         })
     }
 

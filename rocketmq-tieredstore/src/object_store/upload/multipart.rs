@@ -91,19 +91,9 @@ async fn abort_previous<B: CloudObjectBackend>(
     key: &str,
     object: ObjectRef,
 ) -> Result<(), UploadError> {
-    let head = match backend.head(ctx, journal).await {
-        Err(error) if error.kind == Kind::NotFound => return Ok(()),
-        result => result?,
+    let Some(old) = read_journal(backend, ctx, journal).await? else {
+        return Ok(());
     };
-    if head.size > MAX_JOURNAL {
-        return Err(MetadataError::Corrupt(FormatError::TooLarge).into());
-    }
-    let bytes = backend.get_range(ctx, journal, 0..head.size).await?;
-    if head.checksum.is_some_and(|hash| hash != Digest::of(&bytes)) {
-        return Err(MetadataError::Corrupt(FormatError::DigestMismatch).into());
-    }
-    let old: Journal =
-        serde_json::from_slice(&bytes).map_err(|_| MetadataError::Corrupt(FormatError::InvalidEncoding))?;
     if old.key != key
         || old.checksum != object.sha256
         || old.size != object.size
@@ -111,7 +101,7 @@ async fn abort_previous<B: CloudObjectBackend>(
     {
         return Err(MetadataError::Corrupt(FormatError::WrongObject).into());
     }
-    backend.abort_multipart(ctx, &old.into_upload()).await?;
+    backend.abort_multipart(ctx, &old).await?;
     clear(backend, ctx, journal).await
 }
 
@@ -182,4 +172,25 @@ pub(super) async fn put<B: CloudObjectBackend>(
         return Err(MetadataError::MissingObject.into());
     }
     clear(&backend, ctx, &journal).await
+}
+
+pub(in crate::object_store) async fn read_journal<B: CloudObjectBackend>(
+    backend: &B,
+    ctx: &RequestContext,
+    journal: &str,
+) -> Result<Option<MultipartUpload>, MetadataError> {
+    let head = match backend.head(ctx, journal).await {
+        Err(error) if error.kind == Kind::NotFound => return Ok(None),
+        result => result?,
+    };
+    if head.size > MAX_JOURNAL {
+        return Err(MetadataError::Corrupt(FormatError::TooLarge));
+    }
+    let bytes = backend.get_range(ctx, journal, 0..head.size).await?;
+    if head.checksum.is_some_and(|hash| hash != Digest::of(&bytes)) {
+        return Err(MetadataError::Corrupt(FormatError::DigestMismatch));
+    }
+    let old: Journal =
+        serde_json::from_slice(&bytes).map_err(|_| MetadataError::Corrupt(FormatError::InvalidEncoding))?;
+    Ok(Some(old.into_upload()))
 }
