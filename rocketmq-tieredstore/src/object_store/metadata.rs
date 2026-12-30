@@ -1,0 +1,381 @@
+// Copyright 2023 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The only mutable object for a queue is CURRENT. Neither a local cache nor
+//! the existence of a checkpoint is evidence that it was published.
+
+mod recovery;
+#[cfg(test)]
+mod tests;
+
+use std::fmt;
+use std::sync::Arc;
+
+use bytes::Bytes;
+
+use super::backend::{CloudObjectBackend, CloudStoreError, CloudStoreErrorKind as Kind, ObjectVersion, RequestContext};
+use super::{check_publication_support, CurrentV1, Digest, FormatError, QueueCheckpointV1, QueueId};
+pub use recovery::MetadataCache;
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum MetadataError {
+    /// The caller's proposed checkpoint violates the queue contract.
+    Invalid(FormatError),
+    /// A published or content-addressed object failed verification.
+    Corrupt(FormatError),
+    /// CURRENT or its chain named an absent object.
+    MissingObject,
+    /// Another update won the same precondition. Refresh before recomputing.
+    Conflict,
+    /// A different writer owns this queue or source generation.
+    Fenced,
+    /// Provider errors retain their kind, including timeout and cancellation.
+    Backend(Box<CloudStoreError>),
+}
+
+impl fmt::Display for MetadataError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(reason) => write!(f, "invalid proposed checkpoint ({reason})"),
+            Self::Corrupt(reason) => write!(f, "corrupt remote metadata ({reason})"),
+            Self::MissingObject => f.write_str("published object missing"),
+            Self::Conflict => f.write_str("queue publication conflict"),
+            Self::Fenced => f.write_str("queue owner fenced"),
+            Self::Backend(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for MetadataError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Invalid(error) | Self::Corrupt(error) => Some(error),
+            Self::Backend(error) => Some(error.as_ref()),
+            Self::MissingObject | Self::Conflict | Self::Fenced => None,
+        }
+    }
+}
+
+impl From<CloudStoreError> for MetadataError {
+    fn from(error: CloudStoreError) -> Self {
+        match error.kind {
+            Kind::NotFound => Self::MissingObject,
+            Kind::ChecksumMismatch => Self::Corrupt(FormatError::DigestMismatch),
+            Kind::Corruption => Self::Corrupt(FormatError::InvalidEncoding),
+            Kind::Conflict | Kind::PreconditionFailed => Self::Conflict,
+            Kind::Fenced => Self::Fenced,
+            Kind::Authentication
+            | Kind::PermissionDenied
+            | Kind::Throttled
+            | Kind::Timeout
+            | Kind::Cancelled
+            | Kind::Network
+            | Kind::ServiceUnavailable
+            | Kind::InvalidRequest
+            | Kind::InvalidRange
+            | Kind::QuotaExceeded
+            | Kind::Unsupported => Self::Backend(Box::new(error)),
+        }
+    }
+}
+
+/// A verified snapshot bound to its opaque CURRENT precondition. Callers
+/// cannot change the checkpoint while keeping another snapshot's token.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct Publication {
+    checkpoint: Arc<QueueCheckpointV1>,
+    digest: Digest,
+    version: ObjectVersion,
+}
+
+impl Publication {
+    pub fn checkpoint(&self) -> &QueueCheckpointV1 {
+        &self.checkpoint
+    }
+
+    pub fn digest(&self) -> Digest {
+        self.digest
+    }
+
+    /// Start a new proposal from the exact persisted bytes, even if the
+    /// checkpoint contains forward-compatible fields unknown to this reader.
+    pub fn successor(&self) -> QueueCheckpointV1 {
+        let mut next = self.checkpoint.as_ref().clone();
+        next.previous = Some(self.digest);
+        next
+    }
+}
+
+/// Conditional, per-queue metadata operations. Use a fresh request context
+/// to reload CURRENT after a write whose deadline expired before reconciliation.
+#[trait_variant::make(Send)]
+pub trait TieredRemoteMetadataStore: Sync {
+    /// Returns None only if the queue has no CURRENT.
+    ///
+    /// # Errors
+    /// Reports provider failures, a concurrent pointer change or damaged metadata.
+    async fn load(&self, ctx: &RequestContext, queue: QueueId) -> Result<Option<Publication>, MetadataError>;
+
+    /// Use None to create a queue or a prior publication to replace CURRENT.
+    ///
+    /// # Errors
+    /// Fails on broken lineage, invalid data, ownership loss, a competing
+    /// publication or an unconfirmed provider operation.
+    async fn publish(
+        &self,
+        ctx: &RequestContext,
+        prior: Option<&Publication>,
+        next: &QueueCheckpointV1,
+    ) -> Result<Publication, MetadataError>;
+}
+
+#[derive(Clone)]
+pub struct ObjectMetadataStore<B> {
+    backend: B,
+}
+
+impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
+    /// # Errors
+    /// Both atomic creation and conditional replacement are mandatory.
+    pub fn new(backend: B) -> Result<Self, MetadataError> {
+        let caps = backend.capabilities();
+        check_publication_support(caps.put_if_absent, caps.compare_and_swap).map_err(MetadataError::Invalid)?;
+        Ok(Self { backend })
+    }
+
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+
+    // HEAD may omit a digest. Hash the bytes independently and never use an
+    // ETag as a checksum. Bound the GET even if an object has a malicious size.
+    async fn immutable(
+        &self,
+        ctx: &RequestContext,
+        key: &str,
+        digest: Digest,
+        limit: usize,
+    ) -> Result<Bytes, MetadataError> {
+        let head = self.backend.head(ctx, key).await?;
+        if head.size > limit as u64 {
+            return Err(MetadataError::Corrupt(FormatError::TooLarge));
+        }
+        if head.checksum.is_some_and(|actual| actual != digest) {
+            return Err(MetadataError::Corrupt(FormatError::DigestMismatch));
+        }
+        let bytes = self
+            .backend
+            .get_range(&ctx.clone().with_checksum(digest), key, 0..head.size)
+            .await?;
+        if bytes.len() as u64 != head.size || Digest::of(&bytes) != digest {
+            return Err(MetadataError::Corrupt(FormatError::DigestMismatch));
+        }
+        Ok(bytes)
+    }
+
+    async fn create_checkpoint(
+        &self,
+        ctx: &RequestContext,
+        pointer: CurrentV1,
+        bytes: Bytes,
+    ) -> Result<(), MetadataError> {
+        let key = pointer.checkpoint_key();
+        let put = ctx.clone().with_checksum(pointer.checkpoint);
+        match self.backend.put_if_absent(&put, &key, bytes).await {
+            Ok(_) => Ok(()),
+            Err(error) if ambiguous(error.kind) => {
+                match self
+                    .immutable(ctx, &key, pointer.checkpoint, QueueCheckpointV1::MAX_BYTES)
+                    .await
+                {
+                    Ok(_) => Ok(()),
+                    Err(MetadataError::MissingObject) => Err(error.into()),
+                    Err(other) => Err(other),
+                }
+            }
+            Err(error) if error.kind == Kind::Conflict => Err(MetadataError::Corrupt(FormatError::DigestMismatch)),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    // One read after an uncertain conditional write, never an unconditional
+    // replacement or a retry against the winner's new version.
+    async fn reconcile(
+        &self,
+        ctx: &RequestContext,
+        next: &QueueCheckpointV1,
+        digest: Digest,
+        error: CloudStoreError,
+    ) -> Result<Publication, MetadataError> {
+        let observed = self.load(ctx, next.queue).await?;
+        if let Some(actual) = &observed {
+            if actual.digest == digest {
+                return Ok(actual.clone());
+            }
+            if fenced_by(next, actual.checkpoint()) {
+                return Err(MetadataError::Fenced);
+            }
+        }
+        if ambiguous(error.kind) && observed.as_ref().map(Publication::digest) == next.previous {
+            return Err(error.into());
+        }
+        Err(MetadataError::Conflict)
+    }
+}
+
+fn ambiguous(kind: Kind) -> bool {
+    matches!(kind, Kind::Timeout | Kind::Network | Kind::ServiceUnavailable)
+}
+
+fn fenced_by(proposed: &QueueCheckpointV1, actual: &QueueCheckpointV1) -> bool {
+    proposed.writer_epoch < actual.writer_epoch
+        || (proposed.writer_epoch == actual.writer_epoch && proposed.writer_id != actual.writer_id)
+        || proposed.source_epoch < actual.source_epoch
+}
+
+fn check_lineage(previous: &QueueCheckpointV1, next: &QueueCheckpointV1) -> Result<(), MetadataError> {
+    if previous.queue != next.queue {
+        return Err(MetadataError::Invalid(FormatError::InvalidIdentity));
+    }
+    if fenced_by(next, previous) {
+        return Err(MetadataError::Fenced);
+    }
+    let policy_changed =
+        previous.profile.data_scope != next.profile.data_scope || previous.policy_sha256 != next.policy_sha256;
+    if previous.profile.storage_format != next.profile.storage_format
+        || previous.profile.upload_mode != next.profile.upload_mode
+        || next.policy_epoch < previous.policy_epoch
+        || (policy_changed && next.policy_epoch == previous.policy_epoch)
+    {
+        return Err(MetadataError::Invalid(FormatError::Conflict));
+    }
+    // Start a new source namespace with an empty publication, before any
+    // physical offsets or object references from the new log can be used.
+    if next.source_epoch != previous.source_epoch {
+        if !next.manifests.is_empty() || next.index_generation.is_some() {
+            return Err(MetadataError::Invalid(FormatError::WrongObject));
+        }
+        return Ok(());
+    }
+    if next.visible_queue_offset < previous.visible_queue_offset
+        || next.source_commit_log_offset < previous.source_commit_log_offset
+    {
+        return Err(MetadataError::Invalid(FormatError::InvalidRange));
+    }
+    // Expiry may remove a prefix and backfill may prepend one. Overlapping
+    // historical records cannot be replaced in place.
+    let retained = previous.manifests.iter().filter(|m| m.end > next.min_queue_offset);
+    let overlap = next
+        .manifests
+        .iter()
+        .filter(|m| m.end > previous.min_queue_offset && m.start < previous.visible_queue_offset);
+    if !retained.eq(overlap) {
+        return Err(MetadataError::Invalid(FormatError::Conflict));
+    }
+    Ok(())
+}
+
+impl<B: CloudObjectBackend> TieredRemoteMetadataStore for ObjectMetadataStore<B> {
+    async fn load(&self, parent: &RequestContext, queue: QueueId) -> Result<Option<Publication>, MetadataError> {
+        queue.validate().map_err(MetadataError::Invalid)?;
+        let ctx = RequestContext {
+            expected_checksum: None,
+            ..parent.clone()
+        };
+        let key = queue.current_key();
+        let before = match self.backend.head(&ctx, &key).await {
+            Err(error) if error.kind == Kind::NotFound => return Ok(None),
+            result => result?,
+        };
+        if before.size > CurrentV1::MAX_BYTES as u64 {
+            return Err(MetadataError::Corrupt(FormatError::TooLarge));
+        }
+        // The range operation does not return a version. Bracket it with
+        // HEADs so that a concurrent update cannot pair old bytes with a new token.
+        let read = self.backend.get_range(&ctx, &key, 0..before.size).await;
+        let after = self.backend.head(&ctx, &key).await?;
+        if before.version != after.version {
+            return Err(MetadataError::Conflict);
+        }
+        let bytes = read?;
+        if bytes.len() as u64 != before.size || before.checksum.is_some_and(|hash| hash != Digest::of(&bytes)) {
+            return Err(MetadataError::Corrupt(FormatError::DigestMismatch));
+        }
+        let pointer = CurrentV1::decode(&bytes).map_err(MetadataError::Corrupt)?;
+        if pointer.queue != queue {
+            return Err(MetadataError::Corrupt(FormatError::WrongObject));
+        }
+        let raw = self
+            .immutable(
+                &ctx,
+                &pointer.checkpoint_key(),
+                pointer.checkpoint,
+                QueueCheckpointV1::MAX_BYTES,
+            )
+            .await?;
+        let checkpoint = pointer.resolve(queue, &raw).map_err(MetadataError::Corrupt)?;
+        Ok(Some(Publication {
+            checkpoint: Arc::new(checkpoint),
+            digest: pointer.checkpoint,
+            version: before.version,
+        }))
+    }
+
+    async fn publish(
+        &self,
+        parent: &RequestContext,
+        prior: Option<&Publication>,
+        next: &QueueCheckpointV1,
+    ) -> Result<Publication, MetadataError> {
+        if parent.writer_epoch != next.writer_epoch {
+            return Err(MetadataError::Fenced);
+        }
+        if next.previous != prior.map(Publication::digest) {
+            return Err(MetadataError::Conflict);
+        }
+        let bytes = next.encode().map_err(MetadataError::Invalid)?;
+        if let Some(old) = prior {
+            check_lineage(old.checkpoint(), next)?;
+        }
+        let ctx = RequestContext {
+            expected_checksum: None,
+            ..parent.clone()
+        };
+        self.verify_additions(&ctx, prior, next).await?;
+        let pointer = CurrentV1 {
+            queue: next.queue,
+            writer_epoch: next.writer_epoch,
+            checkpoint: Digest::of(&bytes),
+        };
+        self.create_checkpoint(&ctx, pointer, Bytes::from(bytes)).await?;
+        let key = next.queue.current_key();
+        let body = Bytes::from(pointer.encode().map_err(MetadataError::Invalid)?);
+        let request = ctx.clone().with_checksum(Digest::of(&body));
+        let write = match prior {
+            Some(old) => self.backend.compare_and_swap(&request, &key, &old.version, body).await,
+            None => self.backend.put_if_absent(&request, &key, body).await,
+        };
+        match write {
+            Ok(version) => Ok(Publication {
+                checkpoint: Arc::new(next.clone()),
+                version,
+                digest: pointer.checkpoint,
+            }),
+            Err(error) if ambiguous(error.kind) || matches!(error.kind, Kind::Conflict | Kind::PreconditionFailed) => {
+                self.reconcile(&ctx, next, pointer.checkpoint, error).await
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+}
