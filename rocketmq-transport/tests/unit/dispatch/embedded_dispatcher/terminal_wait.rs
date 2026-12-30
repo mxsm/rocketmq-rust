@@ -305,11 +305,11 @@ async fn terminal_wait_deadline_closes_the_committed_registry_entry_and_releases
 
     let id = observer.registered_id().await;
     wait_until_active(&registry, id).await;
-    let outcome = dispatch
+    let terminal_wait_result = dispatch
         .await
         .expect("terminal deadline join")
         .expect("terminal deadline is a normal outcome");
-    assert!(matches!(outcome, EmbeddedDispatchResult::DeadlineExceeded));
+    assert!(matches!(terminal_wait_result, EmbeddedDispatchResult::DeadlineExceeded));
     assert_released(&fixture, controller.as_ref(), &admission, &registry);
     fixture.shutdown().await;
 }
