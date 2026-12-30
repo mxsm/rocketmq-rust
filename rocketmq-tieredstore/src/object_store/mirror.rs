@@ -337,6 +337,44 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         self.config.writer_epoch
     }
 
+    /// Sample locally available but unpublished messages and the latest GC
+    /// inventory. Unavailable or retired source queues contribute no backlog.
+    /// The health and coverage reports remain authoritative for missing input.
+    pub fn sample_metrics(&self, source: &dyn LocalQueueSource) {
+        let mut backlog = 0_u64;
+        for (lane, _) in &self.lanes {
+            let progress = {
+                let state = self.status.state.read();
+                if state.retired.contains(&lane.0) {
+                    continue;
+                }
+                state.published.get(lane).copied()
+            };
+            let Some(range) = source.queue_range(&lane.0, lane.1) else {
+                continue;
+            };
+            let (Ok(min), Ok(end)) = (u64::try_from(range.min_offset), u64::try_from(range.max_offset)) else {
+                continue;
+            };
+            let live = end.saturating_sub(progress.map_or(min, |p| p.next.max(min)));
+            let history = progress.map_or(0, |p| {
+                p.target.map_or(0, |t| {
+                    let from = min.max(t.requested).max(t.retention_floor.unwrap_or(0));
+                    p.first.min(end).saturating_sub(from)
+                })
+            });
+            backlog = backlog.saturating_add(live).saturating_add(history);
+        }
+        let orphans = self
+            .cleanup
+            .values()
+            .filter_map(CleanupSchedule::report)
+            .fold(0_u64, |total, report| total.saturating_add(report.candidates as u64));
+        self.store
+            .backend()
+            .record_event(super::backend::ObjectStoreEvent::Inventory { backlog, orphans });
+    }
+
     pub fn cleanup_report(&self, topic: &str, id: i32) -> Option<&GcReport> {
         self.cleanup
             .get(&(topic.to_owned(), id))

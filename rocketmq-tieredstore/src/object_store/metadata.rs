@@ -432,5 +432,6 @@ impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
             }
             Err(error) => Err(error.into()),
         }
+        .inspect(|_| self.backend.record_event(super::backend::ObjectStoreEvent::Published))
     }
 }

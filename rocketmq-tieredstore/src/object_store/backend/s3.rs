@@ -21,7 +21,13 @@
 //! the bucket to expire abandoned multipart uploads.
 
 mod limits;
+mod metrics;
 mod multipart;
+#[cfg(test)]
+mod rotation;
+mod startup;
+pub use metrics::{ObjectStorageMetrics, ObjectStorageSnapshot, OperationCounts};
+pub use startup::{S3StartupError, StartupCheck};
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +43,7 @@ use url::Url;
 
 use self::limits::Limits;
 use self::multipart::Uploads;
+use super::super::s3_config::S3Encryption;
 use super::CloudStoreErrorKind as Kind;
 use super::{
     Call, CloudObjectBackend, CloudStoreError, DeleteBatchResult, Digest, ListPage, MultipartUpload,
@@ -64,6 +71,9 @@ pub struct S3Config {
     /// Combined data budget for in-flight requests and buffered multipart writers.
     /// Half is reserved for each, with at least two 16 MiB parts in each half.
     pub max_inflight_bytes: usize,
+    pub role_arn: Option<String>,
+    pub encryption: S3Encryption,
+    pub kms_key_id: Option<String>,
     credentials: Option<Credentials>,
 }
 
@@ -82,6 +92,9 @@ impl S3Config {
             addressing: AddressingStyle::Path,
             max_requests: 16,
             max_inflight_bytes: 128 * 1024 * 1024,
+            role_arn: None,
+            encryption: S3Encryption::BucketDefault,
+            kms_key_id: None,
             credentials: None,
         }
     }
@@ -129,6 +142,21 @@ impl S3Config {
         if self.addressing == AddressingStyle::VirtualHost {
             builder = builder.enable_virtual_host_style();
         }
+        if let Some(role) = self.role_arn.as_deref() {
+            if !role.starts_with("arn:") || !role.contains(":role/") || !role.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(S3ConfigError::InvalidRole);
+            }
+            builder = builder.role_arn(role);
+        }
+        builder = match (self.encryption, self.kms_key_id.as_deref()) {
+            (S3Encryption::BucketDefault, None) => builder,
+            (S3Encryption::SseS3, None) => builder.server_side_encryption_with_s3_key(),
+            (S3Encryption::SseKms, None) => builder.server_side_encryption_with_aws_managed_kms_key(),
+            (S3Encryption::SseKms, Some(key)) if !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()) => {
+                builder.server_side_encryption_with_customer_managed_kms_key(key)
+            }
+            _ => return Err(S3ConfigError::InvalidEncryption),
+        };
         if let Some(credentials) = self.credentials {
             if credentials.access_key_id.trim().is_empty() || credentials.secret_access_key.trim().is_empty() {
                 return Err(S3ConfigError::IncompleteCredentials);
@@ -150,6 +178,8 @@ impl S3Config {
 pub enum S3ConfigError {
     InvalidEndpoint,
     InvalidLimits,
+    InvalidRole,
+    InvalidEncryption,
     MissingBucketOrRegion,
     IncompleteCredentials,
     OperatorConstruction,
@@ -211,6 +241,10 @@ fn translate(call: Call<'_>, error: opendal::Error) -> CloudStoreError {
 }
 
 impl S3Backend {
+    pub fn metrics(&self) -> &ObjectStorageMetrics {
+        &self.limits.metrics
+    }
+
     /// Build an operator without issuing a request. OpenDAL 0.60 forwards both
     /// preconditions to PutObject and CompleteMultipartUpload.
     ///
@@ -312,6 +346,20 @@ impl S3Backend {
 }
 
 impl CloudObjectBackend for S3Backend {
+    fn record_event(&self, event: super::ObjectStoreEvent) {
+        use super::ObjectStoreEvent;
+        let metrics = self.metrics();
+        match event {
+            ObjectStoreEvent::Published => metrics.record_publication(),
+            ObjectStoreEvent::Fenced => metrics.record_fenced(),
+            ObjectStoreEvent::CacheHit => metrics.record_cache_hit(),
+            ObjectStoreEvent::Inventory { backlog, orphans } => {
+                metrics.set_backlog(backlog);
+                metrics.set_orphans(orphans);
+            }
+        }
+    }
+
     fn capabilities(&self) -> ObjectBackendCapabilities {
         ObjectBackendCapabilities {
             put_if_absent: true,

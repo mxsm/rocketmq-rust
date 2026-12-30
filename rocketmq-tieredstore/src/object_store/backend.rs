@@ -186,6 +186,15 @@ pub struct ListPage {
     pub next: Option<String>,
 }
 
+/// Protocol events carry only aggregate counts. Backends may opt into recording them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ObjectStoreEvent {
+    Published,
+    Fenced,
+    CacheHit,
+    Inventory { backlog: u64, orphans: u64 },
+}
+
 /// Bounded object operations. Implementations must reject unsupported conditional writes
 /// and advertise their absence. An unconditional overwrite is never a valid fallback.
 ///
@@ -196,6 +205,9 @@ pub struct ListPage {
 /// only. Visibility and recovery depend exclusively on the published pointer.
 #[trait_variant::make(Send)]
 pub trait CloudObjectBackend: Sync + Clone + 'static {
+    /// A nonblocking diagnostic hook. It must never perform I/O.
+    fn record_event(&self, _event: ObjectStoreEvent) {}
+
     fn capabilities(&self) -> ObjectBackendCapabilities;
 
     async fn head(&self, ctx: &RequestContext, key: &str) -> Result<ObjectMetadata, CloudStoreError>;

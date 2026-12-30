@@ -100,6 +100,7 @@ impl<B: CloudObjectBackend> WriterSession<B> {
                 if ctx.writer_epoch < active.writer_epoch
                     || (ctx.writer_epoch == active.writer_epoch && writer.digest() != active.writer_id)
                 {
+                    store.backend().record_event(super::backend::ObjectStoreEvent::Fenced);
                     return Err(MetadataError::Fenced);
                 }
                 if ctx.writer_epoch == active.writer_epoch {
@@ -136,7 +137,12 @@ impl<B: CloudObjectBackend> WriterSession<B> {
     }
 
     pub fn fence(&mut self) {
-        self.state = WriterState::Fenced;
+        if self.state != WriterState::Fenced {
+            self.store
+                .backend()
+                .record_event(super::backend::ObjectStoreEvent::Fenced);
+            self.state = WriterState::Fenced;
+        }
     }
 
     pub fn publication(&self) -> &Publication {

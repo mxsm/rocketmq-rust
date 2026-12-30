@@ -273,3 +273,42 @@ async fn takeover_resumes_an_interrupted_sweep_before_upgrading_policy() {
     assert_eq!(current.checkpoint().policy_epoch, 2);
     assert_eq!(current.checkpoint().visible_queue_offset, 801);
 }
+
+#[cfg(feature = "tiered-s3")]
+#[tokio::test]
+async fn inventory_gauge_tracks_unpublished_local_messages_and_expiry_without_network_io() {
+    use crate::object_store::backend::s3::{S3Backend, S3Config};
+    let mut client = S3Config::new("test".to_owned(), "us-east-1".to_owned());
+    client.endpoint = Some("http://127.0.0.1:9".to_owned());
+    let backend = S3Backend::new(client).unwrap();
+    let mirror = ObjectMirror::new(backend.clone(), "east", "broker-a", config(1), ChunkConfig::default()).unwrap();
+    let local = Local(7_000_128);
+    let backlog = || {
+        mirror.sample_metrics(&local);
+        let metrics = backend.metrics().snapshot();
+        assert!(metrics.requests.iter().all(|op| op.attempts == 0));
+        metrics.backlog_messages
+    };
+    assert_eq!(backlog(), 1);
+    let lane = ("Orders".to_owned(), 2);
+    let mut progress = RemoteProgress {
+        target: Some(CoverageTarget {
+            requested: 800,
+            barrier: 801,
+            can_complete: true,
+            retention_floor: None,
+        }),
+        first: 801,
+        next: 801,
+        source_end: local.0,
+        error: None,
+    };
+    mirror.status.state.write().published.insert(lane.clone(), progress);
+    assert_eq!(backlog(), 1);
+    progress.target.as_mut().unwrap().retention_floor = Some(801);
+    mirror.status.state.write().published.insert(lane, progress);
+    assert_eq!(backlog(), 0);
+    mirror.status.state.write().published.clear();
+    mirror.status.retire("Orders");
+    assert_eq!(backlog(), 0);
+}

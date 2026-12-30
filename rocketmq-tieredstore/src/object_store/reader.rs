@@ -474,6 +474,9 @@ impl<B: CloudObjectBackend> ObjectReader<B> {
             self.max_bytes,
         ) {
             self.hits.fetch_add(messages.len() as u64, Ordering::Relaxed);
+            self.store
+                .backend()
+                .record_event(super::backend::ObjectStoreEvent::CacheHit);
             return Ok(messages);
         }
         let mut at = offset;
