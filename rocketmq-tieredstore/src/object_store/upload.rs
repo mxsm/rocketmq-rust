@@ -15,6 +15,7 @@
 //! Per-queue Java V1 publication. The dispatcher owns the uploader and polls
 //! its deadline. Only an acknowledged CURRENT moves the durable watermark.
 
+pub mod handoff;
 mod index;
 pub(super) mod multipart;
 mod prepend;
@@ -464,6 +465,14 @@ async fn compact<B: CloudObjectBackend>(
     ctx: &RequestContext,
     next: &mut QueueCheckpointV1,
 ) -> Result<(), UploadError> {
+    compact_with_backend(owner.store().backend(), ctx, next).await
+}
+
+async fn compact_with_backend<B: CloudObjectBackend>(
+    backend: &B,
+    ctx: &RequestContext,
+    next: &mut QueueCheckpointV1,
+) -> Result<(), UploadError> {
     while let Some(start) = next.manifests.len().checked_sub(ManifestPageV1::WIDTH) {
         let tail = &next.manifests[start..];
         let kind = tail[0].kind;
@@ -481,7 +490,7 @@ async fn compact<B: CloudObjectBackend>(
             level,
             children: tail.to_vec(),
         };
-        let entry = write_page(owner, ctx, &page).await?;
+        let entry = store_page(backend, ctx, &page).await?;
         next.manifests.truncate(start);
         next.manifests.push(entry);
     }
@@ -493,14 +502,20 @@ async fn write_page<B: CloudObjectBackend>(
     ctx: &RequestContext,
     page: &ManifestPageV1,
 ) -> Result<ObjectRef, UploadError> {
+    store_page(owner.store().backend(), ctx, page).await
+}
+
+async fn store_page<B: CloudObjectBackend>(
+    backend: &B,
+    ctx: &RequestContext,
+    page: &ManifestPageV1,
+) -> Result<ObjectRef, UploadError> {
     let bytes = Bytes::from(page.encode()?);
     let start = page.children.first().ok_or(UploadError::Position)?.start;
     let end = page.children.last().ok_or(UploadError::Position)?.end;
     let entry = ObjectRef::new(ObjectKind::ManifestPage(page.level), start, end, &bytes)?;
     let key = entry.key(page.queue, page.source_epoch);
-    owner
-        .store()
-        .backend()
+    backend
         .put_if_absent(&ctx.clone().with_checksum(entry.sha256), &key, bytes)
         .await?;
     Ok(entry)

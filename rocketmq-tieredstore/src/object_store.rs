@@ -23,6 +23,7 @@ pub mod fencing;
 mod format;
 pub mod upload;
 pub use format::ManifestPageV1;
+pub use upload::handoff;
 pub mod metadata;
 pub mod mirror;
 pub mod policy;
