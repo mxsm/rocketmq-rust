@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(auth):** Clarify that the locks in `AuthenticationMetadataManagerImpl` protect the optional provider handles, so user changes hold read locks and only replacing or shutting down a provider takes a write lock ([#16513](https://github.com/mxsm/rocketmq-rust/issues/16513)).
 - **docs(client):** Clarify when `PullOptions` validates Classic Pull parameters: `Self::new` validates initial values, builder methods change them without revalidating, and `Self::validate` and request preparation check the final values ([#16509](https://github.com/mxsm/rocketmq-rust/issues/16509)).
 - **docs(store):** Describe how `MessageStoreEngine::get_data` appends CommitLog bytes to `byte_buffer` from a mapped file in the local file store and leaves the buffer unchanged when returning `false` ([#16508](https://github.com/mxsm/rocketmq-rust/issues/16508)).
 - **docs(store):** Document when `HAClient::get_master_address` can return an empty string: `DefaultHAClient` does so when the address is unset or its lock is busy, and `AutoSwitchHAClient` falls back to its delegate when its local address is unavailable ([#16420](https://github.com/mxsm/rocketmq-rust/issues/16420)).
