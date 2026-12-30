@@ -243,8 +243,8 @@ fn executor_with_limits(
     (runtime, controller, executor)
 }
 
-fn is_submitted(outcome: &DeferredResumeSubmissionResult) -> bool {
-    matches!(outcome, DeferredResumeSubmissionResult::Submitted(_))
+fn is_submitted(resume_submission_result: &DeferredResumeSubmissionResult) -> bool {
+    matches!(resume_submission_result, DeferredResumeSubmissionResult::Submitted(_))
 }
 
 #[test]
