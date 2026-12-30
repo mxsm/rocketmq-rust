@@ -138,11 +138,13 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
     /// Returns an error if the sealed-file limit prevents further staging,
     /// rotation, encoding or local file operations fail, or the builder makes
     /// no progress.
-    pub(crate) async fn append_group(&self, group: &IndexGroup<'_>, cursor: &mut usize) -> Result<(), StoreError> {
-        // Key splitting and deduplication do not need the active lock. Preparing
-        // the borrowed records outside it keeps lookups from waiting on them.
-        let records = group.prepare();
-        self.stage_group(group, &records, cursor, MAX_SEALED_FILES).await
+    pub(crate) async fn append_group(
+        &self,
+        group: &IndexGroup<'_>,
+        records: &[IndexRecordRef<'_>],
+        cursor: &mut usize,
+    ) -> Result<(), StoreError> {
+        self.stage_group(group, records, cursor, MAX_SEALED_FILES).await
     }
 
     /// Recovery and fixtures run before the publisher and must stage every entry.
@@ -512,8 +514,14 @@ impl<'a> IndexGroup<'a> {
         self.entries().collect()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.entries().next().is_none()
+    #[cfg(test)]
+    pub(crate) fn prepare_with(&self, mut on_record: impl FnMut()) -> Vec<IndexRecordRef<'a>> {
+        let mut records = Vec::new();
+        for record in self.entries() {
+            on_record();
+            records.push(record);
+        }
+        records
     }
 
     fn messages_len(&self) -> usize {

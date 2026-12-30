@@ -175,10 +175,8 @@ fn index_frame_matches_full_parse_and_rejects_every_invalid_record() {
     bad_magic[4..8].copy_from_slice(&0x1234_i32.to_be_bytes());
     cases.push(bad_magic);
     for case in cases {
-        let full = parse_frame(&case).is_ok();
-        let index = parse_index_frame(&case).is_ok();
-        assert_eq!(index, full);
-        assert!(!full || index);
+        assert!(parse_frame(&case).is_err());
+        assert!(parse_index_frame(&case).is_err());
     }
 }
 

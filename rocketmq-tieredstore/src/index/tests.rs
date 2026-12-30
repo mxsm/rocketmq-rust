@@ -151,9 +151,10 @@ async fn shared_key_group_writes_the_same_index_records_as_copied_entries() -> R
         offset += 8;
     }
     let group = IndexGroup::new("Topic", 0, 0, &messages, &keys);
+    let records = group.prepare();
     let mut cursor = 0;
     WRITES.set(0);
-    grouped.append_group(&group, &mut cursor).await?;
+    grouped.append_group(&group, &records, &mut cursor).await?;
     assert_eq!((cursor, WRITES.replace(0)), (entries.len(), 2));
     WRITES.set(0);
     copied.append(&entries, &mut 0).await?;
@@ -212,7 +213,7 @@ async fn many_distinct_keys_stay_byte_compatible_and_allow_concurrent_lookups() 
     };
     let mut cursor = 0;
     grouped
-        .append_group(&group, &mut cursor)
+        .append_group(&group, &prepared, &mut cursor)
         .await
         .expect("a multi-key group stages while lookups wait");
     assert_eq!(cursor, entries.len());
@@ -257,24 +258,25 @@ async fn partially_staged_group_retries_from_its_cursor() -> Result<(), StoreErr
         })
         .collect();
     let group = IndexGroup::new("Topic", 0, 0, &messages, &shared);
-    let total = group.prepare().len();
+    let prepared = group.prepare();
+    let total = prepared.len();
     let mut cursor = 0;
     let error = index
-        .append_group(&group, &mut cursor)
+        .append_group(&group, &prepared, &mut cursor)
         .await
         .expect_err("the first staging stops at the sealed-file limit");
     assert_eq!(error.descriptor(), &rocketmq_error::STORAGE_UNAVAILABLE);
     assert!(cursor > 0 && cursor < total);
     for _ in 0..8 {
         index.seal_due(|| true).await.expect("sealing waiting files succeeds");
-        match index.append_group(&group, &mut cursor).await {
+        match index.append_group(&group, &prepared, &mut cursor).await {
             Ok(()) => break,
             Err(error) => assert_eq!(error.descriptor(), &rocketmq_error::STORAGE_UNAVAILABLE),
         }
     }
     assert_eq!(cursor, total);
     index.seal_due(|| true).await.expect("the final waiting files seal");
-    let expected = group.prepare();
+    let expected = prepared;
     for key in ["0000", "0003", "uniq-0", "uniq-3"] {
         let entries = index.query("Topic", key, 16, 0, i64::MAX).await?;
         let wanted = expected.iter().filter(|record| record.key == key).count();
@@ -324,8 +326,9 @@ async fn waiting_file_is_completed_after_a_crash_and_matches_the_old_layout() ->
         })
         .collect();
     let group = IndexGroup::new("Topic", 0, 0, &messages, &keys);
+    let records = group.prepare();
     let mut cursor = 0;
-    index.append_group(&group, &mut cursor).await?;
+    index.append_group(&group, &records, &mut cursor).await?;
     assert_eq!(cursor, items.len());
     let local = index.path.with_file_name(format!("{SEALED_PREFIX}{:020}", 1));
     assert!(local.exists(), "a group that exactly fills the file rotates now");

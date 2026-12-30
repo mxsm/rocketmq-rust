@@ -88,11 +88,15 @@ impl LocalKeyText {
     }
 
     /// Releases the text and its allocation.
-    pub fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         *self = Self::new();
     }
 
-    pub fn truncate(&mut self, len: usize) {
+    /// Rolls back to a previously saved length of this same buffer.
+    ///
+    /// `len` must come from an earlier [`Self::len`] of this buffer, so it is
+    /// always a valid UTF-8 boundary. Other values may panic or do nothing.
+    pub(crate) fn truncate(&mut self, len: usize) {
         if len <= self.text.len() {
             self.text.truncate(len);
         }
@@ -130,7 +134,9 @@ pub trait LocalRecordReader {
     /// Appends the record to `log` and returns its index fields with key ranges in `keys`.
     /// Returns None if local retention removed the record.
     ///
-    /// The caller discards whatever a missing or rejected record left in `log` and `keys`.
+    /// Both buffers are append-only: the caller discards whatever a missing or
+    /// rejected record left in `log` and rolls `keys` back to the length it
+    /// returned before the read.
     fn append_index(
         &mut self,
         unit: &LocalCqUnit,
