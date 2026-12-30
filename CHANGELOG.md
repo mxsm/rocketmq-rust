@@ -262,6 +262,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(client):** Report the first broker error when every broker queried by the admin key or unique key lookup fails ([#16584](https://github.com/mxsm/rocketmq-rust/issues/16584)).
 - **fix(client):** Return the first broker error when every attempted message query fails instead of reporting that no messages matched ([#16501](https://github.com/mxsm/rocketmq-rust/issues/16501)).
 - **fix(client):** Catch unwinding panics from Push queue listeners so the shared rebalance task can continue ([#16471](https://github.com/mxsm/rocketmq-rust/issues/16471)).
+- **fix(client):** Keep checking other LitePull topics for queue changes when one topic cannot be fetched ([#16600](https://github.com/mxsm/rocketmq-rust/issues/16600)).
 - **fix(client):** Reject invalid LitePull assignment filters before replacing the current tag expression ([#16446](https://github.com/mxsm/rocketmq-rust/issues/16446)).
 - **fix(client):** Retry a failed LitePull offset lookup before choosing a starting position for a queue without a stored offset ([#16080](https://github.com/mxsm/rocketmq-rust/issues/16080)).
 - **fix(client):** Validate Classic Pull timeouts in whole milliseconds so they stay positive and long polls outlast broker suspension ([#16391](https://github.com/mxsm/rocketmq-rust/issues/16391)).
