@@ -76,6 +76,8 @@ pub enum ObjectKind {
     ConsumeQueue,
     Index,
     Manifest,
+    /// A bounded directory of complete subtrees. Leaves have height zero.
+    ManifestPage(u8),
 }
 
 impl ObjectKind {
@@ -85,6 +87,7 @@ impl ObjectKind {
             Self::ConsumeQueue => "consumequeue",
             Self::Index => "index",
             Self::Manifest => "manifests",
+            Self::ManifestPage(_) => "pages",
         }
     }
 }
@@ -124,6 +127,9 @@ impl ObjectRef {
             ObjectKind::CommitLog => len == self.size,
             ObjectKind::ConsumeQueue => len.checked_mul(20) == Some(self.size),
             ObjectKind::Manifest => self.size <= ChunkManifestV1::MAX_BYTES as u64,
+            ObjectKind::ManifestPage(level) => {
+                (1..=12).contains(&level) && self.size <= ManifestPageV1::MAX_BYTES as u64
+            }
             ObjectKind::Index => true,
         };
         if !valid {
@@ -163,7 +169,12 @@ pub struct ChunkV1 {
     pub commit_log: ObjectRef,
     pub consume_queue: ObjectRef,
     pub first_timestamp_ms: u64,
+    /// Maximum observed store time, including records before a clock rollback.
     pub last_timestamp_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commit_log_pages: Vec<Digest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consume_queue_pages: Vec<Digest>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -171,6 +182,8 @@ pub struct ChunkManifestV1 {
     pub queue: QueueId,
     pub source_epoch: u64,
     pub chunks: Vec<ChunkV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<ObjectRef>,
 }
 
 impl ChunkManifestV1 {
@@ -188,10 +201,37 @@ impl ChunkManifestV1 {
             if cl.kind != ObjectKind::CommitLog || cq.kind != ObjectKind::ConsumeQueue {
                 return Err(FormatError::WrongObject);
             }
+            for (pages, size, unit) in [
+                (&chunk.commit_log_pages, cl.size, super::upload::COMMIT_LOG_PAGE_BYTES),
+                (
+                    &chunk.consume_queue_pages,
+                    cq.size,
+                    super::upload::CONSUME_QUEUE_PAGE_BYTES,
+                ),
+            ] {
+                if !pages.is_empty() && pages.len() as u64 != size.div_ceil(unit as u64) {
+                    return Err(FormatError::InvalidRange);
+                }
+            }
             if expected.is_some_and(|ends| ends != (cl.start, cq.start)) {
                 return Err(FormatError::InvalidRange);
             }
             expected = Some((cl.end, cq.end));
+        }
+        if let Some(index) = self.index {
+            index.validate()?;
+            if index.kind != ObjectKind::Index
+                || self
+                    .chunks
+                    .first()
+                    .is_none_or(|first| index.start != first.consume_queue.start)
+                || self
+                    .chunks
+                    .last()
+                    .is_none_or(|last| index.end != last.consume_queue.end)
+            {
+                return Err(FormatError::InvalidRange);
+            }
         }
         Ok(())
     }
@@ -243,7 +283,7 @@ impl QueueCheckpointV1 {
         let mut cursor = self.min_queue_offset;
         for entry in &self.manifests {
             entry.validate()?;
-            if entry.kind != ObjectKind::Manifest || entry.start != cursor {
+            if !matches!(entry.kind, ObjectKind::Manifest | ObjectKind::ManifestPage(_)) || entry.start != cursor {
                 return Err(FormatError::InvalidRange);
             }
             cursor = entry.end;
@@ -270,9 +310,14 @@ impl QueueCheckpointV1 {
     /// Rejects foreign queues, stale epochs, corrupted bytes and incorrect ranges.
     pub fn resolve_manifest(&self, reference: &ObjectRef, bytes: &[u8]) -> Result<ChunkManifestV1, FormatError> {
         self.validate()?;
-        if !self.manifests.contains(reference) {
+        if reference.kind != ObjectKind::Manifest || !self.manifests.contains(reference) {
             return Err(FormatError::WrongObject);
         }
+        self.decode_leaf(reference, bytes)
+    }
+
+    // The caller has already verified reachability through the page chain.
+    pub(super) fn decode_leaf(&self, reference: &ObjectRef, bytes: &[u8]) -> Result<ChunkManifestV1, FormatError> {
         reference.verify(bytes)?;
         let manifest = ChunkManifestV1::decode(bytes)?;
         if manifest.queue != self.queue
@@ -337,3 +382,40 @@ impl CurrentV1 {
 }
 
 record!(CurrentV1, b"TCU1", 4096);
+
+/// A full page represents exactly 32 children at the next lower level.
+/// The height bound prevents a malicious object from causing unbounded descent.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ManifestPageV1 {
+    pub queue: QueueId,
+    pub source_epoch: u64,
+    pub level: u8,
+    pub children: Vec<ObjectRef>,
+}
+
+impl ManifestPageV1 {
+    pub const WIDTH: usize = 32;
+
+    fn validate(&self) -> Result<(), FormatError> {
+        self.queue.validate()?;
+        if self.source_epoch == 0 || !(1..=12).contains(&self.level) || self.children.len() != Self::WIDTH {
+            return Err(FormatError::InvalidIdentity);
+        }
+        let kind = if self.level == 1 {
+            ObjectKind::Manifest
+        } else {
+            ObjectKind::ManifestPage(self.level - 1)
+        };
+        let mut end = None;
+        for child in &self.children {
+            child.validate()?;
+            if child.kind != kind || end.is_some_and(|offset| child.start != offset) {
+                return Err(FormatError::InvalidRange);
+            }
+            end = Some(child.end);
+        }
+        Ok(())
+    }
+}
+
+record!(ManifestPageV1, b"TMP1", 16 * 1024);

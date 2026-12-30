@@ -15,6 +15,7 @@
 //! The only mutable object for a queue is CURRENT. Neither a local cache nor
 //! the existence of a checkpoint is evidence that it was published.
 
+mod pages;
 mod recovery;
 #[cfg(test)]
 mod tests;
@@ -23,6 +24,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
 use super::backend::{CloudObjectBackend, CloudStoreError, CloudStoreErrorKind as Kind, ObjectVersion, RequestContext};
 use super::{check_publication_support, CurrentV1, Digest, FormatError, QueueCheckpointV1, QueueId};
@@ -143,6 +145,8 @@ pub trait TieredRemoteMetadataStore: Sync {
 #[derive(Clone)]
 pub struct ObjectMetadataStore<B> {
     backend: B,
+    // Fixed shards bound memory even when a large number of queues comes and goes.
+    leases: Arc<[Arc<RwLock<()>>; 64]>,
 }
 
 impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
@@ -151,7 +155,21 @@ impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
     pub fn new(backend: B) -> Result<Self, MetadataError> {
         let caps = backend.capabilities();
         check_publication_support(caps.put_if_absent, caps.compare_and_swap).map_err(MetadataError::Invalid)?;
-        Ok(Self { backend })
+        Ok(Self {
+            backend,
+            leases: Arc::new(std::array::from_fn(|_| Arc::new(RwLock::new(())))),
+        })
+    }
+
+    pub(super) fn lease(&self, queue: QueueId) -> Arc<RwLock<()>> {
+        let shard = queue.topic_id.wrapping_mul(31).wrapping_add(u64::from(queue.queue_id)) % 64;
+        self.leases[shard as usize].clone()
+    }
+
+    /// Enter before loading CURRENT and hold through the final data read.
+    /// All local readers and deletion workers must use clones of one store.
+    pub async fn acquire_reader(&self, queue: QueueId) -> OwnedRwLockReadGuard<()> {
+        self.lease(queue).read_owned().await
     }
 
     pub fn backend(&self) -> &B {
@@ -273,16 +291,7 @@ fn check_lineage(previous: &QueueCheckpointV1, next: &QueueCheckpointV1) -> Resu
     {
         return Err(MetadataError::Invalid(FormatError::InvalidRange));
     }
-    // Expiry may remove a prefix and backfill may prepend one. Overlapping
-    // historical records cannot be replaced in place.
-    let retained = previous.manifests.iter().filter(|m| m.end > next.min_queue_offset);
-    let overlap = next
-        .manifests
-        .iter()
-        .filter(|m| m.end > previous.min_queue_offset && m.start < previous.visible_queue_offset);
-    if !retained.eq(overlap) {
-        return Err(MetadataError::Invalid(FormatError::Conflict));
-    }
+    // Immutable overlap is verified during page traversal before publication.
     Ok(())
 }
 
