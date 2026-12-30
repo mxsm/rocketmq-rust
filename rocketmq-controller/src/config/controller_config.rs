@@ -128,9 +128,9 @@ pub struct ControllerConfig {
     /// If both are empty, it uses `controller/node-<node_id>` under `rocketmq_home`.
     pub controller_store_path: String,
 
-    /// Max retry count for electing master when failed because of network or system error
-    ///
-    /// Default: 3
+    /// Maximum number of master election attempts after a broker becomes inactive,
+    /// including the first attempt. Defaults to 3. A successful election ends the
+    /// loop early.
     pub elect_master_max_retry_count: u32,
 
     /// Whether the controller can elect a master which is not in the syncStateSet
@@ -434,7 +434,7 @@ impl ControllerConfig {
         self
     }
 
-    /// Set elect master max retry count
+    /// Sets the total election attempt limit, including the first attempt.
     pub fn with_elect_master_max_retry_count(mut self, count: u32) -> Self {
         self.elect_master_max_retry_count = count;
         self
