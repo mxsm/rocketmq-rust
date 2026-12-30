@@ -78,6 +78,7 @@ impl AsyncRetryTarget {
 pub(super) struct SendResultSource<'a> {
     pub(super) outgoing: &'a Outgoing,
     pub(super) namespace: Option<&'a CheetahString>,
+    pub(super) vip_channel_enabled: bool,
 }
 
 /// IDs that remain available after the async send releases the caller's message.

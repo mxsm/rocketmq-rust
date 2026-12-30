@@ -647,7 +647,7 @@ impl DefaultMQProducerImpl {
         let Some(mut broker_addr) = broker_addr else {
             return Err(RetryInput::RouteUnavailable);
         };
-        broker_addr = mix_all::broker_vip_channel(runtime.client_config.vip_channel_enabled, broker_addr.as_str());
+        broker_addr = mix_all::broker_vip_channel(plan.vip_channel_enabled, broker_addr.as_str());
 
         let namespace = runtime.client_config.resolved_namespace();
         let is_transaction_prepared = plan.sys_flag & MessageSysFlag::TRANSACTION_PREPARED_TYPE != 0;

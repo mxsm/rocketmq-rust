@@ -23,6 +23,7 @@ pub(crate) struct SendPlan {
     pub(crate) body: Bytes,
     pub(crate) request_code: RequestCode,
     pub(crate) result_namespace: Option<CheetahString>,
+    pub(crate) vip_channel_enabled: bool,
     topic: CheetahString,
     flag: i32,
     pub(super) sys_flag: i32,
@@ -191,6 +192,8 @@ impl DefaultMQProducerImpl {
             body,
             request_code,
             topic: message.topic().clone(),
+            // The client retains its startup settings while the producer can change its VIP channel.
+            vip_channel_enabled: runtime.client_config.vip_channel_enabled,
             // A shared client may belong to a different producer. Keep this send's namespace across retries.
             result_namespace: namespace
                 .filter(|ns| !ns.is_empty())

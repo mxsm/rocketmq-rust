@@ -47,6 +47,7 @@ impl MQClientAPIImpl {
         let source = SendResultSource {
             outgoing: msg,
             namespace: plan.result_namespace.as_ref(),
+            vip_channel_enabled: plan.vip_channel_enabled,
         };
         match communication_mode {
             CommunicationMode::Sync => {
@@ -197,7 +198,6 @@ impl MQClientAPIImpl {
 
         // Clone all necessary data for background task
         let remoting_client = self.remoting_client.clone();
-        let client_config = self.client_config.clone();
         let callback_executor = self.callback_executor.clone();
         let current_addr = addr.clone();
         let current_broker_name = broker_name.clone();
@@ -224,7 +224,7 @@ impl MQClientAPIImpl {
 
         Self::send_message_async_impl(
             remoting_client,
-            client_config,
+            source.vip_channel_enabled,
             callback_executor,
             mq_fault_strategy,
             current_addr,
@@ -253,7 +253,7 @@ impl MQClientAPIImpl {
     )]
     pub(super) async fn send_message_async_impl(
         remoting_client: Arc<RemotingClient<ClientRemotingProcessor>>,
-        client_config: Arc<ClientConfig>,
+        vip_channel_enabled: bool,
         callback_executor: ClientCallbackExecutor,
         mq_fault_strategy: MQFaultStrategy,
         mut current_addr: CheetahString,
@@ -340,7 +340,7 @@ impl MQClientAPIImpl {
                     &mut current_addr,
                     &mut current_broker_name,
                     &mut context_data,
-                    client_config.vip_channel_enabled,
+                    vip_channel_enabled,
                 ) {
                     Self::finish_async_retry_failure(error, &callback_executor, &send_callback, &context_data).await;
                     return;
