@@ -211,9 +211,13 @@ impl RebalanceService {
     ///
     /// # Arguments
     ///
-    /// * `config` - `RebalanceConfig` to validate before storing; if validation fails, a warning
-    ///   is logged and the entire config is replaced with `RebalanceConfig::default()`,
-    ///   discarding valid fields on the rejected value
+    /// * `config` - `RebalanceConfig` to validate before storing. Both `wait_interval_ms` and
+    ///   `min_interval_ms` must be positive (`> 0`), and `min_interval_ms` must be less than or
+    ///   equal to `wait_interval_ms` (`min_interval_ms <= wait_interval_ms`). For example, both
+    ///   intervals equal to 1 ms are valid, whereas a zero interval or a `min_interval_ms`
+    ///   exceeding `wait_interval_ms` triggers the fallback. If validation fails, a warning is
+    ///   logged and the entire supplied configuration is replaced with
+    ///   `RebalanceConfig::default()`, discarding otherwise valid fields on the rejected value.
     /// * `client_metrics` - Recorder owned by the same client runtime
     pub fn with_config(mut config: RebalanceConfig, client_metrics: ClientMetrics) -> Self {
         if let Err(e) = config.validate() {
