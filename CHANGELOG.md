@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store):** Document that `MappedFile::get_mapped_byte_buffer_access_count_since_last_swap` resets after a successful swap or forced cleanup of an expired retired generation, while stale cleanup leaves the count unchanged ([#16609](https://github.com/mxsm/rocketmq-rust/issues/16609)).
 - **docs(namesrv):** Clarify that `BrokerLiveTable::get_stale_version_brokers` returns every broker whose data version differs from the expected one, including newer versions ([#16545](https://github.com/mxsm/rocketmq-rust/issues/16545)).
 - **docs(store):** Clarify `HAService::join_master` behavior and `# Errors` conditions between `DefaultHAService` (returns `Ok(())` without modifying replication or logs) and `AutoSwitchHAService` ([#16522](https://github.com/mxsm/rocketmq-rust/issues/16522)).
 - **docs(namesrv):** Clarify the average name-lookup cost, cluster and address scans, and broker-data cloning in `BrokerAddrTable` ([#16528](https://github.com/mxsm/rocketmq-rust/issues/16528)).

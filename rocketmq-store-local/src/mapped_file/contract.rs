@@ -511,14 +511,15 @@ pub trait MappedFile {
     /// updates it after each successful swap. A rejected swap leaves it unchanged.
     fn get_recent_swap_map_time(&self) -> i64;
 
-    /// Gets the access count of the mapped byte buffer since the last swap.
+    /// Returns the current mapped-buffer access count.
     ///
-    /// This method returns the number of times the mapped byte buffer has been accessed since the
-    /// last swap operation. This can be useful for understanding the usage pattern of the
-    /// mapped file.
+    /// `DefaultMappedFile` resets the counter after a successful swap. Forced cleanup
+    /// also resets it when it removes at least one expired observation of a retired
+    /// generation. A stale cleanup request leaves the count unchanged.
     ///
     /// # Returns
-    /// An `i64` representing the number of accesses to the mapped byte buffer since the last swap.
+    /// An `i64` representing the current number of accesses to the mapped byte buffer since its
+    /// most recent reset.
     fn get_mapped_byte_buffer_access_count_since_last_swap(&self) -> i64;
 
     /// Requests that the mapped file be renamed for deletion.
