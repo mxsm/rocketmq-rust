@@ -33,10 +33,10 @@ struct TargetedRouteFixture {
 
 impl TargetedRouteFixture {
     async fn start() -> Self {
-        Self::start_with_hook(None).await
+        Self::start_with_hook(None, false).await
     }
 
-    async fn start_with_hook(hook: Option<Arc<dyn SendMessageHook>>) -> Self {
+    async fn start_with_hook(hook: Option<Arc<dyn SendMessageHook>>, vip_channel_enabled: bool) -> Self {
         let server_runtime = RuntimeContext::from_current("targeted-producer-route-test");
         let processor = Arc::new(ProducerRoutePreparationProcessor::default());
         let server = SessionTransportServer::bind(
@@ -57,7 +57,7 @@ impl TargetedRouteFixture {
 
         let runtime = test_runtime();
         let config = ClientConfig {
-            vip_channel_enabled: false,
+            vip_channel_enabled,
             ..ClientConfig::default()
         };
         let instance = MQClientInstance::new_arc(
@@ -519,7 +519,9 @@ async fn async_retry_switches_the_serialized_route_before_delivering_to_the_seco
     use rocketmq_protocol::protocol::header::message_operation_header::TopicRequestHeaderTrait;
 
     let hook = Arc::new(RetryRouteHook::default());
-    let fixture = TargetedRouteFixture::start_with_hook(Some(hook.clone())).await;
+    let fixture = TargetedRouteFixture::start_with_hook(Some(hook.clone()), true).await;
+    // The client was started with VIP enabled, but both attempts must use the producer's current setting.
+    fixture.producer.set_send_message_with_vip_channel(false);
     let second_processor = Arc::new(ProducerRoutePreparationProcessor::default());
     let second_server = SessionTransportServer::bind(
         fixture.server_runtime.service_context("second-broker"),
