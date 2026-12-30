@@ -622,23 +622,20 @@ where
         &self,
         topic: &str,
         queue_id: i32,
-        mut offset: u64,
-        messages: &[crate::dispatcher::local_source::LocalMessage],
+        offset: u64,
+        messages: &[crate::dispatcher::local_source::LocalIndexMessage],
+        keys: &crate::dispatcher::local_source::LocalKeyText,
         indexed: &mut usize,
     ) -> Result<(), StoreError> {
-        let mut entries = Vec::with_capacity(messages.len());
-        for message in messages {
-            crate::index::collect(&mut entries, topic, queue_id, offset, message);
-            offset += message.unit.size as u64;
-        }
-        if entries.is_empty() {
+        let group = crate::index::IndexGroup::new(topic, queue_id, offset, messages, keys);
+        if group.is_empty() {
             return Ok(());
         }
         let _shared = self
             .index_updates
             .try_read()
             .map_err(|_| crate::error::unavailable(StoreOperation::AppendDerived))?;
-        self.index.append(&entries, indexed).await
+        self.index.append_group(&group, indexed).await
     }
 
     pub async fn query_index_entries(

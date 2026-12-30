@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::dispatcher::local_source::{LocalCqUnit, LocalIndexMessage, LocalKeyText};
 use crate::file::index_file_segment::codec::{item_base_position, HEADER_SIZE};
 use crate::{IndexFileSegment, MemoryProvider, PosixProvider, TieredMetadataStore};
 use std::time::Duration;
@@ -88,6 +89,79 @@ fn a_group_costs_two_writes_and_recovery_rebuilds_its_slots() -> Result<(), Stor
     let checked = Builder::restore(&index.path)?.unwrap();
     assert_eq!(checked.header.occupied_slot_count, 4097);
     assert_eq!(checked.header.item_count, 4099);
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_key_group_writes_the_same_index_records_as_copied_entries() -> Result<(), StoreError> {
+    use super::builder::WRITES;
+
+    let root = TempDir::new().unwrap();
+    let grouped = fixture(&root, 512, 1024);
+    let copied_root = TempDir::new().unwrap();
+    let copied = fixture(&copied_root, 512, 1024);
+    let mut keys = LocalKeyText::new();
+    let messages: Vec<_> = (0..8)
+        .map(|i| {
+            let keys_span = keys.push(&format!("key-{i} shared"));
+            let uniq_span = keys.push(&format!("uniq-{i}"));
+            LocalIndexMessage {
+                unit: LocalCqUnit {
+                    queue_offset: i,
+                    commit_log_offset: i * 8,
+                    size: 8,
+                    tags_code: 0,
+                },
+                store_timestamp: (i + 1) * 1000,
+                keys: Some(keys_span),
+                uniq_key: Some(uniq_span),
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut entries = Vec::new();
+    let mut offset = 0u64;
+    for i in 0..8 {
+        entries.push(TieredIndexEntry {
+            topic: "Topic".into(),
+            key: format!("key-{i}"),
+            queue_id: 0,
+            queue_offset: i,
+            commit_log_offset: offset,
+            message_size: 8,
+            store_timestamp: (i + 1) * 1000,
+        });
+        entries.push(TieredIndexEntry {
+            topic: "Topic".into(),
+            key: "shared".into(),
+            queue_id: 0,
+            queue_offset: i,
+            commit_log_offset: offset,
+            message_size: 8,
+            store_timestamp: (i + 1) * 1000,
+        });
+        entries.push(TieredIndexEntry {
+            topic: "Topic".into(),
+            key: format!("uniq-{i}"),
+            queue_id: 0,
+            queue_offset: i,
+            commit_log_offset: offset,
+            message_size: 8,
+            store_timestamp: (i + 1) * 1000,
+        });
+        offset += 8;
+    }
+    let group = IndexGroup::new("Topic", 0, 0, &messages, &keys);
+    let mut cursor = 0;
+    WRITES.set(0);
+    grouped.append_group(&group, &mut cursor).await?;
+    assert_eq!((cursor, WRITES.replace(0)), (entries.len(), 2));
+    WRITES.set(0);
+    copied.append(&entries, &mut 0).await?;
+    assert_eq!(WRITES.replace(0), 2);
+    assert_eq!(
+        std::fs::read(&grouped.path).unwrap(),
+        std::fs::read(&copied.path).unwrap()
+    );
     Ok(())
 }
 

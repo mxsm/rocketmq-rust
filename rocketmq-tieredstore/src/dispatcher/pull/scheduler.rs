@@ -27,11 +27,15 @@ use super::group_commit::GroupCommit;
 use super::lineage;
 use super::watermark::{Shard, Watermark};
 use super::{Context, QueueState};
-use crate::dispatcher::local_source::LocalMessage;
+use crate::dispatcher::local_source::LocalIndexMessage;
 use crate::file::{TieredFlatFile, CONSUME_QUEUE_UNIT_SIZE};
 use crate::provider::TieredStoreProvider;
 
 const RECHECK: Duration = Duration::from_millis(10);
+/// Initial pause while a queue waits for the local flush. Each empty check
+/// doubles it up to `MAX_CONFIRMATION_RECHECK`, because flushes are far apart.
+const CONFIRMATION_RECHECK: Duration = Duration::from_millis(10);
+const MAX_CONFIRMATION_RECHECK: Duration = Duration::from_millis(80);
 
 #[cfg(test)]
 thread_local! {
@@ -65,7 +69,7 @@ impl CopyLag {
         &mut self,
         ctx: &Context<P>,
         signal: &Watermark,
-        message: &LocalMessage,
+        message: &LocalIndexMessage,
         local_max: i64,
     ) -> Result<Option<Instant>, StoreError> {
         let now = Instant::now();
@@ -141,6 +145,7 @@ struct Queue<P: TieredStoreProvider> {
     // First blocked queue offset and its exclusive physical end. Never
     // retain a mapped CQ page or message while waiting for local durability.
     unconfirmed: Option<(i64, i64)>,
+    confirmation_delay: Duration,
 }
 
 fn invalid() -> StoreError {
@@ -255,6 +260,7 @@ impl<P: TieredStoreProvider> Queue<P> {
             self.lag = (config.copy_lag_millis > 0).then(|| Box::new(CopyLag::new()));
             self.initial = None;
             self.gaps = 0;
+            self.confirmation_delay = CONFIRMATION_RECHECK;
         }
         let deadline = self.batch.deadline(config.group_commit_timeout);
         if self.batch.sealed() || (self.batch.len() > 0 && (draining || deadline.is_some_and(|t| t <= Instant::now())))
@@ -359,6 +365,7 @@ impl<P: TieredStoreProvider> Queue<P> {
                 return Ok(Some(self.confirmation_retry(config.group_commit_timeout)));
             }
             self.unconfirmed = None;
+            self.confirmation_delay = CONFIRMATION_RECHECK;
         }
         let units = ctx.source.read_units(topic, id, cursor, limit)?;
         if units.is_empty() {
@@ -446,6 +453,7 @@ impl<P: TieredStoreProvider> Queue<P> {
                     .ok_or_else(invalid)?;
                 if physical_end > upload_limit {
                     self.unconfirmed = Some((unit.queue_offset, physical_end));
+                    self.reset_confirmation_delay();
                     return Ok(Some(self.confirmation_retry(config.group_commit_timeout)));
                 }
                 let size = unit.size as usize;
@@ -537,9 +545,16 @@ impl<P: TieredStoreProvider> Queue<P> {
         Ok(deadline)
     }
 
-    fn confirmation_retry(&self, timeout: Duration) -> Instant {
-        let check = Instant::now() + RECHECK;
+    /// Pauses grow while the same unconfirmed head keeps failing. The wait is
+    /// cleared as soon as the head is confirmed or changes.
+    fn confirmation_retry(&mut self, timeout: Duration) -> Instant {
+        let check = Instant::now() + self.confirmation_delay;
+        self.confirmation_delay = (self.confirmation_delay * 2).min(MAX_CONFIRMATION_RECHECK);
         self.batch.deadline(timeout).map_or(check, |due| due.min(check))
+    }
+
+    fn reset_confirmation_delay(&mut self) {
+        self.confirmation_delay = CONFIRMATION_RECHECK;
     }
 
     async fn drive(&mut self, ctx: &Context<P>, draining: bool) {
@@ -554,6 +569,7 @@ impl<P: TieredStoreProvider> Queue<P> {
             self.generation = Weak::new();
             self.next_read = None;
             self.unconfirmed = None;
+            self.reset_confirmation_delay();
             self.due = Some(now);
             *self.signal.state.write() = QueueState::Healthy;
         }
@@ -653,6 +669,7 @@ impl<P: TieredStoreProvider> Schedule<P> {
                 due: None,
                 next_read: None,
                 unconfirmed: None,
+                confirmation_delay: CONFIRMATION_RECHECK,
             }));
     }
 

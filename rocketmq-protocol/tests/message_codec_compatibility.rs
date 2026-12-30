@@ -116,6 +116,73 @@ fn index_timestamp_reads_one_record_without_validating_property_text() {
 }
 
 #[test]
+fn index_frame_matches_full_parse_and_rejects_every_invalid_record() {
+    use rocketmq_protocol::message::frame::{parse_frame, parse_index_frame};
+
+    let valid = Bytes::from(frozen_message_frame().to_vec());
+    let (layout, meta) = parse_frame(&valid).unwrap();
+    let index = parse_index_frame(&valid).unwrap();
+    assert_eq!(
+        (
+            index.store_size,
+            index.commit_log_offset,
+            index.store_timestamp,
+            index.properties
+        ),
+        (
+            meta.store_size,
+            meta.commit_log_offset,
+            meta.store_timestamp,
+            layout.properties
+        )
+    );
+    for record in [
+        message_frame(MESSAGE_MAGIC_CODE_V2, 0, 0, b"body", &[b't'; 300], b"key\x01\xff\x02"),
+        message_frame(MESSAGE_MAGIC_CODE, 0, 0, b"body", b"topic", b""),
+    ] {
+        let (layout, meta) = parse_frame(&record).unwrap();
+        let index = parse_index_frame(&record).unwrap();
+        assert_eq!(
+            (
+                index.store_size,
+                index.commit_log_offset,
+                index.store_timestamp,
+                index.properties
+            ),
+            (
+                meta.store_size,
+                meta.commit_log_offset,
+                meta.store_timestamp,
+                layout.properties
+            )
+        );
+    }
+    let mut cases = vec![
+        valid[..valid.len() - 1].to_vec(),
+        Bytes::from([valid.as_ref(), valid.as_ref()].concat()).to_vec(),
+    ];
+    for (at, value) in [(52, 65_536_i32), (68, -1_i32)] {
+        let mut bad = valid.to_vec();
+        bad[at..at + 4].copy_from_slice(&value.to_be_bytes());
+        cases.push(bad);
+    }
+    let mut bad_props = valid.to_vec();
+    let length_offset = bad_props.len() - b"k\x01value\x02".len() - 2;
+    let len = i16::from_be_bytes([bad_props[length_offset], bad_props[length_offset + 1]]);
+    bad_props[length_offset..length_offset + 2].copy_from_slice(&(len + 1).to_be_bytes());
+    cases.push(bad_props);
+    let mut bad_magic = valid.to_vec();
+    bad_magic[4..8].copy_from_slice(&0x1234_i32.to_be_bytes());
+    cases.push(bad_magic);
+    for case in cases {
+        let full = parse_frame(&case).is_ok();
+        let index = parse_index_frame(&case).is_ok();
+        assert_eq!(index, full);
+        assert!(!full || index);
+    }
+}
+
+#[test]
 fn rejects_truncated_frame() {
     let input = frozen_message_frame().slice(..24);
     assert!(FrameView::parse(&input).is_err());

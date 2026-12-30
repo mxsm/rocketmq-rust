@@ -21,7 +21,7 @@ use rocketmq_store_api::{StoreError, StoreOperation};
 use tokio::time::Instant;
 
 use crate::config::TieredStoreConfig;
-use crate::dispatcher::local_source::{LocalCqUnit, LocalMessage, LocalRecordReader};
+use crate::dispatcher::local_source::{LocalCqUnit, LocalIndexMessage, LocalKeyText, LocalRecordReader};
 use crate::file::{TieredFlatFile, TieredFlatFileStore, CONSUME_QUEUE_UNIT_SIZE};
 use crate::provider::TieredStoreProvider;
 
@@ -42,8 +42,11 @@ pub(super) struct GroupCommit {
     bytes: usize,
     oldest: Option<Instant>,
     // Index fields only. The records follow each other in `log`, whose length
-    // equals `bytes` until the group is sealed.
-    messages: Vec<LocalMessage>,
+    // equals `bytes` until the group is sealed. The key values of every record
+    // live in one shared text.
+    messages: Vec<LocalIndexMessage>,
+    keys: LocalKeyText,
+    key_mark: usize,
     log: BytesMut,
     pending: Option<BatchWrite>,
     indexed: usize,
@@ -74,6 +77,8 @@ impl GroupCommit {
             bytes: 0,
             oldest: None,
             messages: Vec::new(),
+            keys: LocalKeyText::new(),
+            key_mark: 0,
             log: BytesMut::new(),
             pending: None,
             indexed: 0,
@@ -121,9 +126,11 @@ impl GroupCommit {
     pub fn release(&mut self, size: usize) {
         self.bytes -= size;
         self.used.fetch_sub(size, Ordering::AcqRel);
+        self.keys.truncate(self.key_mark);
         if self.bytes == 0 {
             // An idle or waiting queue keeps no buffer.
             self.log = BytesMut::new();
+            self.keys.clear();
         } else {
             self.log.truncate(self.bytes);
         }
@@ -139,8 +146,9 @@ impl GroupCommit {
         &mut self,
         reader: &mut dyn LocalRecordReader,
         unit: &LocalCqUnit,
-    ) -> Result<Option<LocalMessage>, StoreError> {
-        reader.append(unit, &mut self.log)
+    ) -> Result<Option<LocalIndexMessage>, StoreError> {
+        self.key_mark = self.keys.len();
+        reader.append_index(unit, &mut self.log, &mut self.keys)
     }
 
     /// The bytes read since the last `push`.
@@ -149,7 +157,7 @@ impl GroupCommit {
         self.log.get(start..).unwrap_or_default()
     }
 
-    pub fn push(&mut self, message: LocalMessage) {
+    pub fn push(&mut self, message: LocalIndexMessage) {
         self.oldest.get_or_insert_with(Instant::now);
         self.messages.push(message);
     }
@@ -211,6 +219,7 @@ impl GroupCommit {
                     signal.queue_id,
                     write.log_start,
                     &self.messages,
+                    &self.keys,
                     &mut self.indexed,
                 )
                 .await?;
@@ -220,6 +229,7 @@ impl GroupCommit {
         }
         self.indexed = 0;
         self.messages.clear();
+        self.keys.clear();
         self.pending = None;
         self.oldest = None;
         self.release(self.bytes);
