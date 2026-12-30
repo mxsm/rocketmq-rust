@@ -206,11 +206,14 @@ impl RebalanceService {
         Self::with_config(RebalanceConfig::from_env(), client_metrics)
     }
 
-    /// Create a new RebalanceService with custom configuration.
+    /// Create a new RebalanceService with a validated custom configuration, falling back to
+    /// `RebalanceConfig::default()` if validation fails.
     ///
     /// # Arguments
     ///
-    /// * `config` - RebalanceConfig to use
+    /// * `config` - `RebalanceConfig` to validate before storing; if validation fails, a warning
+    ///   is logged and the entire config is replaced with `RebalanceConfig::default()`,
+    ///   discarding valid fields on the rejected value
     /// * `client_metrics` - Recorder owned by the same client runtime
     pub fn with_config(mut config: RebalanceConfig, client_metrics: ClientMetrics) -> Self {
         if let Err(e) = config.validate() {
