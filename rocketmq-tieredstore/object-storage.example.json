@@ -1,0 +1,23 @@
+{
+  "storageLevel": "notInDisk",
+  "storageProviderId": "posix",
+  "objectStorage": {
+    "s3": {
+      "bucket": "tiered-test",
+      "region": "us-east-1",
+      "endpoint": "http://127.0.0.1:9000",
+      "pathStyle": true,
+      "encryption": "BUCKET_DEFAULT",
+      "maxRequests": 16,
+      "maxInflightBytes": 134217728
+    },
+    "topics": {
+      "Orders": { "topicId": 9, "queues": 4 }
+    },
+    "writerEpoch": 1,
+    "sourceEpoch": 1,
+    "policyEpoch": 1,
+    "dataScope": "JAVA_COMPATIBLE",
+    "backfill": { "mode": "LOCAL_RETAINED" }
+  }
+}

@@ -61,15 +61,12 @@ pub(super) fn managed(queue: QueueId, key: &str) -> bool {
     let Some(path) = key.strip_prefix(&queue.prefix()) else {
         return false;
     };
-    let number = |s: &str| {
-        s.len() == 20 && s.bytes().all(|c| c.is_ascii_digit()) && s.parse::<u64>().is_ok()
-    };
+    let number = |s: &str| s.len() == 20 && s.bytes().all(|c| c.is_ascii_digit()) && s.parse::<u64>().is_ok();
     let parts: Vec<_> = path.split('/').collect();
     match parts.as_slice() {
         ["checkpoints" | "tombstones", hash] => hash.parse::<Digest>().is_ok(),
         ["uploads", epoch, hash] => number(epoch) && hash.parse::<Digest>().is_ok(),
-        ["sources", epoch, "commitlog" | "consumequeue" | "index" | "manifests" | "pages", suffix] =>
-        {
+        ["sources", epoch, "commitlog" | "consumequeue" | "index" | "manifests" | "pages", suffix] => {
             let extent: Vec<_> = suffix.split('-').collect();
             matches!(extent.as_slice(), [start, end, hash]
                 if number(epoch) && number(start) && number(end) && start < end && hash.parse::<Digest>().is_ok())
@@ -78,11 +75,7 @@ pub(super) fn managed(queue: QueueId, key: &str) -> bool {
     }
 }
 
-fn validate_upload(
-    queue: QueueId,
-    journal: &str,
-    upload: &MultipartUpload,
-) -> Result<(), MetadataError> {
+fn validate_upload(queue: QueueId, journal: &str, upload: &MultipartUpload) -> Result<(), MetadataError> {
     let expected = format!(
         "{}uploads/{:020}/{}",
         queue.prefix(),
@@ -90,9 +83,7 @@ fn validate_upload(
         Digest::of(upload.key.as_bytes())
     );
     if expected != journal
-        || !upload
-            .key
-            .starts_with(&format!("{}sources/", queue.prefix()))
+        || !upload.key.starts_with(&format!("{}sources/", queue.prefix()))
         || !managed(queue, &upload.key)
     {
         return Err(MetadataError::Corrupt(FormatError::WrongObject));
@@ -171,9 +162,7 @@ async fn reachable<B: CloudObjectBackend>(
         if !live.insert(key.clone()) {
             continue;
         }
-        let bytes = store
-            .immutable(ctx, &key, hash, QueueCheckpointV1::MAX_BYTES)
-            .await?;
+        let bytes = store.immutable(ctx, &key, hash, QueueCheckpointV1::MAX_BYTES).await?;
         let previous = QueueCheckpointV1::decode(&bytes).map_err(MetadataError::Corrupt)?;
         if previous.queue != cp.queue {
             return Err(MetadataError::Corrupt(FormatError::WrongObject));
@@ -224,9 +213,7 @@ impl CleanupWorker {
         let uploads = format!("{prefix}uploads/");
         let mut report = GcReport::default();
         loop {
-            let page = backend
-                .list_page(&ctx, &prefix, cursor.as_deref(), 1000)
-                .await?;
+            let page = backend.list_page(&ctx, &prefix, cursor.as_deref(), 1000).await?;
             for key in page.keys {
                 if !managed(queue, &key) || live.contains(&key) {
                     continue;
@@ -265,11 +252,7 @@ impl CleanupWorker {
                 result => result?,
             };
             report.candidates += 1;
-            let Some(total) = report
-                .bytes
-                .checked_add(head.size)
-                .filter(|n| *n <= config.max_bytes)
-            else {
+            let Some(total) = report.bytes.checked_add(head.size).filter(|n| *n <= config.max_bytes) else {
                 self.unreferenced = None;
                 report.stopped = true;
                 return Ok(report);
@@ -277,10 +260,7 @@ impl CleanupWorker {
             report.bytes = total;
             current.insert(key, head);
         }
-        let previous = self
-            .unreferenced
-            .as_ref()
-            .filter(|seen| seen.queue == queue);
+        let previous = self.unreferenced.as_ref().filter(|seen| seen.queue == queue);
         // An operator-set absolute ceiling is always enforced. A sudden
         // increase beyond four times the last complete scan also stops GC.
         if previous.is_some_and(|baseline| {
@@ -319,8 +299,7 @@ impl CleanupWorker {
         // the pointer, outside the checkpoint digest.
         if !eligible.is_empty() {
             let next = owner.publication().successor();
-            let pointer = crate::object_store::CurrentV1::for_checkpoint(&next)
-                .map_err(MetadataError::Invalid)?;
+            let pointer = crate::object_store::CurrentV1::for_checkpoint(&next).map_err(MetadataError::Invalid)?;
             eligible.remove(&pointer.checkpoint_key());
         }
         report.eligible = eligible.len();

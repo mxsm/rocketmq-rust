@@ -37,8 +37,32 @@ pub enum Backfill {
         timestamp_ms: i64,
     },
     FromOffset {
+        #[serde(deserialize_with = "deserialize_offsets")]
         offsets: BTreeMap<String, BTreeMap<i32, u64>>,
     },
+}
+
+// The internally tagged enum buffers the map before decoding its variant.
+// JSON and TOML queue keys reach this point as strings, even for numeric IDs.
+fn deserialize_offsets<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, BTreeMap<i32, u64>>, D::Error> {
+    let input = BTreeMap::<String, BTreeMap<String, u64>>::deserialize(deserializer)?;
+    let mut offsets = BTreeMap::new();
+    for (topic, entries) in input {
+        let mut queues = BTreeMap::new();
+        for (key, offset) in entries {
+            // Reject aliases such as "01" and "+1" instead of silently merging queues.
+            let id = key
+                .parse::<i32>()
+                .ok()
+                .filter(|id| *id >= 0 && id.to_string() == key)
+                .ok_or_else(|| serde::de::Error::custom("expected a nonnegative decimal queue ID"))?;
+            queues.insert(id, offset);
+        }
+        offsets.insert(topic, queues);
+    }
+    Ok(offsets)
 }
 
 /// Frozen at activation. A moving minimum must never turn loss into coverage.

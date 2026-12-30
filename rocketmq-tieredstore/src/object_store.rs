@@ -15,6 +15,8 @@
 //! Object storage control records. Only a verified CURRENT chain makes payloads visible.
 //! The local file provider and the Broker's default configuration are independent of this protocol.
 
+#[cfg(all(test, feature = "tiered-s3"))]
+mod acceptance;
 pub mod backend;
 pub mod cleanup;
 pub use format::DeletionV1;

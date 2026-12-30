@@ -87,6 +87,19 @@ fn ctx(epoch: u64) -> RequestContext {
 }
 
 #[test]
+fn from_offset_accepts_decimal_queue_keys_and_rejects_aliases() {
+    let encoded = serde_json::to_string(&at(101)).unwrap();
+    assert_eq!(serde_json::from_str::<Backfill>(&encoded).unwrap(), at(101));
+    for invalid in ["-1", "01", "+1", "2147483648", "queue"] {
+        let value = serde_json::json!({
+            "mode": "FROM_OFFSET",
+            "offsets": { "Orders": { "1": 101, (invalid): 102 } }
+        });
+        assert!(serde_json::from_value::<Backfill>(value).is_err());
+    }
+}
+
+#[test]
 fn targets_and_coverage_distinguish_recent_from_complete() {
     let source = Source(4, 12);
     let range = source.queue_range("Orders", 0).unwrap();
