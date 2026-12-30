@@ -288,6 +288,8 @@ impl DefaultMQAdminExtImpl {
             .await?
             .ok_or_else(|| admin_route_not_found(&route_topic))?;
 
+        let mut first_error = None;
+        let mut had_successful_query = false;
         let mut message_list: Vec<StoredMessage> = Vec::new();
         let mut index_last_update_timestamp: u64 = 0;
 
@@ -314,6 +316,7 @@ impl DefaultMQAdminExtImpl {
                 .await
             {
                 Ok(Some((response_header, body))) => {
+                    had_successful_query = true;
                     if let Some(body_bytes) = body {
                         let msgs = crate::implementation::decode_stored_batch(&body_bytes, true, true)?;
                         message_list.extend(msgs);
@@ -327,12 +330,18 @@ impl DefaultMQAdminExtImpl {
                         index_last_update_timestamp = response_index_timestamp;
                     }
                 }
-                Ok(None) => {
-                    // No messages found on this broker, continue
-                }
+                Ok(None) => had_successful_query = true,
                 Err(e) => {
                     tracing::warn!("Failed to query message by key from broker {}: {}", broker_addr, e);
+                    first_error.get_or_insert(e);
                 }
+            }
+        }
+
+        // QueryNotFound is a successful lookup even when another broker failed.
+        if !had_successful_query {
+            if let Some(error) = first_error {
+                return Err(error);
             }
         }
 

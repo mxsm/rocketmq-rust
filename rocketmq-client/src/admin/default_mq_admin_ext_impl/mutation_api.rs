@@ -2462,6 +2462,75 @@ mod detailed_offset_tests {
 
     #[cfg(feature = "admin-full")]
     #[tokio::test]
+    async fn admin_key_queries_distinguish_total_failure_from_a_miss_or_partial_result() {
+        use rocketmq_model::message::{StoredMessage, SystemKey};
+        use rocketmq_protocol::message::frame::encode_frame;
+        use rocketmq_protocol::protocol::header::query_message_response_header::QueryMessageResponseHeader;
+        use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+        use ResponseCode::{QueryNotFound, SystemBusy, SystemError};
+
+        let harness = ProductionAdminHarness::new("admin-key-query").await;
+        harness
+            .client_instance
+            .get_mq_client_api_impl()
+            .unwrap()
+            .update_name_server_address_list_sync(harness.broker_addr.as_str());
+        let addrs = HashMap::from([(0, harness.broker_addr.clone())]);
+        let route = TopicRouteData {
+            broker_datas: ["east", "west"]
+                .map(|name| BrokerData::new("cluster".into(), name.into(), addrs.clone(), None))
+                .into(),
+            ..Default::default()
+        };
+        let admin = &harness.facade;
+        let ledger = &harness.ledger;
+        let respond = |second| {
+            ledger.push(
+                RequestCode::GetRouteinfoByTopic,
+                RemotingCommand::create_success_response_command().set_body(route.encode_standard_json().unwrap()),
+            );
+            ledger.push(
+                RequestCode::QueryMessage,
+                RemotingCommand::create_response_command_with_code(SystemError),
+            );
+            ledger.push(RequestCode::QueryMessage, second);
+        };
+
+        respond(RemotingCommand::create_response_command_with_code(SystemBusy));
+        let error = admin
+            .query_message_by_key(None, "orders".into(), "key".into(), 32, 0, 1000, "K".into(), None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.broker_response_code(), Some(SystemError.to_i32()));
+
+        let query = || admin.query_message_by_unique_key(None, "orders".into(), "id".into(), 32, 0, 1000);
+        respond(RemotingCommand::create_response_command_with_code(QueryNotFound));
+        assert!(query().await.unwrap().message_list().is_empty());
+
+        let mut message = StoredMessage {
+            topic: "orders".into(),
+            body: Some(bytes::Bytes::from_static(b"order")),
+            ..Default::default()
+        };
+        message.properties.set(SystemKey::UniqueClientMsgId, "id").unwrap();
+        let mut body = bytes::BytesMut::new();
+        encode_frame(&message, &mut body).unwrap();
+        let mut found = RemotingCommand::create_success_response_command_with_header(QueryMessageResponseHeader {
+            index_last_update_timestamp: 29,
+            index_last_update_phyoffset: 0,
+        })
+        .set_body(body.freeze());
+        found.try_make_custom_header_to_net().unwrap();
+        respond(found);
+        let result = query().await.unwrap();
+        assert_eq!(result.index_last_update_timestamp(), 29);
+        assert_eq!(result.message_list().len(), 1);
+        assert_eq!(ledger.snapshot()[&RequestCode::QueryMessage.to_i32()], 6);
+        harness.shutdown().await;
+    }
+
+    #[cfg(feature = "admin-full")]
+    #[tokio::test]
     async fn lite_query_pairs_same_queue_offsets_with_the_broker_that_returned_each_record() {
         use rocketmq_model::message::{StoredMessage, SystemKey};
         use rocketmq_protocol::message::frame::encode_frame;
