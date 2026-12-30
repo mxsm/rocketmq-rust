@@ -16,6 +16,7 @@
 //! The local file provider and the Broker's default configuration are independent of this protocol.
 
 pub mod backend;
+pub mod fencing;
 mod format;
 pub mod metadata;
 pub mod policy;
