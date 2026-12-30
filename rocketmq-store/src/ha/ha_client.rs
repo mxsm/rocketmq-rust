@@ -57,10 +57,12 @@ pub trait HAClient: Sync {
     /// The HA master address as a string
     fn get_ha_master_address(&self) -> String;
 
-    /// Get the timestamp of the last read operation
+    /// Returns the read activity timestamp in milliseconds since the Unix epoch.
     ///
-    /// # Returns
-    /// Timestamp in milliseconds since epoch
+    /// `DefaultHAClient` initializes the timestamp at construction and refreshes
+    /// it on endpoint activation and successful reads from the current endpoint.
+    /// It can be nonzero before the first read. Closing the master connection
+    /// resets it to zero.
     fn get_last_read_timestamp(&self) -> i64;
 
     /// Get the timestamp of the last write operation
