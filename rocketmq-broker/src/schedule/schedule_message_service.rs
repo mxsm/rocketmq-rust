@@ -1130,7 +1130,8 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
     ///
     /// # Returns
     ///
-    /// A HashMap containing all delay levels and their current offsets
+    /// An owned map of recorded offsets keyed by delay level. Configured
+    /// levels without a recorded offset are absent.
     pub fn get_offset_table(&self) -> HashMap<i32, i64> {
         self.offset_state.snapshot().0
     }
