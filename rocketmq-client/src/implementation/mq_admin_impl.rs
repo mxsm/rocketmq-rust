@@ -480,6 +480,8 @@ impl MQAdminImpl {
         let query_key = CheetahString::from_slice(key);
         let mut index_last_update_timestamp = 0_u64;
         let mut message_list = Vec::new();
+        let mut first_error = None;
+        let mut had_successful_query = false;
 
         for broker_data in route_data.broker_datas {
             let Some(addr) = broker_data.select_broker_addr() else {
@@ -503,6 +505,7 @@ impl MQAdminImpl {
             .await
             {
                 Ok(Some((response_header, body))) => {
+                    had_successful_query = true;
                     let timestamp = java_long_to_u64_field(
                         "queryMessage",
                         "indexLastUpdateTimestamp",
@@ -520,13 +523,20 @@ impl MQAdminImpl {
                         }
                     }
                 }
-                Ok(None) => {}
+                Ok(None) => had_successful_query = true,
                 Err(error) => {
                     tracing::warn!("queryMessage from broker {} failed: {}", addr, error);
+                    first_error.get_or_insert(error);
                 }
             }
         }
 
+        // QueryNotFound is a successful lookup with no matches. Only propagate errors if all lookups failed.
+        if !had_successful_query {
+            if let Some(error) = first_error {
+                return Err(error);
+            }
+        }
         if message_list.is_empty() {
             return Err(mq_client_err!(
                 rocketmq_protocol::code::response_code::ResponseCode::NoMessage as i32,

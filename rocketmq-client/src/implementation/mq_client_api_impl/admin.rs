@@ -1266,12 +1266,13 @@ impl MQClientAPIImpl {
         Ok(Some(empty_broker_member_group(cluster_name, broker_name)))
     }
 
-    pub(crate) async fn get_broker_lite_info(
+    async fn query_lite_info<T: RemotingDeserializable<Output = T>>(
         &self,
+        operation: &'static str,
         addr: &CheetahString,
+        request: RemotingCommand,
         timeout_millis: u64,
-    ) -> ClientResult<GetBrokerLiteInfoResponseBody> {
-        let request = self.create_request_command(RequestCode::GetBrokerLiteInfo, EmptyHeader {});
+    ) -> ClientResult<T> {
         let outcome = self
             .remoting_client
             .invoke_request(Some(addr), request, timeout_millis)
@@ -1279,28 +1280,32 @@ impl MQClientAPIImpl {
         let response = match outcome {
             Ok(OutboundRequestResult::Response(response)) => response,
             Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "get_broker_lite_info",
-                    RetryInput::Rejected(rejection),
-                ));
+                return Err(admin_request_error(operation, RetryInput::Rejected(rejection)));
             }
             Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "get_broker_lite_info",
-                    RetryInput::Contract(contract),
-                ));
+                return Err(admin_request_error(operation, RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
         };
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             if let Some(body) = response.get_body() {
-                return GetBrokerLiteInfoResponseBody::decode(body.as_ref()).map_err(ClientError::from);
+                return T::decode(body.as_ref()).map_err(ClientError::from);
             }
         }
         Err(mq_client_err!(
             response.code(),
             response.remark().map_or("".to_string(), |s| s.to_string())
         ))
+    }
+
+    pub(crate) async fn get_broker_lite_info(
+        &self,
+        addr: &CheetahString,
+        timeout_millis: u64,
+    ) -> ClientResult<GetBrokerLiteInfoResponseBody> {
+        let request = self.create_request_command(RequestCode::GetBrokerLiteInfo, EmptyHeader {});
+        self.query_lite_info("get_broker_lite_info", addr, request, timeout_millis)
+            .await
     }
 
     pub(crate) async fn check_rocksdb_cq_write_progress(
@@ -1425,35 +1430,8 @@ impl MQClientAPIImpl {
             rpc: None,
         };
         let request = self.create_request_command(RequestCode::GetLiteGroupInfo, request_header);
-        let outcome = self
-            .remoting_client
-            .invoke_request(Some(addr), request, timeout_millis)
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "get_lite_group_info",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "get_lite_group_info",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
-        if ResponseCode::from(response.code()) == ResponseCode::Success {
-            if let Some(body) = response.get_body() {
-                return GetLiteGroupInfoResponseBody::decode(body.as_ref()).map_err(ClientError::from);
-            }
-        }
-        Err(mq_client_err!(
-            response.code(),
-            response.remark().map_or("".to_string(), |s| s.to_string())
-        ))
+        self.query_lite_info("get_lite_group_info", addr, request, timeout_millis)
+            .await
     }
 
     pub(crate) async fn get_lite_client_info(
@@ -1471,35 +1449,8 @@ impl MQClientAPIImpl {
             max_count: 1000,
         };
         let request = self.create_request_command(RequestCode::GetLiteClientInfo, request_header);
-        let outcome = self
-            .remoting_client
-            .invoke_request(Some(addr), request, timeout_millis)
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "get_lite_client_info",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "get_lite_client_info",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
-        if ResponseCode::from(response.code()) == ResponseCode::Success {
-            if let Some(body) = response.get_body() {
-                return GetLiteClientInfoResponseBody::decode(body.as_ref()).map_err(ClientError::from);
-            }
-        }
-        Err(mq_client_err!(
-            response.code(),
-            response.remark().map_or("".to_string(), |s| s.to_string())
-        ))
+        self.query_lite_info("get_lite_client_info", addr, request, timeout_millis)
+            .await
     }
 
     #[cfg(feature = "admin-mutation")]
@@ -1606,36 +1557,10 @@ impl MQClientAPIImpl {
             lite_topic: lite_topic.clone(),
         };
         let request = self.create_request_command(RequestCode::GetLiteTopicInfo, request_header);
-        let outcome = self
-            .remoting_client
-            .invoke_request(Some(addr), request, timeout_millis)
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "get_lite_topic_info",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "get_lite_topic_info",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
-        if ResponseCode::from(response.code()) == ResponseCode::Success {
-            if let Some(body) = response.get_body() {
-                return GetLiteTopicInfoResponseBody::decode(body.as_ref()).map_err(ClientError::from);
-            }
-        }
-        Err(mq_client_err!(
-            response.code(),
-            response.remark().map_or("".to_string(), |s| s.to_string())
-        ))
+        self.query_lite_info("get_lite_topic_info", addr, request, timeout_millis)
+            .await
     }
+
     pub(crate) async fn get_parent_topic_info(
         &self,
         addr: &CheetahString,
@@ -1644,35 +1569,8 @@ impl MQClientAPIImpl {
     ) -> ClientResult<GetParentTopicInfoResponseBody> {
         let request_header = GetParentTopicInfoRequestHeader { topic, rpc: None };
         let request = self.create_request_command(RequestCode::GetParentTopicInfo, request_header);
-        let outcome = self
-            .remoting_client
-            .invoke_request(Some(addr), request, timeout_millis)
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "get_parent_topic_info",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "get_parent_topic_info",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
-        if ResponseCode::from(response.code()) == ResponseCode::Success {
-            if let Some(body) = response.get_body() {
-                return GetParentTopicInfoResponseBody::decode(body.as_ref()).map_err(ClientError::from);
-            }
-        }
-        Err(mq_client_err!(
-            response.code(),
-            response.remark().map_or("".to_string(), |s| s.to_string())
-        ))
+        self.query_lite_info("get_parent_topic_info", addr, request, timeout_millis)
+            .await
     }
 
     #[cfg(feature = "admin-mutation")]
