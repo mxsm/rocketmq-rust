@@ -377,7 +377,6 @@ async fn query_message_returns_a_matching_result_when_another_broker_fails() {
 
 #[tokio::test]
 async fn query_message_route_without_a_broker_address_sends_no_query() {
-    use rocketmq_protocol::code::request_code::RequestCode;
     use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
     use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
     use rocketmq_protocol::protocol::RemotingSerializable;
@@ -405,13 +404,7 @@ async fn query_message_route_without_a_broker_address_sends_no_query() {
         client_exception(&error).response_code(),
         ResponseCode::NoMessage.to_i32()
     );
-    assert!(processor.primary_responses.lock().unwrap().is_empty());
-    assert!(processor
-        .send_requests
-        .lock()
-        .unwrap()
-        .iter()
-        .all(|request| request.code() != RequestCode::QueryMessage.to_i32()));
+    assert_eq!(processor.primary_sends.load(Ordering::SeqCst), 0);
     fixture.shutdown().await;
 }
 
