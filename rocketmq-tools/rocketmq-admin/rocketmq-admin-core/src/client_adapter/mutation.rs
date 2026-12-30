@@ -1211,41 +1211,8 @@ impl ConsumerBatchMutationAdmin for MutationAdminSession {
             let all_brokers_succeeded = outcomes.iter().all(|outcome| outcome.success);
             let all_real_targets_selected = request.selected_broker_names() == request.all_broker_names();
             if all_real_targets_selected && all_brokers_succeeded {
-                let nameservers = self
-                    .inner
-                    .inner
-                    .mutation_name_server_addresses()
-                    .await
-                    .map_err(|source| promote_to_admin_error("mutation_name_server_addresses", source))?
-                    .into_iter()
-                    .collect::<HashSet<_>>();
-                for topic in consumer_internal_topics(request.consumer_group()) {
-                    let broker_result = self
-                        .inner
-                        .inner
-                        .remove_topic_from_brokers(authoritative_addresses.clone(), CheetahString::from(&topic))
-                        .await
-                        .map_err(|source| promote_to_admin_error("remove_topic_from_brokers", source));
-                    let result = match broker_result {
-                        Ok(()) => self
-                            .inner
-                            .inner
-                            .remove_topic_from_name_servers(
-                                nameservers.clone(),
-                                None,
-                                CheetahString::from(topic.as_str()),
-                            )
-                            .await
-                            .map_err(|source| promote_to_admin_error("remove_topic_from_name_servers", source)),
-                        Err(error) => Err(error),
-                    };
-                    outcomes.push(consumer_batch_target_outcome(
-                        topic,
-                        "INTERNAL_TOPIC_CLEANUP",
-                        "Internal consumer topic deleted.",
-                        result,
-                    ));
-                }
+                self.cleanup_consumer_internal_topics(request.consumer_group(), authoritative_addresses, &mut outcomes)
+                    .await?;
             }
             let success = outcomes.iter().all(|outcome| outcome.success);
             Ok(consumer::DashboardConsumerBatchResult {
@@ -1361,46 +1328,13 @@ impl ConsumerExactBatchMutationAdmin for MutationAdminSession {
             let all_brokers_succeeded = outcomes.iter().all(|outcome| outcome.success);
             let all_real_targets_selected = request.selected_targets() == request.authoritative_targets();
             if all_real_targets_selected && all_brokers_succeeded {
-                let nameservers = self
-                    .inner
-                    .inner
-                    .mutation_name_server_addresses()
-                    .await
-                    .map_err(|source| promote_to_admin_error("mutation_name_server_addresses", source))?
-                    .into_iter()
-                    .collect::<HashSet<_>>();
                 let authoritative_addresses = request
                     .authoritative_targets()
                     .iter()
                     .map(|target| CheetahString::from(target.broker_address()))
                     .collect::<HashSet<_>>();
-                for topic in consumer_internal_topics(request.consumer_group()) {
-                    let broker_result = self
-                        .inner
-                        .inner
-                        .remove_topic_from_brokers(authoritative_addresses.clone(), CheetahString::from(&topic))
-                        .await
-                        .map_err(|source| promote_to_admin_error("remove_topic_from_brokers", source));
-                    let result = match broker_result {
-                        Ok(()) => self
-                            .inner
-                            .inner
-                            .remove_topic_from_name_servers(
-                                nameservers.clone(),
-                                None,
-                                CheetahString::from(topic.as_str()),
-                            )
-                            .await
-                            .map_err(|source| promote_to_admin_error("remove_topic_from_name_servers", source)),
-                        Err(error) => Err(error),
-                    };
-                    outcomes.push(consumer_batch_target_outcome(
-                        topic,
-                        "INTERNAL_TOPIC_CLEANUP",
-                        "Internal consumer topic deleted.",
-                        result,
-                    ));
-                }
+                self.cleanup_consumer_internal_topics(request.consumer_group(), authoritative_addresses, &mut outcomes)
+                    .await?;
             }
             let success = outcomes.iter().all(|outcome| outcome.success);
             Ok(consumer::DashboardConsumerBatchResult {
@@ -1409,6 +1343,48 @@ impl ConsumerExactBatchMutationAdmin for MutationAdminSession {
                 targets: outcomes,
             })
         })
+    }
+}
+
+impl MutationAdminSession {
+    async fn cleanup_consumer_internal_topics(
+        &self,
+        group: &str,
+        authoritative_addresses: HashSet<CheetahString>,
+        outcomes: &mut Vec<consumer::DashboardConsumerTargetResult>,
+    ) -> AdminResult<()> {
+        let nameservers = self
+            .inner
+            .inner
+            .mutation_name_server_addresses()
+            .await
+            .map_err(|source| promote_to_admin_error("mutation_name_server_addresses", source))?
+            .into_iter()
+            .collect::<HashSet<_>>();
+        for topic in consumer_internal_topics(group) {
+            let broker_result = self
+                .inner
+                .inner
+                .remove_topic_from_brokers(authoritative_addresses.clone(), CheetahString::from(&topic))
+                .await
+                .map_err(|source| promote_to_admin_error("remove_topic_from_brokers", source));
+            let result = match broker_result {
+                Ok(()) => self
+                    .inner
+                    .inner
+                    .remove_topic_from_name_servers(nameservers.clone(), None, CheetahString::from(topic.as_str()))
+                    .await
+                    .map_err(|source| promote_to_admin_error("remove_topic_from_name_servers", source)),
+                Err(error) => Err(error),
+            };
+            outcomes.push(consumer_batch_target_outcome(
+                topic,
+                "INTERNAL_TOPIC_CLEANUP",
+                "Internal consumer topic deleted.",
+                result,
+            ));
+        }
+        Ok(())
     }
 }
 
