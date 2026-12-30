@@ -1202,6 +1202,7 @@ impl DefaultMQProducerImpl {
         T: Send + Sync,
     {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         let begin_timestamp = Instant::now();
         self.prepare_send_request(&mut msg, timeout).await?;
         let correlation_id = Self::request_correlation_id(&msg)?;
@@ -1238,6 +1239,7 @@ impl DefaultMQProducerImpl {
         T: Send + Sync,
     {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         self.prepare_send_request(&mut msg, timeout).await?;
         let correlation_id = Self::request_correlation_id(&msg)?;
         let request_response_future = Arc::new(RequestResponseFuture::new(
@@ -1279,6 +1281,7 @@ impl DefaultMQProducerImpl {
         timeout: u64,
     ) -> crate::ClientResult<Box<StoredMessage>> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         let begin_timestamp = Instant::now();
         self.prepare_send_request(&mut msg, timeout).await?;
         let runtime = self.runtime_snapshot();
@@ -1314,6 +1317,7 @@ impl DefaultMQProducerImpl {
         timeout: u64,
     ) -> crate::ClientResult<()> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         self.prepare_send_request(&mut msg, timeout).await?;
         let runtime = self.runtime_snapshot();
         Validators::check_message(&msg, runtime.producer_config.as_ref())?;
@@ -1359,6 +1363,7 @@ impl DefaultMQProducerImpl {
         timeout: u64,
     ) -> crate::ClientResult<()> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         self.prepare_send_request(&mut msg, timeout).await?;
         let correlation_id = Self::request_correlation_id(&msg)?;
         let request_response_future = Arc::new(RequestResponseFuture::new(
@@ -1394,6 +1399,7 @@ impl DefaultMQProducerImpl {
 
     pub async fn request(&self, mut msg: Message, timeout: u64) -> crate::ClientResult<Box<StoredMessage>> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         let begin_timestamp = Instant::now();
         self.prepare_send_request(&mut msg, timeout).await?;
         let correlation_id = Self::request_correlation_id(&msg)?;
