@@ -1,0 +1,530 @@
+// Copyright 2023 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Replicate durable local CQ entries independently of the send and reput lanes.
+//! The WAL sampler never consults speculative offsets or the local file provider
+//! when deciding how far the object copy has progressed.
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::Instant;
+
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+
+use super::backend::{CloudObjectBackend, RequestContext};
+use super::fencing::{WriterId, WriterSession};
+use super::metadata::{MetadataError, ObjectMetadataStore};
+use super::policy::{ScopeRules, TieredDataScopePolicy};
+use super::s3_config::S3StorageConfig;
+use super::upload::{ChunkConfig, ChunkUploader};
+use super::{DataScope, Profile, QueueCheckpointV1, QueueId};
+use crate::dispatcher::local_source::LocalQueueSource;
+
+/// The deployment supplies a persistent incarnation ID. On deletion, allocate
+/// a new ID before allowing that topic name to be used for another queue.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TopicBinding {
+    pub topic_id: u64,
+    pub queues: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ObjectStorageConfig {
+    pub s3: Option<S3StorageConfig>,
+    pub topics: BTreeMap<String, TopicBinding>,
+    pub writer_epoch: u64,
+    pub source_epoch: u64,
+    pub policy_epoch: u64,
+    #[serde(default)]
+    pub data_scope: DataScope,
+    #[serde(default)]
+    pub rules: ScopeRules,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MirrorError {
+    InvalidConfiguration,
+    Fenced,
+    Unavailable,
+    Gap,
+    InvalidSource,
+    PolicyMismatch,
+}
+
+impl fmt::Display for MirrorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "tiered object replication failed ({self:?})")
+    }
+}
+impl std::error::Error for MirrorError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoteProgress {
+    pub first: u64,
+    pub next: u64,
+    pub source_end: u64,
+    pub error: Option<MirrorError>,
+}
+
+type Lane = (String, i32);
+
+#[derive(Default)]
+struct State {
+    published: BTreeMap<Lane, RemoteProgress>,
+    retired: BTreeSet<String>,
+    in_flight: BTreeMap<String, tokio_util::sync::CancellationToken>,
+    unknown: usize,
+}
+
+/// Clones share the last confirmed remote snapshot. A missing sample always pins.
+#[derive(Clone)]
+pub struct MirrorStatus {
+    policy: TieredDataScopePolicy,
+    topics: Arc<BTreeMap<String, TopicBinding>>,
+    state: Arc<RwLock<State>>,
+}
+
+impl MirrorStatus {
+    pub fn progress(&self, topic: &str, id: i32) -> Option<RemoteProgress> {
+        self.state.read().published.get(&(topic.to_owned(), id)).copied()
+    }
+
+    pub fn permits_read(&self, topic: &str) -> bool {
+        self.policy.decide(topic).allows_read() && !self.state.read().retired.contains(topic)
+    }
+
+    pub fn retire(&self, topic: &str) {
+        let mut state = self.state.write();
+        if self.topics.contains_key(topic) {
+            state.retired.insert(topic.to_owned());
+            if let Some(token) = state.in_flight.remove(topic) {
+                token.cancel();
+            }
+            state.published.retain(|(name, _), _| name != topic);
+        }
+    }
+
+    /// Refresh from the same queue inventory used by the local WAL sampler.
+    pub fn observe_inventory<'a>(&self, queues: impl Iterator<Item = (&'a str, i32)>) {
+        let missing = queues
+            .filter(|(name, id)| {
+                self.policy.decide(name).uploads()
+                    && self.topics.get(*name).is_none_or(|t| *id < 0 || *id as u32 >= t.queues)
+            })
+            .count();
+        self.state.write().unknown = missing;
+    }
+
+    pub fn ready(&self) -> bool {
+        let state = self.state.read();
+        state.unknown == 0
+            && self.topics.iter().all(|(topic, binding)| {
+                !self.policy.decide(topic).uploads()
+                    || (!state.retired.contains(topic)
+                        && (0..binding.queues).all(|id| {
+                            state
+                                .published
+                                .get(&(topic.clone(), id as i32))
+                                .is_some_and(|p| p.error.is_none())
+                        }))
+            })
+    }
+
+    /// Merge this offset with the other retention owners. For an unconfigured
+    /// topic selected by policy, fail closed until the deployment binds an ID.
+    pub fn protected_offset(&self, source: &dyn LocalQueueSource, topic: &str, id: i32) -> Option<u64> {
+        if !self.policy.decide(topic).uploads() {
+            return None;
+        }
+        let Some(progress) = self.progress(topic, id) else {
+            return Some(0);
+        };
+        let Some(range) = source.queue_range(topic, id) else {
+            return Some(0);
+        };
+        let Ok(cursor) = i64::try_from(progress.next) else {
+            return Some(0);
+        };
+        if cursor < range.min_offset || cursor > range.max_offset || range.min_offset < 0 {
+            return Some(0);
+        }
+        if cursor == range.max_offset {
+            return None;
+        }
+        let units = source.read_units(topic, id, cursor, 1);
+        match units.as_deref() {
+            Ok([unit]) if unit.queue_offset == cursor && unit.size > 0 && unit.commit_log_offset >= 0 => {
+                Some(unit.commit_log_offset as u64)
+            }
+            _ => Some(0),
+        }
+    }
+}
+
+/// The owner drives this from a cancellable task, never from the send path.
+/// Dropping the task discards pending buffers. The remote watermark is the
+/// restart cursor, so the unconfirmed suffix remains pinned and is replayed.
+pub struct ObjectMirror<B> {
+    store: ObjectMetadataStore<B>,
+    status: MirrorStatus,
+    writer: WriterId,
+    config: ObjectStorageConfig,
+    chunk: ChunkConfig,
+    lanes: Vec<(Lane, QueueId)>,
+    active: BTreeMap<Lane, ChunkUploader<B>>,
+    refresh: BTreeMap<Lane, Instant>,
+}
+
+fn metadata_error(error: MetadataError) -> MirrorError {
+    match error {
+        MetadataError::Fenced | MetadataError::Conflict => MirrorError::Fenced,
+        _ => MirrorError::Unavailable,
+    }
+}
+
+fn upload_error(error: super::upload::UploadError) -> MirrorError {
+    use super::upload::UploadError;
+    match error {
+        UploadError::Metadata(reason) => metadata_error(reason),
+        UploadError::Position | UploadError::Record(_) => MirrorError::InvalidSource,
+        _ => MirrorError::InvalidConfiguration,
+    }
+}
+
+impl<B: CloudObjectBackend> ObjectMirror<B> {
+    /// # Errors
+    /// Rejects ambiguous topic ownership, invalid policies and missing epochs.
+    pub fn new(
+        backend: B,
+        cluster: &str,
+        broker: &str,
+        config: ObjectStorageConfig,
+        chunk: ChunkConfig,
+    ) -> Result<Self, MirrorError> {
+        let bad = MirrorError::InvalidConfiguration;
+        if config.topics.is_empty()
+            || config.writer_epoch == 0
+            || config.source_epoch == 0
+            || config.policy_epoch == 0
+            || chunk.target_size == 0
+            || chunk.max_delay.is_zero()
+            || chunk.part_size == 0
+        {
+            return Err(bad);
+        }
+        let policy = TieredDataScopePolicy::from_scope(cluster, broker, config.data_scope, config.rules.clone())
+            .map_err(|_| bad)?;
+        let mut ids = BTreeSet::new();
+        let mut lanes = Vec::new();
+        for (name, topic) in &config.topics {
+            if name.trim().is_empty()
+                || !ids.insert(topic.topic_id)
+                || topic.queues == 0
+                || topic.queues > 65536
+                || topic.topic_id == 0
+                || (chunk.index_enabled && i32::try_from(topic.topic_id).is_err())
+            {
+                return Err(bad);
+            }
+            if !policy.decide(name).uploads() {
+                continue;
+            }
+            for id in 0..topic.queues as i32 {
+                let queue = QueueId::new(cluster, broker, topic.topic_id, id).map_err(|_| bad)?;
+                lanes.push(((name.clone(), id), queue));
+            }
+        }
+        let status = MirrorStatus {
+            policy,
+            topics: Arc::new(config.topics.clone()),
+            state: Arc::default(),
+        };
+        Ok(Self {
+            store: ObjectMetadataStore::new(backend).map_err(metadata_error)?,
+            status,
+            writer: WriterId::fresh(),
+            config,
+            chunk,
+            lanes,
+            active: BTreeMap::new(),
+            refresh: BTreeMap::new(),
+        })
+    }
+
+    pub fn metadata_store(&self) -> &ObjectMetadataStore<B> {
+        &self.store
+    }
+    pub fn status(&self) -> MirrorStatus {
+        self.status.clone()
+    }
+
+    pub fn writer_epoch(&self) -> u64 {
+        self.config.writer_epoch
+    }
+
+    pub fn queue_count(&self) -> usize {
+        self.lanes.len()
+    }
+
+    pub fn discard_buffers(&mut self) {
+        self.active.clear();
+        self.refresh.clear();
+        self.status.state.write().published.clear();
+    }
+
+    async fn acquire(
+        &self,
+        ctx: &RequestContext,
+        lane: &Lane,
+        queue: QueueId,
+        first: u64,
+        now: u64,
+    ) -> Result<ChunkUploader<B>, MirrorError> {
+        let descriptor = self.status.policy.descriptor();
+        let initial = QueueCheckpointV1 {
+            queue,
+            profile: Profile {
+                data_scope: descriptor.data_scope,
+                ..Profile::default()
+            },
+            policy_epoch: self.config.policy_epoch,
+            policy_sha256: descriptor.policy_sha256,
+            writer_id: self.writer.digest(),
+            writer_epoch: ctx.writer_epoch,
+            source_epoch: self.config.source_epoch,
+            previous: None,
+            min_queue_offset: first,
+            visible_queue_offset: first,
+            source_commit_log_offset: 0,
+            manifests: Vec::new(),
+            index_generation: None,
+            index_visible_queue_offset: 0,
+            created_at_ms: now,
+        };
+        let owner = WriterSession::acquire_checked(&self.store, ctx, self.writer, &initial, |cp| {
+            cp.source_epoch == initial.source_epoch
+                && cp.profile == initial.profile
+                && cp.policy_epoch == initial.policy_epoch
+                && cp.policy_sha256 == initial.policy_sha256
+        })
+        .await
+        .map_err(|error| match error {
+            MetadataError::Invalid(super::FormatError::Conflict) => MirrorError::PolicyMismatch,
+            other => metadata_error(other),
+        })?;
+        let cp = owner.publication().checkpoint();
+        if cp.source_epoch != initial.source_epoch {
+            return Err(MirrorError::InvalidSource);
+        }
+        if cp.policy_epoch != initial.policy_epoch
+            || cp.policy_sha256 != initial.policy_sha256
+            || cp.profile != initial.profile
+        {
+            return Err(MirrorError::PolicyMismatch);
+        }
+        ChunkUploader::open(ctx, owner, lane.0.clone(), self.chunk)
+            .await
+            .map_err(upload_error)
+    }
+
+    /// Drive one bounded batch for a queue. Callers must discard buffers when
+    /// a term ends, including a cancellation that interrupted this method.
+    ///
+    /// # Errors
+    /// Reports missing data, an unavailable store, or a rejected publication.
+    pub async fn pump(
+        &mut self,
+        ctx: &RequestContext,
+        source: &dyn LocalQueueSource,
+        slot: usize,
+        now_ms: u64,
+    ) -> Result<(), MirrorError> {
+        let (lane, queue) = self.lanes.get(slot).cloned().ok_or(MirrorError::InvalidConfiguration)?;
+        if ctx.writer_epoch != self.writer_epoch()
+            || ctx.cancellation.is_cancelled()
+            || self.status.state.read().retired.contains(&lane.0)
+        {
+            return Err(MirrorError::Fenced);
+        }
+        let mut scoped = ctx.clone();
+        scoped.cancellation = ctx.cancellation.child_token();
+        {
+            let mut state = self.status.state.write();
+            if state.retired.contains(&lane.0) {
+                return Err(MirrorError::Fenced);
+            }
+            state.in_flight.insert(lane.0.clone(), scoped.cancellation.clone());
+        }
+        let result = tokio::select! {
+            biased;
+            ()=scoped.cancellation.cancelled()=>Err(MirrorError::Fenced),
+            result=self.replicate(&scoped,source,&lane,queue,now_ms)=>result,
+        };
+        self.status.state.write().in_flight.remove(&lane.0);
+        if let Err(error) = result {
+            // Discard any in-memory guesses after an ambiguous write. Reopen
+            // CURRENT before the next local read. Do not advance on an error.
+            self.active.remove(&lane);
+            self.refresh.remove(&lane);
+            let mut state = self.status.state.write();
+            if !state.retired.contains(&lane.0) {
+                state
+                    .published
+                    .entry(lane)
+                    .or_insert(RemoteProgress {
+                        first: 0,
+                        next: 0,
+                        source_end: 0,
+                        error: None,
+                    })
+                    .error = Some(error);
+            }
+        }
+        result
+    }
+
+    async fn replicate(
+        &mut self,
+        ctx: &RequestContext,
+        source: &dyn LocalQueueSource,
+        lane: &Lane,
+        queue: QueueId,
+        now_ms: u64,
+    ) -> Result<(), MirrorError> {
+        let (topic, id) = lane;
+        let range = source.queue_range(topic, *id);
+        if range.is_some_and(|r| r.min_offset < 0 || r.max_offset < r.min_offset) {
+            return Err(MirrorError::Gap);
+        }
+        let first = range.map_or(0, |r| r.min_offset as u64);
+        // Avoid remote traffic on every idle tick. Poll ownership periodically,
+        // and always reconcile immediately before resuming an evicted lane.
+        let now = Instant::now();
+        let expired = self.refresh.get(lane).is_none_or(|due| *due <= now);
+        if !expired
+            && !self.active.contains_key(lane)
+            && self
+                .status
+                .progress(topic, *id)
+                .is_some_and(|p| p.error.is_none() && range.is_none_or(|r| p.next == r.max_offset as u64))
+        {
+            return Ok(());
+        }
+        let mut uploader = match self.active.remove(lane) {
+            Some(mut active) => {
+                if expired {
+                    let before = active.publication().digest();
+                    if active
+                        .session_mut()
+                        .refresh(ctx)
+                        .await
+                        .map_err(metadata_error)?
+                        .digest()
+                        != before
+                    {
+                        return Err(MirrorError::Fenced);
+                    }
+                }
+                active
+            }
+            None => self.acquire(ctx, lane, queue, first, now_ms).await?,
+        };
+        if expired {
+            self.refresh.insert(lane.clone(), now + Duration::from_secs(30));
+        }
+        if ctx.cancellation.is_cancelled() {
+            return Err(MirrorError::Fenced);
+        }
+        let cursor = uploader.next_queue_offset();
+        if let Some(range) = range {
+            if cursor < first || cursor > range.max_offset as u64 {
+                return Err(MirrorError::Gap);
+            }
+            if cursor < range.max_offset as u64 {
+                let units = source
+                    .read_units(topic, *id, cursor as i64, 256)
+                    .map_err(|_| MirrorError::InvalidSource)?;
+                if units.is_empty() {
+                    return Err(MirrorError::Gap);
+                }
+                for unit in units {
+                    if unit.queue_offset < 0
+                        || unit.queue_offset as u64 != uploader.next_queue_offset()
+                        || unit.size <= 0
+                        || unit.commit_log_offset < 0
+                    {
+                        return Err(MirrorError::Gap);
+                    }
+                    let end = unit
+                        .commit_log_offset
+                        .checked_add(i64::from(unit.size))
+                        .ok_or(MirrorError::InvalidSource)?;
+                    if end > source.upload_limit() {
+                        break;
+                    }
+                    let message = source
+                        .read_message(&unit)
+                        .map_err(|_| MirrorError::InvalidSource)?
+                        .ok_or(MirrorError::Gap)?;
+                    if message.unit != unit
+                        || message.bytes.len() != unit.size as usize
+                        || message.bytes.get(28..36) != Some(unit.commit_log_offset.to_be_bytes().as_slice())
+                    {
+                        return Err(MirrorError::InvalidSource);
+                    }
+                    if ctx.cancellation.is_cancelled() {
+                        return Err(MirrorError::Fenced);
+                    }
+                    uploader
+                        .append(ctx, &message.bytes, unit.tags_code)
+                        .await
+                        .map_err(upload_error)?;
+                }
+            }
+        }
+        if ctx.cancellation.is_cancelled() {
+            return Err(MirrorError::Fenced);
+        }
+        // Bound memory even when thousands of queues have one message each.
+        if self.active.len() >= 3 && uploader.deadline().is_some() {
+            uploader.flush(ctx).await.map_err(upload_error)?;
+        } else {
+            uploader.flush_due(ctx).await.map_err(upload_error)?;
+        }
+        let cp = uploader.publication().checkpoint();
+        let progress = RemoteProgress {
+            first: cp.min_queue_offset,
+            next: cp.visible_queue_offset,
+            source_end: cp.source_commit_log_offset,
+            error: None,
+        };
+        let mut state = self.status.state.write();
+        if state.retired.contains(topic) || ctx.cancellation.is_cancelled() {
+            return Err(MirrorError::Fenced);
+        }
+        state.published.insert(lane.clone(), progress);
+        if uploader.deadline().is_some() || self.active.len() < 3 {
+            self.active.insert(lane.clone(), uploader);
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,185 @@
+// Copyright 2023 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use bytes::Bytes;
+use rocketmq_store_api::StoreError;
+use std::time::Duration;
+use tokio::time::Instant;
+
+use super::*;
+use crate::dispatcher::local_source::{LocalCqUnit, LocalMessage, LocalQueueRange};
+use crate::object_store::backend::{Fault, MemoryObjectBackend, Operation};
+use crate::object_store::policy::ScopeAction;
+
+struct Local(u64);
+
+impl LocalQueueSource for Local {
+    fn queue_range(&self, _: &str, id: i32) -> Option<LocalQueueRange> {
+        (id == 2).then_some(LocalQueueRange {
+            min_offset: 800,
+            max_offset: 801,
+        })
+    }
+    fn read_units(&self, _: &str, _: i32, from: i64, _: usize) -> Result<Vec<LocalCqUnit>, StoreError> {
+        Ok(if from == 800 {
+            vec![LocalCqUnit {
+                queue_offset: 800,
+                commit_log_offset: 7_000_000,
+                size: 128,
+                tags_code: 112785,
+            }]
+        } else {
+            vec![]
+        })
+    }
+    fn read_message(&self, unit: &LocalCqUnit) -> Result<Option<LocalMessage>, StoreError> {
+        let frame = include_bytes!("../../../tests/fixtures/java_v1/data/local.bin");
+        Ok(Some(LocalMessage {
+            unit: *unit,
+            store_timestamp: 1_700_000_000_000,
+            keys: None,
+            uniq_key: None,
+            bytes: Bytes::from_static(&frame[..128]),
+        }))
+    }
+    fn upload_limit(&self) -> i64 {
+        self.0 as i64
+    }
+    fn offset_by_time(&self, _: &str, _: i32, _: i64) -> i64 {
+        800
+    }
+}
+
+fn config(epoch: u64) -> ObjectStorageConfig {
+    ObjectStorageConfig {
+        s3: None,
+        topics: BTreeMap::from([("Orders".to_owned(), TopicBinding { topic_id: 9, queues: 3 })]),
+        writer_epoch: epoch,
+        source_epoch: 1,
+        policy_epoch: 1,
+        data_scope: DataScope::JavaCompatible,
+        rules: ScopeRules::new(),
+    }
+}
+
+fn mirror(backend: MemoryObjectBackend, epoch: u64) -> ObjectMirror<MemoryObjectBackend> {
+    ObjectMirror::new(
+        backend,
+        "east",
+        "broker-a",
+        config(epoch),
+        ChunkConfig {
+            target_size: 1,
+            index_enabled: false,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+fn request(epoch: u64) -> RequestContext {
+    RequestContext::new(Instant::now() + Duration::from_secs(5), 1, epoch)
+}
+
+#[tokio::test(start_paused = true)]
+async fn ten_minutes_of_failed_swaps_do_not_release_the_local_record() {
+    let backend = MemoryObjectBackend::default();
+    let mut mirror = mirror(backend.clone(), 1);
+    let status = mirror.status();
+    let local = Local(7_000_128);
+    for i in 0..3 {
+        mirror.pump(&request(1), &Local(7_000_127), i, 0).await.unwrap();
+    }
+    assert!(status.ready());
+    assert_eq!(status.protected_offset(&local, "Orders", 2), Some(7_000_000));
+    for minute in 0..10 {
+        backend.inject(Operation::CompareAndSwap, Fault::TimeoutBefore);
+        assert!(mirror.pump(&request(1), &local, 2, minute * 60_000).await.is_err());
+        assert_eq!(status.progress("Orders", 2).unwrap().next, 800);
+        assert_eq!(status.protected_offset(&local, "Orders", 2), Some(7_000_000));
+        assert!(!status.ready());
+        tokio::time::advance(Duration::from_secs(60)).await;
+    }
+    mirror.pump(&request(1), &local, 2, 600_000).await.unwrap();
+    assert!(status.ready());
+    assert_eq!(status.progress("Orders", 2).unwrap().next, 801);
+    assert_eq!(status.protected_offset(&local, "Orders", 2), None);
+}
+
+#[tokio::test]
+async fn restart_reconciles_from_remote_and_rejects_the_superseded_term() {
+    let backend = MemoryObjectBackend::default();
+    let mut first = mirror(backend.clone(), 1);
+    let mut second = mirror(backend, 2);
+    let local = Local(7_000_128);
+    first.pump(&request(1), &local, 2, 0).await.unwrap();
+    second.pump(&request(2), &local, 2, 1).await.unwrap();
+    assert_eq!(second.status().progress("Orders", 2).unwrap().source_end, 7_000_128);
+    first.discard_buffers();
+    assert_eq!(first.pump(&request(1), &local, 2, 2).await, Err(MirrorError::Fenced));
+    assert_eq!(first.status().protected_offset(&local, "Orders", 2), Some(0));
+    second.status().retire("Orders");
+    assert!(!second.status().permits_read("Orders"));
+    assert_eq!(second.pump(&request(2), &local, 2, 3).await, Err(MirrorError::Fenced));
+}
+
+#[test]
+fn archive_rules_and_source_identity_fail_closed() {
+    let mut c = config(1);
+    c.data_scope = DataScope::RuleBased;
+    c.rules.insert("Orders".to_owned(), ScopeAction::ArchiveOnly);
+    let status = ObjectMirror::new(
+        MemoryObjectBackend::default(),
+        "east",
+        "broker-a",
+        c.clone(),
+        ChunkConfig::default(),
+    )
+    .unwrap()
+    .status();
+    assert!(!status.permits_read("Orders"));
+    assert!(!status.permits_read("Other"));
+    assert_eq!(status.protected_offset(&Local(0), "Orders", 2), Some(0));
+    c.topics
+        .insert("Other".to_owned(), TopicBinding { topic_id: 9, queues: 1 });
+    assert!(ObjectMirror::new(
+        MemoryObjectBackend::default(),
+        "east",
+        "broker-a",
+        c,
+        ChunkConfig::default()
+    )
+    .is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn retire_cancels_an_inflight_acquisition_before_any_source_copy() {
+    let backend = MemoryObjectBackend::default();
+    backend.inject(Operation::Head, Fault::Stall);
+    let mut mirror = mirror(backend, 1);
+    let status = mirror.status();
+    let context = request(1);
+    let local = Local(7_000_128);
+    let pending = mirror.pump(&context, &local, 2, 0);
+    tokio::pin!(pending);
+    tokio::select! {
+        biased;
+        _=&mut pending=>panic!("injected HEAD should still be waiting"),
+        ()=tokio::task::yield_now()=>{}
+    }
+    status.retire("Orders");
+    assert_eq!(pending.await, Err(MirrorError::Fenced));
+    assert!(status.progress("Orders", 2).is_none());
+    assert_eq!(status.protected_offset(&local, "Orders", 2), Some(0));
+}

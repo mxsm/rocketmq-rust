@@ -21,7 +21,9 @@ mod format;
 pub mod upload;
 pub use format::ManifestPageV1;
 pub mod metadata;
+pub mod mirror;
 pub mod policy;
+pub mod s3_config;
 
 use std::fmt;
 

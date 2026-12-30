@@ -57,6 +57,7 @@ use crate::store_error::StoreError;
 use crate::store_error::StoreOperation;
 
 pub(crate) mod local_queue_source;
+mod object_mirror;
 
 pub(crate) struct RoutedRead {
     pub(crate) result: GetMessageResult,
@@ -116,6 +117,13 @@ pub(crate) fn route_tiered_read(
 /// The last safe *physical* frontier. Even when every sampled queue had
 /// caught up, the next append can share the last segment of that sample.
 pub(crate) struct PullWalPin {
+    mirror: std::sync::OnceLock<rocketmq_tieredstore::object_store::mirror::MirrorStatus>,
+    #[cfg(feature = "tiered-s3")]
+    backend: std::sync::OnceLock<
+        rocketmq_tieredstore::object_store::metadata::ObjectMetadataStore<
+            rocketmq_tieredstore::object_store::backend::s3::S3Backend,
+        >,
+    >,
     frontier: AtomicU64,
     segment_size: u64,
     log: CommitLogReadHandle,
@@ -137,6 +145,9 @@ impl PullWalPin {
         group: TaskGroup,
     ) -> Self {
         Self {
+            mirror: std::sync::OnceLock::new(),
+            #[cfg(feature = "tiered-s3")]
+            backend: std::sync::OnceLock::new(),
             frontier: AtomicU64::new(u64::MAX),
             segment_size,
             log,
@@ -177,10 +188,18 @@ impl PullWalPin {
             .iter()
             .flat_map(|(topic, queues)| queues.keys().map(move |&id| (topic.clone(), id)))
             .collect();
+        if let Some(mirror) = self.mirror.get() {
+            mirror.observe_inventory(keys.iter().map(|(topic, id)| (topic.as_str(), *id)));
+        }
         for key in keys {
             let (name, id) = &key;
             let topic = name.as_str();
             let id = *id;
+            if let Some(mirror) = self.mirror.get() {
+                if let Some(offset) = mirror.protected_offset(self.source.as_ref(), topic, id) {
+                    safe = safe.min(offset as i64);
+                }
+            }
             if pull.watermarks().state(topic, id).is_none() {
                 continue;
             }
@@ -338,6 +357,7 @@ impl TieredStoreDecorator {
     }
 
     pub async fn start(&self) -> Result<(), StoreError> {
+        self.start_object_mirror()?;
         self.store.start().await?;
         if let (Some(pin), Some(pull)) = (&self.pin, self.store.pull_dispatcher()) {
             pin.start(pull.clone()).await?;
@@ -364,6 +384,9 @@ impl TieredStoreDecorator {
 
     pub(crate) fn request_topic_deletion(&self, topic: &str, unused: bool) {
         if !unused || !self.topic_filter().should_skip(topic) {
+            if let Some(status) = self.object_status() {
+                status.retire(topic);
+            }
             self.store.request_topic_deletion(topic);
         }
     }
@@ -410,7 +433,7 @@ impl TieredStoreDecorator {
     /// Only the forced disk watermark may release tiered retention. Other
     /// owners (including timers) keep their own independent pins.
     pub(crate) fn cleanup_pin(&self, forced: bool) -> Option<u64> {
-        if forced {
+        if forced && self.store.config().object_storage.is_none() {
             warn!("forced CommitLog cleanup may leave gaps in tiered data");
             None
         } else {
@@ -449,7 +472,8 @@ impl TieredStoreDecorator {
     pub(crate) fn dispatch_status(&self) -> (bool, QueueSummary) {
         self.store.pull_dispatcher().map_or_else(Default::default, |pull| {
             let summary = pull.watermarks().summary();
-            (summary.blocked == 0, summary)
+            let ready = self.store.config().object_storage.is_none() || self.object_status().is_some_and(|s| s.ready());
+            (ready && summary.blocked == 0, summary)
         })
     }
 
@@ -478,10 +502,16 @@ impl TieredStoreDecorator {
     }
 
     pub(crate) fn consume_queue_min_offset(&self, topic: &str, queue_id: i32) -> Option<i64> {
+        if !self.permits_read(topic) {
+            return None;
+        }
         self.store.consume_queue_min_offset(topic, queue_id)
     }
 
     pub(crate) fn earliest_message_timestamp(&self, topic: &str, queue_id: i32) -> Option<i64> {
+        if !self.permits_read(topic) {
+            return None;
+        }
         self.store.earliest_message_timestamp(topic, queue_id)
     }
 
@@ -510,6 +540,9 @@ impl TieredStoreDecorator {
         message_filter: Option<ArcMessageFilter>,
         local_available: bool,
     ) -> Result<Option<GetMessageResult>, StoreError> {
+        if !self.permits_read(topic) {
+            return Ok(None);
+        }
         let metrics = self.store.metrics();
         metrics.record_get_message_fallback(topic.as_str(), group.as_str());
         match self
@@ -550,6 +583,9 @@ impl TieredStoreDecorator {
         end_timestamp: i64,
         local_available: bool,
     ) -> Result<Option<QueryMessageResult>, StoreError> {
+        if !self.permits_read(topic) {
+            return Ok(None);
+        }
         match self
             .store
             .fetcher()
@@ -589,6 +625,9 @@ impl TieredStoreDecorator {
         timestamp: i64,
         boundary_type: BoundaryType,
     ) -> Result<Option<i64>, StoreError> {
+        if !self.permits_read(topic) {
+            return Ok(None);
+        }
         self.store
             .fetcher()
             .get_offset_by_time_with_boundary(topic.to_string(), queue_id, timestamp, boundary_type)
@@ -602,6 +641,9 @@ impl TieredStoreDecorator {
         queue_id: i32,
         consume_queue_offset: i64,
     ) -> Result<i64, StoreError> {
+        if !self.permits_read(topic) {
+            return Ok(-1);
+        }
         self.store
             .fetcher()
             .get_message_timestamp(topic.to_string(), queue_id, consume_queue_offset)
