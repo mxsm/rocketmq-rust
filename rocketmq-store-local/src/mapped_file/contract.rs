@@ -268,18 +268,12 @@ pub trait MappedFile {
         Ok(self.flush(flush_least_pages))
     }
 
-    /// Commits the data to the mapped file.
+    /// Commits eligible data and returns the committed byte position within the file.
     ///
-    /// This method ensures that the changes made to the mapped file are committed to storage,
-    /// based on the specified minimum number of pages. It is crucial for ensuring data integrity
-    /// and durability.
-    ///
-    /// # Arguments
-    /// * `commit_least_pages` - The minimum number of pages to commit. This allows for flexibility
-    ///   in how data is committed, enabling optimizations based on the underlying storage system.
-    ///
-    /// # Returns
-    /// The number of pages actually committed.
+    /// `commit_least_pages` sets the page threshold for attempting a commit.
+    /// If admission is rejected or the commit fails, `DefaultMappedFile` returns
+    /// the current committed position. Use [`Self::flush`] to flush eligible data
+    /// and obtain the durable byte position.
     fn commit(&self, commit_least_pages: i32) -> i32;
 
     /// Commits eligible bytes, retaining the current watermark when lifecycle admission is rejected.
