@@ -459,12 +459,12 @@ fn underreported_permit_is_rejected_before_id_index_and_builder_with_exact_parts
     let registry = DeferredRegistry::<u64>::with_test_sequence(Arc::clone(&sequence));
     let called = Arc::new(AtomicBool::new(false));
     let called_by_builder = Arc::clone(&called);
-    let outcome = registry.register_with(parts, move |_| {
+    let builder_registration_result = registry.register_with(parts, move |_| {
         called_by_builder.store(true, Ordering::SeqCst);
         Ok::<_, std::io::Error>(7)
     });
     assert!(!called.load(Ordering::SeqCst));
-    let DeferredRegistrationResult::ContractViolation { violation, recovery } = outcome else {
+    let DeferredRegistrationResult::ContractViolation { violation, recovery } = builder_registration_result else {
         panic!("underreported permit must be a contract violation");
     };
     assert_eq!(violation, TransportContractViolation::DeferredRetainedSizeUnderreported);
@@ -1377,14 +1377,17 @@ fn closed_cleanup_owner_rejects_before_id_allocation_and_builder_execution() {
     let registry = DeferredRegistry::<u64>::with_test_sequence(Arc::clone(&sequence));
     let called = Arc::new(AtomicBool::new(false));
     let builder_called = Arc::clone(&called);
-    let outcome = registry.register_with(
+    let registration_with_closed_cleanup_owner = registry.register_with(
         harness.parts_with_cleanup::<u64>(harness.identity(207), &cleanup),
         move |_| {
             builder_called.store(true, Ordering::SeqCst);
             Ok::<_, BuilderFailure>(13)
         },
     );
-    assert!(matches!(outcome, DeferredRegistrationResult::SessionClosed));
+    assert!(matches!(
+        registration_with_closed_cleanup_owner,
+        DeferredRegistrationResult::SessionClosed
+    ));
     assert!(!called.load(Ordering::SeqCst));
     assert_eq!(sequence.load(Ordering::SeqCst), 900);
     assert_eq!(registry.inner.index_counts(), (0, 0, 0));
