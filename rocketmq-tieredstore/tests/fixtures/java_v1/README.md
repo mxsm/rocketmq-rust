@@ -33,3 +33,13 @@ mapped files live under a disposable directory, separate from the fixture tree.
 * The filter decisions include the Java system topic set, prefix checks, broker,
   cluster, LMQ, near misses, and a runtime blacklist addition. The damaged
   samples each mutate a valid record, a queue reference, or a pending index link.
+
+To check the reverse direction, write fresh Rust output to a new directory and
+use the same pinned Java reader to check CommitLog bodies, CQ references, and
+queries against both index layouts.
+
+```sh
+export ROCKETMQ_JAVA_GOLDEN_EXPORT="$(mktemp -d)/rust"
+cargo test -p rocketmq-tieredstore --test java_v1_golden export_for_java_reader -- --ignored
+python3 -B rocketmq-tieredstore/tests/fixtures/java_v1/generate.py --verify-rust "$ROCKETMQ_JAVA_GOLDEN_EXPORT"
+```

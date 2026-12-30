@@ -14,15 +14,15 @@
 
 //! Apache RocketMQ 5.5.1 writes these files. Rust CI only consumes the committed corpus.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use rocketmq_model::common::hasher::string_hasher::JavaStringHasher;
 use rocketmq_model::common::topic::TopicValidator;
-use rocketmq_model::consistent_hash::{HashFunction, MD5Hash};
-use rocketmq_protocol::message::frame::parse_frame;
-use rocketmq_store_api::StoreOperation;
+use rocketmq_tieredstore::codec::{IndexRecord, JavaIndex, JavaV1Codec, TieredRecordCodec};
 use rocketmq_tieredstore::dispatcher::TieredTopicFilter;
-use rocketmq_tieredstore::file::ConsumeQueueUnit;
+use rocketmq_tieredstore::file::{ConsumeQueueUnit, FileSegmentType};
+use rocketmq_tieredstore::object_store::{Digest, StorageFormat};
+use rocketmq_tieredstore::store::TieredStoreIdentity;
 use serde_json::Value;
 
 const MANIFEST: &str = include_str!("fixtures/java_v1/data/manifest.json");
@@ -47,123 +47,206 @@ fn java_paths_and_every_topic_filter_rule() {
     TopicValidator::add_system_topic(topic);
     assert_eq!(filter.should_skip(topic), dynamic["after"].as_bool().unwrap());
 
+    let identity = TieredStoreIdentity {
+        cluster_name: cluster.into(),
+        broker_name: broker.into(),
+    };
     for path in manifest["paths"].as_array().unwrap() {
-        let kind = path["type"].as_str().unwrap();
-        let queue = if kind == "INDEX" { "rmq_sys_INDEX/0" } else { "Orders/2" };
-        let offset = path["offset"].as_u64().unwrap();
-        let namespace = format!("{:08x}_{cluster}/{broker}", MD5Hash.hash(cluster));
-        let name = format!("{:08x}{offset:020}", MD5Hash.hash(&offset.to_string()));
-        assert_eq!(path["path"], format!("{namespace}/{queue}/{kind}/{name}"));
+        let kind = match path["type"].as_str().unwrap() {
+            "COMMIT_LOG" => FileSegmentType::CommitLog,
+            "CONSUME_QUEUE" => FileSegmentType::ConsumeQueue,
+            "INDEX" => FileSegmentType::Index,
+            other => panic!("unexpected segment kind {other}"),
+        };
+        let offset = path["offset"].as_i64().unwrap();
+        let actual = JavaV1Codec.segment_path(&identity, "Orders", 2, kind, offset).unwrap();
+        assert_eq!(path["path"], actual);
+        assert!(JavaV1Codec.segment_path(&identity, "../x", 2, kind, offset).is_err());
     }
+}
+
+fn rebuild_messages() -> BTreeMap<String, Vec<u8>> {
+    let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+    let local = data("local.bin");
+    let units = data("consume-queue.bin");
+    let mut logs = BTreeMap::<String, Vec<u8>>::new();
+    let mut cq = Vec::new();
+    let mut cursor = 0;
+    assert_eq!(JavaV1Codec.format(), StorageFormat::JavaV1);
+    for (index, frame) in manifest["frames"].as_array().unwrap().iter().enumerate() {
+        let name = frame["segment"].as_str().unwrap();
+        let size = frame["size"].as_u64().unwrap() as usize;
+        let src = &local[cursor..cursor + size];
+        let original = JavaV1Codec.decode_commit_log(src).unwrap();
+        assert_eq!(frame["local_offset"], original.meta.commit_log_offset);
+        let log = logs.entry(name.to_owned()).or_default();
+        let offset = frame["offset"].as_i64().unwrap();
+        let tiered = JavaV1Codec.encode_commit_log(src, offset).unwrap();
+        assert_eq!(&src[..28], &tiered[..28]);
+        assert_eq!(&src[36..], &tiered[36..]);
+        let reference = data(name);
+        let expected = &reference[log.len()..log.len() + size];
+        assert_eq!(tiered.as_ref(), expected);
+        let bytes = &units[index * 20..][..20];
+        let unit = JavaV1Codec.decode_consume_queue(bytes).unwrap();
+        let message = JavaV1Codec.validate_reference(&unit, expected).unwrap();
+        assert_eq!(frame["topic"], message.topic);
+        assert_eq!(frame["queue"], message.meta.queue_id);
+        assert_eq!(frame["queue_offset"], message.meta.queue_offset);
+        assert_eq!(frame["flags"], message.meta.sys_flag.bits());
+        assert_eq!(offset, message.meta.commit_log_offset);
+        assert_eq!(frame["tag"], unit.tags_code);
+        if frame["kind"] == "max-properties" {
+            assert_eq!(message.properties.len(), i16::MAX as usize);
+        } else {
+            assert_eq!(frame["properties"], message.properties);
+        }
+        let encoded = JavaV1Codec
+            .encode_consume_queue(&ConsumeQueueUnit {
+                commit_log_offset: offset,
+                size: original.meta.store_size,
+                tags_code: frame["tag"].as_i64().unwrap(),
+            })
+            .unwrap();
+        cq.extend(encoded);
+        log.extend_from_slice(&tiered);
+        cursor += size;
+    }
+    assert_eq!(cursor, local.len());
+    logs.insert("consume-queue.bin".into(), cq);
+    for (name, bytes) in &logs {
+        assert_eq!(bytes, &data(name), "{name}");
+    }
+    logs
 }
 
 #[test]
 fn java_frames_and_queue_references_match_across_segment_boundaries() {
-    let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
-    let local = data("local.bin");
-    let units = data("consume-queue.bin");
-    let mut cursor = 0;
-    let mut index = 0;
-    for segment in ["commit-log-a.bin", "commit-log-b.bin", "commit-log-c.bin"] {
-        let log = data(segment);
-        let mut pos = 0;
-        while pos < log.len() {
-            let frame = &manifest["frames"][index];
-            assert_eq!(frame["segment"], segment);
-            let size = frame["size"].as_u64().unwrap() as usize;
-            let src = &local[cursor..cursor + size];
-            let tiered = &log[pos..pos + size];
-            let (layout, meta) = parse_frame(tiered).unwrap();
-            assert_eq!(frame["topic"], std::str::from_utf8(&tiered[layout.topic]).unwrap());
-            assert_eq!(frame["queue"], meta.queue_id);
-            assert_eq!(frame["queue_offset"], meta.queue_offset);
-            assert_eq!(frame["offset"], meta.commit_log_offset);
-            assert_eq!(frame["local_offset"], parse_frame(src).unwrap().1.commit_log_offset);
-            assert_eq!(&src[..28], &tiered[..28]);
-            assert_eq!(&src[36..], &tiered[36..]);
-            let bytes = &units[index * 20..][..20];
-            let unit = ConsumeQueueUnit::decode_slice(StoreOperation::Load, bytes).unwrap();
-            assert_eq!(unit.encode().as_ref(), bytes);
-            assert_eq!(unit.commit_log_offset, meta.commit_log_offset);
-            assert_eq!(unit.size, meta.store_size);
-            assert_eq!(frame["tag"], unit.tags_code);
-            pos += size;
-            cursor += size;
-            index += 1;
-        }
-    }
-    assert_eq!(cursor, local.len());
-    assert_eq!(index, manifest["frames"].as_array().unwrap().len());
-    assert_eq!(units.len(), index * 20);
-    for name in ["bad-truncated", "bad-size", "bad-magic", "bad-body", "bad-properties"] {
-        assert!(parse_frame(&data(&format!("{name}.bin"))).is_err(), "{name}");
-    }
-    let broken = ConsumeQueueUnit::decode_slice(StoreOperation::Load, &data("bad-cq.bin")).unwrap();
-    assert!(!manifest["frames"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|f| f["offset"] == broken.commit_log_offset));
+    assert_eq!(rebuild_messages().len(), 4);
 }
 
-// Java's slot count in the header is the occupied count, not the slot table width.
-// Derive the pending table and the compact byte ranges independently of the files.
 #[test]
-fn java_index_slots_and_items_are_big_endian_and_acyclic() {
+fn invalid_frames_and_dangling_units_cannot_be_uploaded() {
+    for name in ["bad-truncated", "bad-size", "bad-magic", "bad-body", "bad-properties"] {
+        let frame = data(&format!("{name}.bin"));
+        assert!(JavaV1Codec.validate_frame_without_copy(&frame).is_err(), "{name}");
+        assert!(JavaV1Codec.encode_commit_log(&frame, 0).is_err(), "{name}");
+    }
+    let first = &data("commit-log-a.bin")[..128];
+    for size in 0..first.len() {
+        assert!(JavaV1Codec.encode_commit_log(&first[..size], 0).is_err());
+    }
+    let mut corrupt_body = first.to_vec();
+    corrupt_body[88] ^= 1;
+    assert!(JavaV1Codec.encode_commit_log(&corrupt_body, 0).is_err());
+    assert!(JavaV1Codec.encode_commit_log(first, -1).is_err());
+    assert!(JavaV1Codec.encode_commit_log(first, i64::MAX).is_err());
+    let broken = JavaV1Codec.decode_consume_queue(&data("bad-cq.bin")).unwrap();
+    assert!(JavaV1Codec.validate_reference(&broken, first).is_err());
+    for invalid in [&[0; 19][..], &[0; 20], &[255; 20], &[0; 21]] {
+        assert!(JavaV1Codec.decode_consume_queue(invalid).is_err());
+    }
+}
+
+fn topics() -> BTreeMap<String, i32> {
+    BTreeMap::from([("Orders".into(), 9)])
+}
+
+fn rebuild_index() -> JavaIndex {
     let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
-    let slots = manifest["slots"].as_u64().unwrap() as usize;
-    let capacity = manifest["capacity"].as_u64().unwrap() as usize;
-    let keys = manifest["keys"].as_array().unwrap();
     let begin = manifest["begin_timestamp"].as_i64().unwrap();
-    let base = 28 + 8 * slots;
-    let mut groups = vec![Vec::new(); slots];
-    let mut pending = vec![0_u8; base + capacity * 32];
-    let mut compact = vec![0_u8; base];
-    for (i, key) in keys.iter().enumerate() {
-        let hash = JavaStringHasher::hash_str(&format!("Orders#{}", key["key"].as_str().unwrap())) & i32::MAX;
-        let group = &mut groups[hash as usize % slots];
-        let mut bytes = Vec::new();
-        bytes.extend(hash.to_be_bytes());
-        bytes.extend(9_i32.to_be_bytes());
-        bytes.extend(2_i32.to_be_bytes());
-        bytes.extend(key["offset"].as_i64().unwrap().to_be_bytes());
-        bytes.extend((key["size"].as_i64().unwrap() as i32).to_be_bytes());
-        let seconds = (key["timestamp"].as_i64().unwrap() - begin) / 1000;
-        bytes.extend((seconds as i32).to_be_bytes());
-        bytes.extend(i32::to_be_bytes(group.last().copied().unwrap_or(0)));
-        group.push(i as i32 + 1);
-        let item = base + (i + 1) * 32;
-        pending[item..item + 32].copy_from_slice(&bytes);
+    let slots = manifest["slots"].as_u64().unwrap() as u32;
+    let capacity = manifest["capacity"].as_u64().unwrap() as u32;
+    let mut index = JavaIndex::new(begin, slots, capacity, topics()).unwrap();
+    for row in manifest["keys"].as_array().unwrap() {
+        index
+            .push(IndexRecord {
+                topic: "Orders",
+                queue_id: 2,
+                key: row["key"].as_str().unwrap(),
+                offset: row["offset"].as_i64().unwrap(),
+                timestamp: row["timestamp"].as_i64().unwrap(),
+                size: row["size"].as_i64().unwrap() as i32,
+            })
+            .unwrap();
     }
-    for (magic, header) in [(0xbcc50289_u32, &mut pending), (0xbcc50285_u32, &mut compact)] {
-        header[..4].copy_from_slice(&magic.to_be_bytes());
-        header[4..12].copy_from_slice(&begin.to_be_bytes());
-        header[12..20].copy_from_slice(&keys.last().unwrap()["timestamp"].as_i64().unwrap().to_be_bytes());
-        let used = groups.iter().filter(|g| !g.is_empty()).count() as i32;
-        header[20..24].copy_from_slice(&used.to_be_bytes());
-        header[24..28].copy_from_slice(&(keys.len() as i32).to_be_bytes());
+    index
+}
+
+#[test]
+fn java_index_slots_and_items_round_trip_and_query_in_java_order() {
+    let fixture = rebuild_index();
+    let pending = data("pending.bin");
+    let compact = data("compact.bin");
+    assert_eq!(fixture.encode_pending().unwrap().as_ref(), pending);
+    assert_eq!(fixture.encode_compact().unwrap().as_ref(), compact);
+    let loaded = JavaIndex::decode_pending(&pending, 5, topics()).unwrap();
+    let sealed = JavaIndex::decode_compact(&compact, 5, topics()).unwrap();
+    assert_eq!(loaded.encode_pending().unwrap().as_ref(), pending);
+    assert_eq!(loaded.encode_compact().unwrap().as_ref(), compact);
+    assert_eq!(sealed.encode_compact().unwrap().as_ref(), compact);
+    assert!(sealed.encode_pending().is_err());
+    for index in [fixture, loaded, sealed] {
+        assert_eq!(index.topic_ids(), &topics());
+        let hits = index.query("Orders", "k0", 0, i64::MAX);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].offset, 4_294_967_582);
+        assert_eq!(hits[1].offset, 4_294_967_313);
+        assert_eq!(
+            index.query("Orders", "k0", 1_700_000_002_000, 1_700_000_002_000),
+            &hits[..1]
+        );
+        assert_eq!(index.query("Orders", "上海🚀", 0, i64::MAX)[0].offset, 4_294_967_761);
+        assert!(index.query("missing", "k0", 0, i64::MAX).is_empty());
     }
-    for (slot, group) in groups.iter().enumerate() {
-        let pos = 28 + 8 * slot;
-        pending[pos..pos + 4].copy_from_slice(&group.last().copied().unwrap_or(0).to_be_bytes());
-        let start = compact.len() as i32;
-        compact[pos..pos + 4].copy_from_slice(&start.to_be_bytes());
-        compact[pos + 4..pos + 8].copy_from_slice(&(group.len() as i32 * 28).to_be_bytes());
-        for id in group.iter().rev() {
-            let pos = base + *id as usize * 32;
-            compact.extend(&pending[pos..pos + 28]);
-        }
+}
+
+#[test]
+fn reject_cycles_corrupt_ranges_and_missing_topic_ids() {
+    let pending = data("pending.bin");
+    let compact = data("compact.bin");
+    assert!(JavaIndex::decode_pending(&data("bad-index-loop.bin"), 5, topics()).is_err());
+    assert!(JavaIndex::decode_pending(&pending, 5, BTreeMap::new()).is_err());
+    assert!(JavaIndex::decode_compact(&compact, 5, BTreeMap::new()).is_err());
+    for pos in [0, 20, 24, 28, 32, 44, 68, 72] {
+        let mut corrupt = compact.clone();
+        corrupt[pos..pos + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(JavaIndex::decode_compact(&corrupt, 5, topics()).is_err(), "pos {pos}");
     }
-    assert_eq!(pending, data("pending.bin"));
-    assert_eq!(compact, data("compact.bin"));
-    let acyclic = |file: &[u8]| {
-        (1..=keys.len()).all(|id| {
-            let prev = base + id * 32 + 28;
-            (u32::from_be_bytes(file[prev..prev + 4].try_into().unwrap()) as usize) < id
-        })
+    for size in 0..compact.len() {
+        assert!(JavaIndex::decode_compact(&compact[..size], 5, topics()).is_err());
+    }
+    assert!(JavaIndex::new(0, 0, 8, topics()).is_err());
+    assert!(JavaIndex::new(0, u32::MAX, 1, topics()).is_err());
+    assert!(JavaIndex::new(0, 5, 8, BTreeMap::from([("a".into(), 1), ("b".into(), 1)])).is_err());
+}
+
+#[test]
+fn java_pending_reserves_item_zero_and_saturates_time_differences() {
+    let mut index = JavaIndex::new(1000, 2, 3, topics()).unwrap();
+    let item = |timestamp| IndexRecord {
+        topic: "Orders",
+        key: "key",
+        queue_id: 0,
+        offset: 0,
+        size: 100,
+        timestamp,
     };
-    assert!(acyclic(&pending));
-    assert!(!acyclic(&data("bad-index-loop.bin")));
+    assert!(index
+        .push(IndexRecord {
+            topic: "absent",
+            ..item(0)
+        })
+        .is_err());
+    index.push(item(0)).unwrap();
+    index.push(item(i64::MAX)).unwrap();
+    assert!(index.push(item(2)).is_err());
+    let pending = index.encode_pending().unwrap();
+    assert_eq!(&pending[..4], &0xbcc5_0285_u32.to_be_bytes());
+    let loaded = JavaIndex::decode_pending(&pending, 2, topics()).unwrap();
+    let hits = loaded.query("Orders", "key", 0, i64::MAX);
+    assert_eq!(hits[0].time_diff, i32::MAX);
+    assert_eq!(hits[1].time_diff, 0);
 }
 
 #[test]
@@ -183,7 +266,25 @@ fn every_java_fixture_matches_its_manifest_digest() {
         .count();
     assert_eq!(count, hashes.len());
     for (name, expected) in hashes {
-        let digest = rocketmq_tieredstore::object_store::Digest::of(&data(name));
-        assert_eq!(digest.to_string(), expected.as_str().unwrap(), "{name}");
+        assert_eq!(
+            Digest::of(&data(name)).to_string(),
+            expected.as_str().unwrap(),
+            "{name}"
+        );
     }
+}
+
+#[test]
+#[ignore = "manual interoperability test, writes a new directory for the Java reader"]
+fn export_for_java_reader() {
+    let output = std::env::var_os("ROCKETMQ_JAVA_GOLDEN_EXPORT").expect("set ROCKETMQ_JAVA_GOLDEN_EXPORT");
+    let dir = Path::new(&output);
+    std::fs::create_dir(dir).unwrap();
+    std::fs::write(dir.join("manifest.json"), MANIFEST).unwrap();
+    for (file, bytes) in rebuild_messages() {
+        std::fs::write(dir.join(file), bytes).unwrap();
+    }
+    let index = rebuild_index();
+    std::fs::write(dir.join("pending.bin"), index.encode_pending().unwrap()).unwrap();
+    std::fs::write(dir.join("compact.bin"), index.encode_compact().unwrap()).unwrap();
 }
