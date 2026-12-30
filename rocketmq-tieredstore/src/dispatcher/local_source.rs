@@ -82,8 +82,14 @@ impl LocalKeyText {
         self.text.is_empty()
     }
 
-    pub fn clear(&mut self) {
-        self.text.clear();
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.text.capacity()
+    }
+
+    /// Releases the text and its allocation.
+    pub fn reset(&mut self) {
+        *self = Self::new();
     }
 
     pub fn truncate(&mut self, len: usize) {

@@ -178,7 +178,12 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
         let mut active = self.active.lock().await;
         let mut entries = group.entries().skip(*cursor);
         loop {
-            let Some(first) = entries.next() else { return Ok(()) };
+            let Some(first) = entries.next() else {
+                // A group that exactly fills the file rotates now, like the
+                // entry-based path. At the sealed limit it waits like before.
+                self.rotate_due(&mut active, limit)?;
+                return Ok(());
+            };
             if !self.rotate_due(&mut active, limit)? {
                 return Err(error::unavailable(StoreOperation::AppendDerived));
             }

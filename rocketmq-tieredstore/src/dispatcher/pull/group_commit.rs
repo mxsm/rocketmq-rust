@@ -128,9 +128,9 @@ impl GroupCommit {
         self.used.fetch_sub(size, Ordering::AcqRel);
         self.keys.truncate(self.key_mark);
         if self.bytes == 0 {
-            // An idle or waiting queue keeps no buffer.
+            // An idle or waiting queue keeps no buffer or key storage.
             self.log = BytesMut::new();
-            self.keys.clear();
+            self.keys.reset();
         } else {
             self.log.truncate(self.bytes);
         }
@@ -229,7 +229,6 @@ impl GroupCommit {
         }
         self.indexed = 0;
         self.messages.clear();
-        self.keys.clear();
         self.pending = None;
         self.oldest = None;
         self.release(self.bytes);
@@ -240,5 +239,36 @@ impl GroupCommit {
 impl Drop for GroupCommit {
     fn drop(&mut self) {
         self.release(self.bytes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_batch_releases_the_shared_key_storage() {
+        let used = Arc::new(AtomicUsize::new(0));
+        let mut batch = GroupCommit::new(used.clone());
+        assert!(batch.reserve(16_384, usize::MAX));
+        batch.key_mark = batch.keys.len();
+        let span = batch.keys.push(&"k".repeat(16_000));
+        assert_eq!(batch.keys.get(span).unwrap().len(), 16_000);
+        batch.release(16_384);
+        assert_eq!((batch.size(), used.load(Ordering::Acquire)), (0, 0));
+        assert_eq!((batch.keys.len(), batch.keys.capacity()), (0, 0));
+    }
+
+    #[test]
+    fn rejected_first_record_releases_the_shared_key_storage() {
+        let used = Arc::new(AtomicUsize::new(0));
+        let mut batch = GroupCommit::new(used.clone());
+        assert!(batch.reserve(8, usize::MAX));
+        batch.key_mark = batch.keys.len();
+        let _ = batch.keys.push(&"k".repeat(100));
+        // A rejected read discards the whole first record, like `lost` in the scheduler.
+        batch.release(8);
+        assert_eq!((batch.size(), batch.len()), (0, 0));
+        assert_eq!(batch.keys.capacity(), 0);
     }
 }

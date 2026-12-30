@@ -189,8 +189,28 @@ async fn waiting_file_is_completed_after_a_crash_and_matches_the_old_layout() ->
     let root = tempfile::tempdir().unwrap();
     let index = fixture(&root, 8192, 3);
     let items = [entry("A", 0), entry("B", 1), entry("A", 2)];
-    index.append(&items, &mut 0).await?;
+    let mut keys = LocalKeyText::new();
+    let messages: Vec<_> = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| LocalIndexMessage {
+            unit: LocalCqUnit {
+                queue_offset: i as i64,
+                commit_log_offset: item.commit_log_offset as i64,
+                size: item.message_size as i32,
+                tags_code: 0,
+            },
+            store_timestamp: item.store_timestamp,
+            keys: Some(keys.push(&item.key)),
+            uniq_key: None,
+        })
+        .collect();
+    let group = IndexGroup::new("Topic", 0, 0, &messages, &keys);
+    let mut cursor = 0;
+    index.append_group(&group, &mut cursor).await?;
+    assert_eq!(cursor, items.len());
     let local = index.path.with_file_name(format!("{SEALED_PREFIX}{:020}", 1));
+    assert!(local.exists(), "a group that exactly fills the file rotates now");
     let base = item_base_position(8192);
     let table = |bytes: &[u8]| bytes[HEADER_SIZE..base].iter().any(|byte| *byte != 0);
     assert!(!table(&std::fs::read(&local).unwrap()), "the crash left no slot table");
