@@ -1811,7 +1811,7 @@ async fn resume_without_an_owned_processor_terminalizes_as_processor_unavailable
     );
     let handler_calls = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&handler_calls);
-    let outcome = claim
+    let resume_result_without_processor = claim
         .resume(DeferredResumeRetainedSize::new(0), move |_, _| async move {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(
@@ -1821,7 +1821,7 @@ async fn resume_without_an_owned_processor_terminalizes_as_processor_unavailable
         })
         .await
         .expect("missing processor is a normal lifecycle outcome");
-    assert_eq!(outcome, DeferredResumeResult::Cancelled);
+    assert_eq!(resume_result_without_processor, DeferredResumeResult::Cancelled);
     assert_eq!(
         state.terminal_reason(),
         Some(crate::dispatch::DeferredTerminalReason::ProcessorUnavailable)
