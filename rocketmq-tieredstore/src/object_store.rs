@@ -24,6 +24,7 @@ pub use format::ManifestPageV1;
 pub mod metadata;
 pub mod mirror;
 pub mod policy;
+pub mod reader;
 pub mod s3_config;
 
 use std::fmt;

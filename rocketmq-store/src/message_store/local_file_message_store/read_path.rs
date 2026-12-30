@@ -403,11 +403,18 @@ impl LocalFileMessageStore {
         result.set_min_offset(min_offset);
 
         #[cfg(feature = "tieredstore")]
-        if let Some(tiered_store) = self
-            .tiered_store
-            .as_ref()
-            .filter(|store| store.should_try_get_message(status, local_residency))
-        {
+        if let Some(tiered_store) = self.tiered_store.as_ref().filter(|store| {
+            let probe = if matches!(
+                status,
+                GetMessageStatus::OffsetOverflowOne | GetMessageStatus::OffsetOverflowBadly
+            ) && store.may_have_object_suffix(topic, queue_id, max_offset)
+            {
+                GetMessageStatus::OffsetFoundNull
+            } else {
+                status
+            };
+            store.should_try_get_message(probe, local_residency)
+        }) {
             let tiered = match tiered_store
                 .get_message(
                     group,
@@ -528,37 +535,27 @@ impl LocalFileMessageStore {
         }) {
             let local = !query_message_result.message_maped_list.is_empty();
             // Ask for the full limit. Up to every local hit can also be present in the tiered index.
-            match tiered
+            let fetched = tiered
                 .query_message(topic, key, max_num, begin_timestamp, end_timestamp, local)
-                .await
-            {
-                Ok(Some(mut remote)) if !local => {
-                    self.apply_runtime_index_safety(&mut remote);
-                    return Some(remote);
-                }
-                Ok(Some(remote)) => {
-                    for record in remote.message_maped_list {
-                        if query_message_result.message_maped_list.len() >= max_num as usize {
-                            break;
-                        }
-                        // Tiered storage preserves the physical CommitLog frame byte for byte.
-                        let Ok(frame) = record.try_get_buffer() else { continue };
-                        if !query_message_result
-                            .message_maped_list
-                            .iter()
-                            .any(|hit| hit.try_get_buffer().ok() == Some(frame))
-                        {
-                            query_message_result.add_message(record);
-                        }
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    warn!(topic = %topic, error = %error, "tiered query failed");
-                    if !local {
-                        return None;
-                    }
-                }
+                .await;
+            let object_topic = tiered
+                .inner()
+                .config()
+                .object_storage
+                .as_ref()
+                .is_some_and(|config| config.topics.contains_key(topic.as_str()));
+            if let Err(error) = crate::tieredstore::merge_tiered_query(
+                &mut query_message_result,
+                fetched,
+                max_num as usize,
+                object_topic,
+            ) {
+                warn!(topic = %topic, error = %error, "fatal tiered query failure");
+                return None;
+            }
+            if !local && !query_message_result.message_maped_list.is_empty() {
+                self.apply_runtime_index_safety(&mut query_message_result);
+                return Some(query_message_result);
             }
         }
 
