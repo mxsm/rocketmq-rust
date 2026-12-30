@@ -165,6 +165,124 @@ async fn shared_key_group_writes_the_same_index_records_as_copied_entries() -> R
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn many_distinct_keys_stay_byte_compatible_and_allow_concurrent_lookups() -> Result<(), StoreError> {
+    let root = TempDir::new().unwrap();
+    let grouped = Arc::new(fixture(&root, 8192, 8192));
+    let copied_root = TempDir::new().unwrap();
+    let copied = fixture(&copied_root, 8192, 8192);
+    let keys_text = (0..4096).map(|i| format!("{i:04}")).collect::<Vec<_>>().join(" ");
+    let mut shared = LocalKeyText::new();
+    let key_span = shared.push(&keys_text);
+    let uniq_span = shared.push("uniq-0");
+    let messages = [LocalIndexMessage {
+        unit: LocalCqUnit {
+            queue_offset: 0,
+            commit_log_offset: 0,
+            size: 8,
+            tags_code: 0,
+        },
+        store_timestamp: 1000,
+        keys: Some(key_span),
+        uniq_key: Some(uniq_span),
+    }];
+    let entries: Vec<_> = collect_index_keys(Some(&keys_text), Some("uniq-0"), None)
+        .into_iter()
+        .map(|key| TieredIndexEntry {
+            topic: "Topic".into(),
+            key,
+            queue_id: 0,
+            queue_offset: 0,
+            commit_log_offset: 0,
+            message_size: 8,
+            store_timestamp: 1000,
+        })
+        .collect();
+    let group = IndexGroup::new("Topic", 0, 0, &messages, &shared);
+    let prepared = group.prepare();
+    assert_eq!(prepared.len(), entries.len());
+    assert!(prepared
+        .iter()
+        .zip(&entries)
+        .all(|(record, entry)| record.key == entry.key));
+    copied.append(&entries, &mut 0).await?;
+    let lookup = {
+        let grouped = grouped.clone();
+        tokio::spawn(async move { grouped.query("Topic", "4095", 1, 0, i64::MAX).await })
+    };
+    let mut cursor = 0;
+    grouped
+        .append_group(&group, &mut cursor)
+        .await
+        .expect("a multi-key group stages while lookups wait");
+    assert_eq!(cursor, entries.len());
+    lookup.await.unwrap()?;
+    assert_eq!(
+        std::fs::read(&grouped.path).unwrap(),
+        std::fs::read(&copied.path).unwrap()
+    );
+    assert_eq!(
+        grouped.query("Topic", "4095", 1, 0, i64::MAX).await?,
+        entries.iter().filter(|e| e.key == "4095").cloned().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        grouped.query("Topic", "uniq-0", 1, 0, i64::MAX).await?,
+        entries
+            .iter()
+            .filter(|e| e.key == "uniq-0")
+            .cloned()
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn partially_staged_group_retries_from_its_cursor() -> Result<(), StoreError> {
+    let root = TempDir::new().unwrap();
+    // Every file holds two records, so the group spans several limited stages.
+    let index = fixture(&root, 8192, 2);
+    let keys_text = "0000 0001 0002 0003";
+    let mut shared = LocalKeyText::new();
+    let messages: Vec<_> = (0..4)
+        .map(|i| LocalIndexMessage {
+            unit: LocalCqUnit {
+                queue_offset: i,
+                commit_log_offset: i * 8,
+                size: 8,
+                tags_code: 0,
+            },
+            store_timestamp: 1000 + i,
+            keys: Some(shared.push(keys_text)),
+            uniq_key: Some(shared.push(&format!("uniq-{i}"))),
+        })
+        .collect();
+    let group = IndexGroup::new("Topic", 0, 0, &messages, &shared);
+    let total = group.prepare().len();
+    let mut cursor = 0;
+    let error = index
+        .append_group(&group, &mut cursor)
+        .await
+        .expect_err("the first staging stops at the sealed-file limit");
+    assert_eq!(error.descriptor(), &rocketmq_error::STORAGE_UNAVAILABLE);
+    assert!(cursor > 0 && cursor < total);
+    for _ in 0..8 {
+        index.seal_due(|| true).await.expect("sealing waiting files succeeds");
+        match index.append_group(&group, &mut cursor).await {
+            Ok(()) => break,
+            Err(error) => assert_eq!(error.descriptor(), &rocketmq_error::STORAGE_UNAVAILABLE),
+        }
+    }
+    assert_eq!(cursor, total);
+    index.seal_due(|| true).await.expect("the final waiting files seal");
+    let expected = group.prepare();
+    for key in ["0000", "0003", "uniq-0", "uniq-3"] {
+        let entries = index.query("Topic", key, 16, 0, i64::MAX).await?;
+        let wanted = expected.iter().filter(|record| record.key == key).count();
+        assert_eq!(entries.len(), wanted, "{key}");
+    }
+    Ok(())
+}
+
 #[test]
 fn rejected_group_does_not_publish_slot_state() -> Result<(), StoreError> {
     let root = TempDir::new().unwrap();

@@ -139,7 +139,10 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
     /// rotation, encoding or local file operations fail, or the builder makes
     /// no progress.
     pub(crate) async fn append_group(&self, group: &IndexGroup<'_>, cursor: &mut usize) -> Result<(), StoreError> {
-        self.stage_group(group, cursor, MAX_SEALED_FILES).await
+        // Key splitting and deduplication do not need the active lock. Preparing
+        // the borrowed records outside it keeps lookups from waiting on them.
+        let records = group.prepare();
+        self.stage_group(group, &records, cursor, MAX_SEALED_FILES).await
     }
 
     /// Recovery and fixtures run before the publisher and must stage every entry.
@@ -174,11 +177,16 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
         }
     }
 
-    async fn stage_group(&self, group: &IndexGroup<'_>, cursor: &mut usize, limit: usize) -> Result<(), StoreError> {
+    async fn stage_group(
+        &self,
+        group: &IndexGroup<'_>,
+        records: &[IndexRecordRef<'_>],
+        cursor: &mut usize,
+        limit: usize,
+    ) -> Result<(), StoreError> {
         let mut active = self.active.lock().await;
-        let mut entries = group.entries().skip(*cursor);
         loop {
-            let Some(first) = entries.next() else {
+            let Some(first) = records.get(*cursor).copied() else {
                 // A group that exactly fills the file rotates now, like the
                 // entry-based path. At the sealed limit it waits like before.
                 self.rotate_due(&mut active, limit)?;
@@ -189,8 +197,8 @@ impl<P: TieredStoreProvider> LocalIndex<P> {
             }
             let begin = first.store_timestamp;
             let builder = active.builder.get_or_insert_with(|| Builder::new(&self.config, begin));
-            let records = std::iter::once(first).chain(entries.by_ref());
-            let written = match builder.append_records(&self.path, records, group.messages_len()) {
+            let pending = records[*cursor..].iter().copied();
+            let written = match builder.append_records(&self.path, pending, group.messages_len()) {
                 Ok(count) => count,
                 Err(err) => {
                     if builder.header.item_count == 0 {
@@ -496,6 +504,12 @@ impl<'a> IndexGroup<'a> {
             current: None,
             seen: Vec::new(),
         }
+    }
+
+    /// Splits and deduplicates the group keys once, in group order, before
+    /// the active index lock is taken.
+    pub(crate) fn prepare(&self) -> Vec<IndexRecordRef<'a>> {
+        self.entries().collect()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
