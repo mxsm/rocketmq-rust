@@ -213,9 +213,11 @@ impl fmt::Debug for BrokerLiveInfo {
 /// timestamps and data versions. Uses DashMap for concurrent access.
 ///
 /// # Performance
-/// - Read operations: O(1) average with sharded locking
-/// - Write operations: O(1) average, per-entry lock
-/// - Heartbeat updates: atomic timestamp update for an existing broker
+/// - Looking up a broker by its full key takes O(1) time on average.
+///   `get_all` and `get_expired_brokers` scan the table.
+/// - Heartbeats update the timestamp atomically. With expiry indexing enabled,
+///   registrations and heartbeat updates also acquire the index mutex and
+///   update the deadline tree in O(log n) time for `n` indexed brokers.
 ///
 /// # Example
 /// ```no_run
