@@ -851,7 +851,7 @@ async fn queued_preflight_deadline_matches_direct_not_started_classification_wit
     ));
     let send = tokio::spawn(async move {
         let mut connection = queued_connection;
-        let outcome = connection
+        let queued_send_result_at_deadline = connection
             .send_payload_inner(
                 OutboundPayload::Contiguous(Bytes::from_static(b"queued")),
                 AdmissionClass::Data,
@@ -865,15 +865,15 @@ async fn queued_preflight_deadline_matches_direct_not_started_classification_wit
                 "typed-queued-target".into(),
             )
             .await;
-        (connection, outcome)
+        (connection, queued_send_result_at_deadline)
     });
 
     checked.notified().await;
     tokio::time::advance(std::time::Duration::from_millis(10)).await;
     tokio::task::yield_now().await;
     resume.notify_one();
-    let (mut queued_connection, outcome) = send.await.expect("queued send task");
-    let response = outcome
+    let (mut queued_connection, queued_send_result_at_deadline) = send.await.expect("queued send task");
+    let response = queued_send_result_at_deadline
         .expect_err("queued preflight deadline must fail")
         .into_response();
     assert_normal_rejection(response, ResponseCompletionResult::DeadlineExpired);
