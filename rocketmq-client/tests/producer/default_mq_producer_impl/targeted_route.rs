@@ -322,6 +322,93 @@ async fn query_message_distinguishes_broker_failures_from_a_miss() {
 }
 
 #[tokio::test]
+async fn query_message_returns_a_matching_result_when_another_broker_fails() {
+    use rocketmq_model::message::{StoredMessage, SystemKey};
+    use rocketmq_protocol::message::frame::encode_frame;
+    use rocketmq_protocol::protocol::header::query_message_response_header::QueryMessageResponseHeader;
+    use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+    use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
+    use rocketmq_protocol::protocol::RemotingSerializable;
+
+    let fixture = TargetedRouteFixture::start().await;
+    let mut producer = fixture.namespaced_producer("query-result-group");
+    let processor = &fixture.processor;
+    // Both brokers use the same loopback server, which replies in query order.
+    let addrs = HashMap::from([(mix_all::MASTER_ID, fixture.server.local_addr().to_string().into())]);
+    let route = TopicRouteData {
+        broker_datas: ["broker-a", "broker-b"]
+            .map(|name| BrokerData::new("cluster-a".into(), name.into(), addrs.clone(), None))
+            .into(),
+        ..Default::default()
+    };
+    let mut body = bytes::BytesMut::new();
+    let mut message = StoredMessage {
+        topic: "tenant%Orders".into(),
+        body: Some(bytes::Bytes::from_static(b"query-body")),
+        ..Default::default()
+    };
+    message.properties.set(SystemKey::Keys, "key").unwrap();
+    encode_frame(&message, &mut body).unwrap();
+    let mut success = RemotingCommand::create_success_response_command_with_header(QueryMessageResponseHeader {
+        index_last_update_timestamp: 42,
+        index_last_update_phyoffset: 0,
+    })
+    .set_body(body.freeze());
+    success.try_make_custom_header_to_net().unwrap();
+
+    let route_response = RemotingCommand::create_success_response_command().set_body(route.encode().unwrap());
+    *processor.responses.lock().unwrap() = vec![route_response].into();
+    processor.primary_responses.lock().unwrap().extend([
+        RemotingCommand::create_response_command_with_code(ResponseCode::SystemError),
+        success,
+    ]);
+
+    let result = producer
+        .query_message("Orders", "key", 32, 0, 1000)
+        .await
+        .expect("a matching result from one broker wins over another broker failing");
+    assert!(processor.primary_responses.lock().unwrap().is_empty());
+    assert_eq!(result.index_last_update_timestamp(), 42);
+    assert_eq!(result.message_list().len(), 1);
+    assert_eq!(result.message_list()[0].topic().as_str(), "tenant%Orders");
+    assert_eq!(result.message_list()[0].body().unwrap().as_ref(), b"query-body");
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn query_message_route_without_a_broker_address_sends_no_query() {
+    use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+    use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
+    use rocketmq_protocol::protocol::RemotingSerializable;
+
+    let fixture = TargetedRouteFixture::start().await;
+    let mut producer = fixture.namespaced_producer("query-empty-route-group");
+    let processor = &fixture.processor;
+    let route = TopicRouteData {
+        broker_datas: vec![BrokerData::new(
+            "cluster-a".into(),
+            "broker-a".into(),
+            HashMap::new(),
+            None,
+        )],
+        ..Default::default()
+    };
+    let route_response = RemotingCommand::create_success_response_command().set_body(route.encode().unwrap());
+    *processor.responses.lock().unwrap() = vec![route_response].into();
+
+    let error = producer
+        .query_message("Orders", "key", 32, 0, 1000)
+        .await
+        .expect_err("a route without a broker address cannot return a message");
+    assert_eq!(
+        client_exception(&error).response_code(),
+        ResponseCode::NoMessage.to_i32()
+    );
+    assert_eq!(processor.primary_sends.load(Ordering::SeqCst), 0);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn view_message_uses_the_producer_namespace_for_both_lookup_paths() {
     use rocketmq_model::utils::message_utils::build_message_id_cheetah;
     use rocketmq_protocol::code::request_code::RequestCode;
