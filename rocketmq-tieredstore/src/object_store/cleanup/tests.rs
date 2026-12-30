@@ -48,8 +48,7 @@ fn seed(topic: u64) -> QueueCheckpointV1 {
 }
 
 fn frame(n: u64) -> Vec<u8> {
-    let mut local =
-        include_bytes!("../../../tests/fixtures/java_v1/data/local.bin")[..128].to_vec();
+    let mut local = include_bytes!("../../../tests/fixtures/java_v1/data/local.bin")[..128].to_vec();
     local[20..28].copy_from_slice(&n.to_be_bytes());
     local[28..36].copy_from_slice(&(7_000_000 + n * 4096).to_be_bytes());
     local
@@ -64,9 +63,7 @@ async fn setup(count: u64) -> (Store, Session) {
         target_size: 128,
         ..ChunkConfig::default()
     };
-    let mut uploader = ChunkUploader::open(&ctx(1), session, "Orders", config)
-        .await
-        .unwrap();
+    let mut uploader = ChunkUploader::open(&ctx(1), session, "Orders", config).await.unwrap();
     for n in 0..count {
         uploader.append(&ctx(1), &frame(n), 77).await.unwrap();
     }
@@ -90,11 +87,7 @@ async fn orphan(store: &Store, n: u64) -> String {
     let key = ObjectRef::new(ObjectKind::CommitLog, n, n + 6, &bytes)
         .unwrap()
         .key(seed(9).queue, 1);
-    store
-        .backend()
-        .put_if_absent(&ctx(1), &key, bytes)
-        .await
-        .unwrap();
+    store.backend().put_if_absent(&ctx(1), &key, bytes).await.unwrap();
     key
 }
 
@@ -113,26 +106,14 @@ async fn reader_before_tombstone_finishes_and_recreated_topic_cannot_see_old_dat
     );
     let latest = store.load(&ctx(1), queue).await.unwrap().unwrap();
     assert!(latest.deletion().is_some());
-    assert!(store
-        .manifest_at(&ctx(1), &latest, 0)
-        .await
-        .unwrap()
-        .is_none());
-    assert!(store
-        .manifest_at(&ctx(1), &latest, 1)
-        .await
-        .unwrap()
-        .is_some());
+    assert!(store.manifest_at(&ctx(1), &latest, 0).await.unwrap().is_none());
+    assert!(store.manifest_at(&ctx(1), &latest, 1).await.unwrap().is_some());
     wait_grace().await;
     assert_eq!(
         worker.resume(&ctx(1), &mut owner).await.unwrap(),
         CleanupProgress::WaitingForReaders
     );
-    let bytes = store
-        .backend()
-        .get_range(&ctx(1), &key, 0..128)
-        .await
-        .unwrap();
+    let bytes = store.backend().get_range(&ctx(1), &key, 0..128).await.unwrap();
     leaf.chunks[0].commit_log.verify(&bytes).unwrap();
     drop(reader);
     assert_eq!(
@@ -160,17 +141,13 @@ async fn partial_delete_crash_and_takeover_resume_at_verified_batch_boundaries()
     let (store, mut owner) = setup(33).await;
     let queue = seed(9).queue;
     let mut worker = CleanupWorker::default();
-    store
-        .backend()
-        .inject(Operation::CompareAndSwap, Fault::TimeoutBefore);
+    store.backend().inject(Operation::CompareAndSwap, Fault::TimeoutBefore);
     assert!(worker.expire_before(&ctx(1), &mut owner, 21).await.is_err());
     let prior = store.load(&ctx(1), queue).await.unwrap().unwrap();
     assert!(prior.deletion().is_none());
     assert_eq!(prior.checkpoint().min_queue_offset, 0);
     store.rebuild(&ctx(1), &[queue]).await.unwrap();
-    store
-        .backend()
-        .inject(Operation::CompareAndSwap, Fault::TimeoutAfter);
+    store.backend().inject(Operation::CompareAndSwap, Fault::TimeoutAfter);
     worker.expire_before(&ctx(1), &mut owner, 21).await.unwrap();
     let marker = owner.publication().deletion().unwrap();
     wait_grace().await;
@@ -184,10 +161,7 @@ async fn partial_delete_crash_and_takeover_resume_at_verified_batch_boundaries()
         .await
         .unwrap();
     assert_eq!(successor.publication().deletion(), Some(marker));
-    assert_eq!(
-        worker.resume(&ctx(1), &mut owner).await,
-        Err(MetadataError::Fenced)
-    );
+    assert_eq!(worker.resume(&ctx(1), &mut owner).await, Err(MetadataError::Fenced));
     // Even a reused worker must restart the grace period in a new term.
     assert_eq!(
         worker.resume(&ctx(2), &mut successor).await.unwrap(),
@@ -209,9 +183,7 @@ async fn partial_delete_crash_and_takeover_resume_at_verified_batch_boundaries()
         CleanupProgress::More
     );
     assert_ne!(successor.publication().deletion(), Some(marker));
-    restarted
-        .backend()
-        .inject(Operation::DeleteBatch, Fault::TimeoutAfter);
+    restarted.backend().inject(Operation::DeleteBatch, Fault::TimeoutAfter);
     assert!(worker.resume(&ctx(2), &mut successor).await.is_err());
     assert_eq!(
         worker.resume(&ctx(2), &mut successor).await.unwrap(),
@@ -227,10 +199,7 @@ async fn partial_delete_crash_and_takeover_resume_at_verified_batch_boundaries()
         ),
         (21, 33)
     );
-    assert_eq!(
-        restarted.manifests(&ctx(2), current).await.unwrap().len(),
-        12
-    );
+    assert_eq!(restarted.manifests(&ctx(2), current).await.unwrap().len(), 12);
 }
 
 #[tokio::test(start_paused = true)]
@@ -251,31 +220,19 @@ async fn sweep_is_dry_by_default_and_protects_all_retained_checkpoints() {
     };
     let before = owner.publication().clone();
     assert!(config.dry_run);
-    let first = worker
-        .sweep(&ctx(1), &mut owner, &config, &[pinned])
-        .await
-        .unwrap();
+    let first = worker.sweep(&ctx(1), &mut owner, &config, &[pinned]).await.unwrap();
     assert_eq!(first.eligible, 0);
     wait_grace().await;
-    let dry = worker
-        .sweep(&ctx(1), &mut owner, &config, &[pinned])
-        .await
-        .unwrap();
+    let dry = worker.sweep(&ctx(1), &mut owner, &config, &[pinned]).await.unwrap();
     assert!(dry.eligible > 0);
     assert_eq!(&before, owner.publication());
     store.backend().head(&ctx(1), &key).await.unwrap();
     config.dry_run = false;
-    let report = worker
-        .sweep(&ctx(1), &mut owner, &config, &[pinned])
-        .await
-        .unwrap();
+    let report = worker.sweep(&ctx(1), &mut owner, &config, &[pinned]).await.unwrap();
     assert_eq!(report.eligible, 0);
     let late = orphan(&store, 1000).await;
     wait_grace().await;
-    let result = worker
-        .sweep(&ctx(1), &mut owner, &config, &[pinned])
-        .await
-        .unwrap();
+    let result = worker.sweep(&ctx(1), &mut owner, &config, &[pinned]).await.unwrap();
     assert!(result.scheduled);
     assert_eq!(
         store.backend().head(&ctx(1), &key).await.unwrap_err().kind,
@@ -302,34 +259,11 @@ async fn sweep_stops_on_threshold_spikes_and_failed_inventory() {
         orphan(&store, n).await;
     }
     wait_grace().await;
-    store
-        .backend()
-        .inject(Operation::ListPage, Fault::TimeoutBefore);
+    store.backend().inject(Operation::ListPage, Fault::TimeoutBefore);
     assert!(worker.sweep(&ctx(1), &mut owner, &gc(), &[]).await.is_err());
-    assert!(
-        worker
-            .sweep(&ctx(1), &mut owner, &gc(), &[])
-            .await
-            .unwrap()
-            .stopped
-    );
-    for config in [
-        GcConfig {
-            max_objects: 4,
-            ..gc()
-        },
-        GcConfig {
-            max_bytes: 1,
-            ..gc()
-        },
-    ] {
-        assert!(
-            worker
-                .sweep(&ctx(1), &mut owner, &config, &[])
-                .await
-                .unwrap()
-                .stopped
-        );
+    assert!(worker.sweep(&ctx(1), &mut owner, &gc(), &[]).await.unwrap().stopped);
+    for config in [GcConfig { max_objects: 4, ..gc() }, GcConfig { max_bytes: 1, ..gc() }] {
+        assert!(worker.sweep(&ctx(1), &mut owner, &config, &[]).await.unwrap().stopped);
     }
     store.backend().head(&ctx(1), &first).await.unwrap();
 }
@@ -343,12 +277,8 @@ async fn active_uploads_are_pinned_and_stale_sessions_aborted_only_after_two_mar
         index_enabled: false,
         ..ChunkConfig::default()
     };
-    let mut uploader = ChunkUploader::open(&ctx(1), session, "Orders", config)
-        .await
-        .unwrap();
-    store
-        .backend()
-        .inject(Operation::UploadPart, Fault::TimeoutAfter);
+    let mut uploader = ChunkUploader::open(&ctx(1), session, "Orders", config).await.unwrap();
+    store.backend().inject(Operation::UploadPart, Fault::TimeoutAfter);
     assert!(uploader.append(&ctx(1), &frame(0), 77).await.is_err());
     let mut worker = CleanupWorker::default();
     assert!(
@@ -368,27 +298,14 @@ async fn active_uploads_are_pinned_and_stale_sessions_aborted_only_after_two_mar
         .keys
         .pop()
         .unwrap();
-    let pending = read_journal(store.backend(), &ctx(1), &journal)
-        .await
-        .unwrap()
-        .unwrap();
+    let pending = read_journal(store.backend(), &ctx(1), &journal).await.unwrap().unwrap();
     let mut owner = uploader.into_session();
     assert_eq!(
-        worker
-            .sweep(&ctx(1), &mut owner, &gc(), &[])
-            .await
-            .unwrap()
-            .candidates,
+        worker.sweep(&ctx(1), &mut owner, &gc(), &[]).await.unwrap().candidates,
         0
     );
     wait_grace().await;
-    assert!(
-        !worker
-            .sweep(&ctx(1), &mut owner, &gc(), &[])
-            .await
-            .unwrap()
-            .scheduled
-    );
+    assert!(!worker.sweep(&ctx(1), &mut owner, &gc(), &[]).await.unwrap().scheduled);
     let mut successor = Session::acquire(&store, &ctx(2), WriterId::fresh(), &seed(9))
         .await
         .unwrap();
@@ -408,12 +325,7 @@ async fn active_uploads_are_pinned_and_stale_sessions_aborted_only_after_two_mar
             .scheduled
     );
     assert_eq!(
-        store
-            .backend()
-            .head(&ctx(2), &journal)
-            .await
-            .unwrap_err()
-            .kind,
+        store.backend().head(&ctx(2), &journal).await.unwrap_err().kind,
         Kind::NotFound
     );
     let err = store
@@ -433,22 +345,13 @@ async fn schedule_allows_appends_during_retention_and_disables_expiration_by_def
         ..CleanupConfig::default()
     };
     let now = 1_700_000_000_100;
-    schedule
-        .tick(&ctx(1), &mut owner, now, &config, false)
-        .await
-        .unwrap();
+    schedule.tick(&ctx(1), &mut owner, now, &config, false).await.unwrap();
     tokio::time::advance(Duration::from_secs(1)).await;
-    schedule
-        .tick(&ctx(1), &mut owner, now, &config, false)
-        .await
-        .unwrap();
+    schedule.tick(&ctx(1), &mut owner, now, &config, false).await.unwrap();
     assert_eq!(owner.publication().checkpoint().min_queue_offset, 0);
     config.retention_ms = Some(50);
     tokio::time::advance(Duration::from_secs(1)).await;
-    schedule
-        .tick(&ctx(1), &mut owner, now, &config, false)
-        .await
-        .unwrap();
+    schedule.tick(&ctx(1), &mut owner, now, &config, false).await.unwrap();
     assert_eq!(owner.publication().checkpoint().min_queue_offset, 1);
     let mut uploader = ChunkUploader::open(&ctx(1), owner, "Orders", ChunkConfig::default())
         .await
@@ -474,10 +377,7 @@ async fn random_restarts_during_deletion_keep_every_remaining_object_readable() 
     let mut random = 0x51e7_3a9b_u32;
     for cutoff in 1..=12 {
         let mut worker = CleanupWorker::default();
-        worker
-            .expire_before(&ctx(1), &mut owner, cutoff)
-            .await
-            .unwrap();
+        worker.expire_before(&ctx(1), &mut owner, cutoff).await.unwrap();
         wait_grace().await;
         random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         let (operation, fault) = match random >> 29 {
@@ -526,40 +426,20 @@ async fn failed_sweep_cas_cannot_make_its_reused_checkpoint_an_orphan() {
     let mut worker = CleanupWorker::default();
     worker.sweep(&ctx(1), &mut owner, &gc(), &[]).await.unwrap();
     wait_grace().await;
-    store
-        .backend()
-        .inject(Operation::CompareAndSwap, Fault::TimeoutBefore);
+    store.backend().inject(Operation::CompareAndSwap, Fault::TimeoutBefore);
     assert!(worker.sweep(&ctx(1), &mut owner, &gc(), &[]).await.is_err());
-    let proposed =
-        crate::object_store::CurrentV1::for_checkpoint(&owner.publication().successor()).unwrap();
-    store
-        .backend()
-        .head(&ctx(1), &proposed.checkpoint_key())
-        .await
-        .unwrap();
+    let proposed = crate::object_store::CurrentV1::for_checkpoint(&owner.publication().successor()).unwrap();
+    store.backend().head(&ctx(1), &proposed.checkpoint_key()).await.unwrap();
 
     // Both marks now see the abandoned checkpoint. Crash immediately after
     // the DELETE, before the first progress CAS can change the checkpoint.
     let mut restarted = CleanupWorker::default();
-    restarted
-        .sweep(&ctx(1), &mut owner, &gc(), &[])
-        .await
-        .unwrap();
+    restarted.sweep(&ctx(1), &mut owner, &gc(), &[]).await.unwrap();
     wait_grace().await;
-    store
-        .backend()
-        .inject(Operation::DeleteBatch, Fault::TimeoutAfter);
-    assert!(restarted
-        .sweep(&ctx(1), &mut owner, &gc(), &[])
-        .await
-        .is_err());
+    store.backend().inject(Operation::DeleteBatch, Fault::TimeoutAfter);
+    assert!(restarted.sweep(&ctx(1), &mut owner, &gc(), &[]).await.is_err());
     assert_eq!(
-        store
-            .backend()
-            .head(&ctx(1), &unused)
-            .await
-            .unwrap_err()
-            .kind,
+        store.backend().head(&ctx(1), &unused).await.unwrap_err().kind,
         Kind::NotFound
     );
     let current = store.load(&ctx(1), queue).await.unwrap().unwrap();
@@ -580,14 +460,7 @@ async fn resumed_sweep_skips_reused_control_objects_even_when_the_whole_page_is_
     // These sort after tombstones, so the previously abandoned terminal
     // page will also become the terminal page of our new plan.
     let mut keys: BTreeSet<_> = (0..BATCH)
-        .map(|n| {
-            format!(
-                "{}uploads/{:020}/{}",
-                queue.prefix(),
-                1,
-                Digest::of(&n.to_be_bytes())
-            )
-        })
+        .map(|n| format!("{}uploads/{:020}/{}", queue.prefix(), 1, Digest::of(&n.to_be_bytes())))
         .collect();
     let tail = persist(&ctx(1), &owner, keys.clone()).await.unwrap();
     let next = owner.publication().successor();
@@ -611,19 +484,9 @@ async fn resumed_sweep_skips_reused_control_objects_even_when_the_whole_page_is_
         CleanupProgress::WaitingForReaders
     );
     wait_grace().await;
-    assert_eq!(
-        worker.resume(&ctx(1), &mut owner).await.unwrap(),
-        CleanupProgress::More
-    );
-    assert_eq!(
-        owner.publication().deletion(),
-        Some(DeletionV1::Sweep(tail))
-    );
-    store
-        .backend()
-        .head(&ctx(1), &page_key(queue, tail))
-        .await
-        .unwrap();
+    assert_eq!(worker.resume(&ctx(1), &mut owner).await.unwrap(), CleanupProgress::More);
+    assert_eq!(owner.publication().deletion(), Some(DeletionV1::Sweep(tail)));
+    store.backend().head(&ctx(1), &page_key(queue, tail)).await.unwrap();
     store.rebuild(&ctx(1), &[queue]).await.unwrap();
     assert_eq!(
         worker.resume(&ctx(1), &mut owner).await.unwrap(),
@@ -647,13 +510,7 @@ async fn intervening_publications_restart_the_orphan_grace_period() {
     assert_eq!(renewed.eligible, 0);
     store.backend().head(&ctx(1), &key).await.unwrap();
     wait_grace().await;
-    assert!(
-        worker
-            .sweep(&ctx(1), &mut owner, &gc(), &[])
-            .await
-            .unwrap()
-            .scheduled
-    );
+    assert!(worker.sweep(&ctx(1), &mut owner, &gc(), &[]).await.unwrap().scheduled);
     assert_eq!(
         store.backend().head(&ctx(1), &key).await.unwrap_err().kind,
         Kind::NotFound

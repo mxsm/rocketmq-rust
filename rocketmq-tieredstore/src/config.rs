@@ -196,6 +196,41 @@ mod tests {
 
     #[cfg(feature = "serde")]
     #[test]
+    fn object_storage_example_loads_with_safe_cleanup_defaults() {
+        use crate::object_store::backend::MemoryObjectBackend;
+        use crate::object_store::backfill::Backfill;
+        use crate::object_store::mirror::ObjectMirror;
+        use crate::object_store::s3_config::S3Encryption;
+        use crate::object_store::upload::ChunkConfig;
+        use crate::object_store::DataScope;
+
+        let cfg: TieredStoreConfig = serde_json::from_str(include_str!("../object-storage.example.json")).unwrap();
+        assert_eq!(cfg.storage_level, TieredStorageLevel::NotInDisk);
+        assert_eq!(cfg.storage_provider_id, "posix");
+        let storage = cfg.object_storage.unwrap();
+        assert_eq!(storage.data_scope, DataScope::JavaCompatible);
+        assert_eq!(storage.backfill, Backfill::LocalRetained);
+        assert_eq!(storage.topics["Orders"].topic_id, 9);
+        assert!(storage.cleanup.orphan.dry_run);
+        assert!(storage.cleanup.retention_ms.is_none());
+        assert!(!storage.cleanup.delete_retired);
+        let s3 = storage.s3.as_ref().unwrap();
+        assert_eq!(s3.endpoint.as_deref(), Some("http://127.0.0.1:9000"));
+        assert!(s3.path_style);
+        assert_eq!(s3.encryption, S3Encryption::BucketDefault);
+        let mirror = ObjectMirror::new(
+            MemoryObjectBackend::default(),
+            "east",
+            "broker-a",
+            storage,
+            ChunkConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(mirror.queue_count(), 4);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
     fn storage_provider_id_round_trips_with_canonical_key() {
         let config: TieredStoreConfig = serde_json::from_value(serde_json::json!({
             "storageProviderId": "memory"
