@@ -67,6 +67,7 @@ impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
                     queue,
                     writer_epoch: checkpoint.writer_epoch,
                     checkpoint: previous,
+                    deletion: None,
                 }
                 .checkpoint_key();
                 let bytes = self

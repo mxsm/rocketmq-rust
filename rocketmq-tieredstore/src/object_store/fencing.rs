@@ -26,6 +26,7 @@ use super::backend::{
     confirm_multipart, CloudObjectBackend, CloudStoreErrorKind as Kind, MultipartUpload, ObjectVersion, RequestContext,
     UploadedPart,
 };
+use super::format::DeletionV1;
 use super::metadata::{MetadataError, ObjectMetadataStore, Publication, TieredRemoteMetadataStore};
 use super::{Digest, FormatError, QueueCheckpointV1};
 
@@ -231,6 +232,26 @@ impl<B: CloudObjectBackend> WriterSession<B> {
         next.index_generation = None;
         next.index_visible_queue_offset = 0;
         self.commit(ctx, &next).await
+    }
+
+    pub(super) async fn commit_deletion(
+        &mut self,
+        ctx: &RequestContext,
+        next: &QueueCheckpointV1,
+        deletion: Option<DeletionV1>,
+    ) -> Result<(), MetadataError> {
+        self.check_term(ctx)?;
+        let current = self.publication.checkpoint();
+        if next.queue != current.queue
+            || next.source_epoch != current.source_epoch
+            || next.writer_epoch != current.writer_epoch
+            || next.writer_id != current.writer_id
+        {
+            return Err(MetadataError::Fenced);
+        }
+        let result = self.store.swap(ctx, Some(&self.publication), next, deletion).await;
+        self.publication = self.observe(result)?;
+        Ok(())
     }
 
     async fn commit(&mut self, ctx: &RequestContext, next: &QueueCheckpointV1) -> Result<&Publication, MetadataError> {

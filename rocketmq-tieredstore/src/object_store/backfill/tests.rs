@@ -66,6 +66,7 @@ impl LocalQueueSource for Source {
 
 fn config(epoch: u64, backfill: Backfill) -> ObjectStorageConfig {
     ObjectStorageConfig {
+        cleanup: Default::default(),
         s3: None,
         topics: BTreeMap::from([("Orders".to_owned(), TopicBinding { topic_id: 9, queues: 1 })]),
         writer_epoch: epoch,

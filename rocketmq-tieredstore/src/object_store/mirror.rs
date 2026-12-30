@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use super::backend::{CloudObjectBackend, RequestContext};
 use super::backfill::{anchor, previous_batch, Backfill, ByteBudget, CoverageReport, CoverageTarget, QueueCoverage};
+use super::cleanup::{CleanupConfig, CleanupSchedule, GcReport};
 use super::fencing::{WriterId, WriterSession};
 use super::metadata::{MetadataError, ObjectMetadataStore};
 use super::policy::{ScopeRules, TieredDataScopePolicy};
@@ -50,6 +51,8 @@ pub struct TopicBinding {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ObjectStorageConfig {
+    #[serde(default)]
+    pub cleanup: CleanupConfig,
     #[serde(default)]
     pub backfill: Backfill,
     pub s3: Option<S3StorageConfig>,
@@ -202,7 +205,11 @@ impl MirrorStatus {
         };
         let historical = progress
             .target
-            .map(|t| t.requested.max(range.min_offset.max(0) as u64))
+            .map(|t| {
+                t.requested
+                    .max(t.retention_floor.unwrap_or(0))
+                    .max(range.min_offset.max(0) as u64)
+            })
             .filter(|start| *start < progress.first);
         let Ok(cursor) = i64::try_from(historical.unwrap_or(progress.next)) else {
             return Some(0);
@@ -234,6 +241,7 @@ pub struct ObjectMirror<B> {
     chunk: ChunkConfig,
     lanes: Vec<(Lane, QueueId)>,
     active: BTreeMap<Lane, ChunkUploader<B>>,
+    cleanup: BTreeMap<Lane, CleanupSchedule>,
     budget: ByteBudget,
 
     refresh: BTreeMap<Lane, Instant>,
@@ -266,7 +274,8 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         chunk: ChunkConfig,
     ) -> Result<Self, MirrorError> {
         let bad = MirrorError::InvalidConfiguration;
-        if config.topics.is_empty()
+        if !config.cleanup.valid()
+            || config.topics.is_empty()
             || config.writer_epoch == 0
             || config.source_epoch == 0
             || config.policy_epoch == 0
@@ -311,6 +320,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             chunk,
             lanes,
             active: BTreeMap::new(),
+            cleanup: BTreeMap::new(),
             budget: ByteBudget::default(),
             refresh: BTreeMap::new(),
         })
@@ -327,6 +337,12 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         self.config.writer_epoch
     }
 
+    pub fn cleanup_report(&self, topic: &str, id: i32) -> Option<&GcReport> {
+        self.cleanup
+            .get(&(topic.to_owned(), id))
+            .and_then(CleanupSchedule::report)
+    }
+
     pub fn queue_count(&self) -> usize {
         self.lanes.len()
     }
@@ -338,7 +354,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
     }
 
     async fn acquire(
-        &self,
+        &mut self,
         ctx: &RequestContext,
         lane: &Lane,
         queue: QueueId,
@@ -395,6 +411,19 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             MetadataError::Invalid(super::FormatError::Conflict) => MirrorError::PolicyMismatch,
             other => metadata_error(other),
         })?;
+        // A sweep only allows an exact takeover. Finish its persisted work
+        // before a policy or coverage update can publish a different snapshot.
+        if matches!(owner.publication().deletion(), Some(super::DeletionV1::Sweep(_))) {
+            self.cleanup
+                .entry(lane.clone())
+                .or_default()
+                .tick(ctx, &mut owner, now, &self.config.cleanup, false)
+                .await
+                .map_err(metadata_error)?;
+            if owner.publication().deletion().is_some() {
+                return Err(MirrorError::Unavailable);
+            }
+        }
         let cp = owner.publication().checkpoint();
         if cp.source_epoch != initial.source_epoch {
             return Err(MirrorError::InvalidSource);
@@ -409,7 +438,13 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             next.policy_epoch = initial.policy_epoch;
             next.policy_sha256 = initial.policy_sha256;
             next.profile = initial.profile;
-            next.coverage = target;
+            let floor = cp.coverage.and_then(|c| c.retention_floor);
+            next.coverage = target
+                .map(|mut t| {
+                    t.retention_floor = floor;
+                    t
+                })
+                .or(cp.coverage);
             owner.publish(ctx, &next).await.map_err(metadata_error)?;
         }
         ChunkUploader::open(ctx, owner, lane.0.clone(), self.chunk)
@@ -433,11 +468,35 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             .budget
             .lane(slot, self.lanes.len(), self.chunk.target_size.max(16 * 1024 * 1024))?;
         let (lane, queue) = self.lanes[index].clone();
-        if ctx.writer_epoch != self.writer_epoch()
-            || ctx.cancellation.is_cancelled()
-            || self.status.state.read().retired.contains(&lane.0)
-        {
+        if ctx.writer_epoch != self.writer_epoch() || ctx.cancellation.is_cancelled() {
             return Err(MirrorError::Fenced);
+        }
+        if self.status.state.read().retired.contains(&lane.0) {
+            self.active.remove(&lane);
+            if !self.config.cleanup.delete_retired {
+                return Err(MirrorError::Fenced);
+            }
+            // A retired queue may no longer have local source files. Load
+            // only its existing remote incarnation, never create an empty one.
+            use super::metadata::TieredRemoteMetadataStore;
+            let Some(prior) = self.store.load(ctx, queue).await.map_err(metadata_error)? else {
+                return Ok(());
+            };
+            let descriptor = self.status.policy.descriptor();
+            let mut owner = WriterSession::acquire_checked(&self.store, ctx, self.writer, prior.checkpoint(), |cp| {
+                cp.source_epoch == self.config.source_epoch
+                    && cp.policy_epoch == self.config.policy_epoch
+                    && cp.policy_sha256 == descriptor.policy_sha256
+            })
+            .await
+            .map_err(metadata_error)?;
+            self.cleanup
+                .entry(lane)
+                .or_default()
+                .tick(ctx, &mut owner, now_ms, &self.config.cleanup, true)
+                .await
+                .map_err(metadata_error)?;
+            return Ok(());
         }
         let mut scoped = ctx.clone();
         scoped.cancellation = ctx.cancellation.child_token();
@@ -500,7 +559,9 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             && self.status.progress(topic, *id).is_some_and(|p| {
                 p.error.is_none()
                     && range.is_none_or(|r| {
-                        p.next == r.max_offset as u64 && p.target.is_some_and(|t| p.first <= t.requested.max(first))
+                        p.next == r.max_offset as u64
+                            && p.target
+                                .is_some_and(|t| p.first <= t.requested.max(first).max(t.retention_floor.unwrap_or(0)))
                     })
             })
         {
@@ -538,6 +599,23 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         }
         if ctx.cancellation.is_cancelled() {
             return Err(MirrorError::Fenced);
+        }
+        if uploader.deadline().is_none() {
+            let base = uploader.publication().digest();
+            self.cleanup
+                .entry(lane.clone())
+                .or_default()
+                .tick(ctx, uploader.session_mut(), now_ms, &self.config.cleanup, false)
+                .await
+                .map_err(metadata_error)?;
+            if matches!(uploader.publication().deletion(), Some(super::DeletionV1::Sweep(_))) {
+                return Err(MirrorError::Unavailable);
+            }
+            if base != uploader.publication().digest() {
+                uploader = ChunkUploader::open(ctx, uploader.into_session(), topic.clone(), self.chunk)
+                    .await
+                    .map_err(upload_error)?;
+            }
         }
         let cursor = uploader.next_queue_offset();
         if let Some(range) = range {
@@ -597,8 +675,8 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         }
         if let Some(target) = uploader.publication().checkpoint().coverage {
             let end = uploader.publication().checkpoint().min_queue_offset;
-            let start = first.max(target.requested);
-            if start < end && range.is_some() {
+            let start = first.max(target.requested).max(target.retention_floor.unwrap_or(0));
+            if start < end && range.is_some() && uploader.publication().deletion().is_none() {
                 let records = previous_batch(source, topic, *id, start..end, &mut self.budget)?;
                 if !records.is_empty() {
                     uploader.flush(ctx).await.map_err(upload_error)?;

@@ -76,7 +76,7 @@ impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
         Ok(entry)
     }
 
-    pub(super) async fn read_leaf(
+    pub(in crate::object_store) async fn read_leaf(
         &self,
         ctx: &RequestContext,
         checkpoint: &QueueCheckpointV1,

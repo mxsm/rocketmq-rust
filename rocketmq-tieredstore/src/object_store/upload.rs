@@ -16,7 +16,7 @@
 //! its deadline. Only an acknowledged CURRENT moves the durable watermark.
 
 mod index;
-mod multipart;
+pub(super) mod multipart;
 mod prepend;
 #[cfg(test)]
 mod tests;
@@ -147,6 +147,7 @@ pub struct ChunkUploader<B> {
     source_end: u64,
     batch: Batch,
     pending: Option<Sealed>,
+    staged: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
 }
 
 impl<B: CloudObjectBackend> ChunkUploader<B> {
@@ -199,6 +200,7 @@ impl<B: CloudObjectBackend> ChunkUploader<B> {
             log_start,
             batch: Batch::default(),
             pending: None,
+            staged: None,
         })
     }
 
@@ -232,6 +234,9 @@ impl<B: CloudObjectBackend> ChunkUploader<B> {
         if self.owner.state() != WriterState::Active || ctx.writer_epoch != self.publication().checkpoint().writer_epoch
         {
             return Err(MetadataError::Fenced.into());
+        }
+        if matches!(self.publication().deletion(), Some(super::format::DeletionV1::Sweep(_))) {
+            return Err(MetadataError::Conflict.into());
         }
         if self.base != self.publication().digest() {
             return Err(MetadataError::Conflict.into());
@@ -312,7 +317,15 @@ impl<B: CloudObjectBackend> ChunkUploader<B> {
             if self.batch.log.is_empty() {
                 return Ok(());
             }
+            // Keep staged objects pinned across cancellation and retries.
+            let staged = self
+                .owner
+                .store()
+                .uploads(self.publication().checkpoint().queue)
+                .try_read_owned()
+                .map_err(|_| MetadataError::Conflict)?;
             self.pending = Some(self.seal()?);
+            self.staged = Some(staged);
         }
         let batch = self.pending.as_ref().ok_or(UploadError::Position)?;
         let ctx = RequestContext {
@@ -340,6 +353,7 @@ impl<B: CloudObjectBackend> ChunkUploader<B> {
         self.base = published.digest();
         self.log_start = chunk.commit_log.end;
         self.pending = None;
+        self.staged = None;
         self.batch = Batch::default();
         Ok(())
     }
