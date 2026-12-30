@@ -22,6 +22,7 @@ use rocketmq_protocol::protocol::body::get_lite_group_info_response_body::GetLit
 use rocketmq_protocol::protocol::body::get_lite_topic_info_response_body::GetLiteTopicInfoResponseBody;
 use rocketmq_protocol::protocol::body::get_parent_topic_info_response_body::GetParentTopicInfoResponseBody;
 use rocketmq_protocol::protocol::body::lite_lag_info::LiteLagInfo;
+use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
 use rocketmq_protocol::protocol::route_facade::BrokerDataExt;
 use rocketmq_runtime::common::time_utils::current_millis;
 use serde::Deserialize;
@@ -521,16 +522,7 @@ impl LiteService {
         admin: &DefaultMQAdminExt,
         request: &ParentTopicInfoQueryRequest,
     ) -> CanonicalResult<ParentTopicInfoQueryResult> {
-        let route = admin
-            .examine_topic_route_info(request.parent_topic().clone())
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?
-            .ok_or_else(|| {
-                crate::client_adapter::services::errors::internal(format!(
-                    "Topic route not found for parentTopic '{}'",
-                    request.parent_topic()
-                ))
-            })?;
+        let route = parent_topic_route(admin, request.parent_topic()).await?;
 
         let mut entries = Vec::new();
         for broker_data in &route.broker_datas {
@@ -580,16 +572,7 @@ impl LiteService {
         admin: &DefaultMQAdminExt,
         request: &LiteTopicInfoQueryRequest,
     ) -> CanonicalResult<LiteTopicInfoQueryResult> {
-        let route = admin
-            .examine_topic_route_info(request.parent_topic().clone())
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?
-            .ok_or_else(|| {
-                crate::client_adapter::services::errors::internal(format!(
-                    "Topic route not found for parentTopic '{}'",
-                    request.parent_topic()
-                ))
-            })?;
+        let route = parent_topic_route(admin, request.parent_topic()).await?;
 
         let mut entries = Vec::new();
         for broker_data in &route.broker_datas {
@@ -644,16 +627,7 @@ impl LiteService {
         admin: &DefaultMQAdminExt,
         request: &LiteGroupInfoQueryRequest,
     ) -> CanonicalResult<LiteGroupInfoQueryResult> {
-        let route = admin
-            .examine_topic_route_info(request.parent_topic().clone())
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?
-            .ok_or_else(|| {
-                crate::client_adapter::services::errors::internal(format!(
-                    "Topic route not found for parentTopic '{}'",
-                    request.parent_topic()
-                ))
-            })?;
+        let route = parent_topic_route(admin, request.parent_topic()).await?;
 
         let mut total_lag_count = 0;
         let mut earliest_unconsumed_timestamp = current_millis() as i64;
@@ -730,16 +704,7 @@ impl LiteService {
         admin: &DefaultMQAdminExt,
         request: &LiteClientInfoQueryRequest,
     ) -> CanonicalResult<LiteClientInfoQueryResult> {
-        let route = admin
-            .examine_topic_route_info(request.parent_topic().clone())
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?
-            .ok_or_else(|| {
-                crate::client_adapter::services::errors::internal(format!(
-                    "Topic route not found for parentTopic '{}'",
-                    request.parent_topic()
-                ))
-            })?;
+        let route = parent_topic_route(admin, request.parent_topic()).await?;
 
         let mut entries = Vec::new();
         for broker_data in &route.broker_datas {
@@ -796,16 +761,7 @@ impl LiteService {
         admin: &DefaultMQAdminExt,
         request: &TriggerLiteDispatchRequest,
     ) -> CanonicalResult<TriggerLiteDispatchResult> {
-        let route = admin
-            .examine_topic_route_info(request.parent_topic().clone())
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?
-            .ok_or_else(|| {
-                crate::client_adapter::services::errors::internal(format!(
-                    "Topic route not found for parentTopic '{}'",
-                    request.parent_topic()
-                ))
-            })?;
+        let route = parent_topic_route(admin, request.parent_topic()).await?;
 
         let mut entries = Vec::new();
         for broker_data in &route.broker_datas {
@@ -846,6 +802,21 @@ impl LiteService {
             entries,
         })
     }
+}
+
+async fn parent_topic_route(
+    admin: &DefaultMQAdminExt,
+    parent_topic: &CheetahString,
+) -> CanonicalResult<TopicRouteData> {
+    admin
+        .examine_topic_route_info(parent_topic.clone())
+        .await
+        .map_err(crate::IntoCanonicalError::into_canonical_error)?
+        .ok_or_else(|| {
+            crate::client_adapter::services::errors::internal(format!(
+                "Topic route not found for parentTopic '{parent_topic}'"
+            ))
+        })
 }
 
 fn trim_optional_string(value: Option<String>) -> Option<String> {
