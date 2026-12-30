@@ -72,8 +72,9 @@ impl ResetOffsetBody {
     }
 }
 
-/// Response body for reset consumer offset operation for C++ clients.
-/// Uses a list format with offset embedded in MessageQueueForC.
+/// Body of the reset-offset request the broker pushes to consumers on the C++ path.
+/// Each `MessageQueueForC` in the `offsetTable` list carries its own offset.
+/// The success response to the caller uses [`ResetOffsetBody`].
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ResetOffsetBodyForC {
