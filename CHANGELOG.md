@@ -258,6 +258,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **fix(admin-cli):** Continue `printMsgByQueue` after a filtered batch so later matches are printed and counted ([#16548](https://github.com/mxsm/rocketmq-rust/issues/16548)).
 - **fix(admin-cli):** Read a `consumeMessage` begin or end timestamp without milliseconds (`yyyy-MM-dd#HH:mm:ss`) in the local time zone, like the form with milliseconds, instead of UTC ([#16018](https://github.com/mxsm/rocketmq-rust/issues/16018)).
+- **fix(client):** Report the first broker error when every broker queried by the admin key or unique key lookup fails ([#16584](https://github.com/mxsm/rocketmq-rust/issues/16584)).
 - **fix(client):** Return the first broker error when every attempted message query fails instead of reporting that no messages matched ([#16501](https://github.com/mxsm/rocketmq-rust/issues/16501)).
 - **fix(client):** Catch unwinding panics from Push queue listeners so the shared rebalance task can continue ([#16471](https://github.com/mxsm/rocketmq-rust/issues/16471)).
 - **fix(client):** Reject invalid LitePull assignment filters before replacing the current tag expression ([#16446](https://github.com/mxsm/rocketmq-rust/issues/16446)).
