@@ -1281,13 +1281,14 @@ impl DefaultMQProducerImpl {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
         let begin_timestamp = Instant::now();
         self.prepare_send_request(&mut msg, timeout).await?;
+        let runtime = self.runtime_snapshot();
+        Validators::check_message(&msg, runtime.producer_config.as_ref())?;
         let correlation_id = Self::request_correlation_id(&msg)?;
         let request_response_future = Arc::new(RequestResponseFuture::new(correlation_id.clone(), timeout, None));
         self.request_future_holder
             .put_request(correlation_id.to_string(), request_response_future.clone())
             .await;
 
-        let runtime = self.runtime_snapshot();
         let send_result = self
             .send_kernel_impl_with_runtime(
                 &mut Outgoing::Single(msg),
@@ -1314,6 +1315,8 @@ impl DefaultMQProducerImpl {
     ) -> crate::ClientResult<()> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
         self.prepare_send_request(&mut msg, timeout).await?;
+        let runtime = self.runtime_snapshot();
+        Validators::check_message(&msg, runtime.producer_config.as_ref())?;
         let correlation_id = Self::request_correlation_id(&msg)?;
         let request_response_future = Arc::new(RequestResponseFuture::new(
             correlation_id.clone(),
@@ -1334,7 +1337,6 @@ impl DefaultMQProducerImpl {
                 request_future_holder.fail_request(request_response_future.get_correlation_id().to_owned());
             }
         };
-        let runtime = self.runtime_snapshot();
         let send_result = self
             .send_kernel_impl_with_runtime(
                 &mut Outgoing::Single(msg),

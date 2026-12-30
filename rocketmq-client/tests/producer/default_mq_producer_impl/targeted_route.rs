@@ -471,6 +471,38 @@ async fn recall_uses_the_producer_namespace_for_routing_and_the_broker_request()
 }
 
 #[tokio::test]
+async fn targeted_requests_reject_oversized_messages_before_sending() {
+    let fixture = TargetedRouteFixture::start().await;
+    let mut producer = fixture.namespaced_producer("request-size");
+    producer.set_max_message_size(4);
+    fixture
+        .instance
+        .refresh_topic_route_info_once(&"tenant%Orders".into(), RequestDeadline::from_timeout_millis(2_000))
+        .await
+        .unwrap()
+        .unwrap();
+    let message = || {
+        Message::builder()
+            .topic("Orders")
+            .body_slice(b"12345")
+            .build_unchecked()
+    };
+    let queue = MessageQueue::from_parts("Orders", "broker-a", 2);
+    let direct = producer.request_to_queue(message(), queue.clone(), 2_000).await;
+    let callback = producer
+        .request_to_queue_with_callback(message(), queue, |_, _| {}, 2_000)
+        .await;
+    assert_eq!(fixture.processor.primary_sends.load(Ordering::SeqCst), 0);
+    for error in [direct.unwrap_err(), callback.unwrap_err()] {
+        assert_eq!(
+            client_exception(&error).response_code(),
+            ResponseCode::MessageIllegal.to_i32()
+        );
+    }
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn targeted_queue_send_loads_a_cold_route_and_reuses_the_cached_address() {
     let fixture = TargetedRouteFixture::start().await;
     fixture.accept_send(2);
