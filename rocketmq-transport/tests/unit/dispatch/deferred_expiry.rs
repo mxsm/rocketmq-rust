@@ -133,7 +133,7 @@ fn assert_recovered(fixture: &PartsFixture, parts: DeferredParts) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn affine_expiry_attachment_outcomes_return_the_exact_live_parts() {
+async fn expiry_attachment_preserves_parts_and_keeps_first_expiry() {
     let now = Instant::now();
     let valid_margins = DeferredExpiryMargins::new(Duration::from_secs(2), Duration::from_secs(1));
 
