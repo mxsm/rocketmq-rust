@@ -78,7 +78,9 @@ pub struct ReplyMessageRequestHeader {
     #[header(required)]
     pub store_host: CheetahString,
 
-    /// Timestamp of when the message was stored.
+    /// Broker time in milliseconds when the reply push header is built.
+    /// The broker sets this field even when reply storage is disabled.
+    /// Its presence does not confirm that the reply was stored.
     #[header(required)]
     pub store_timestamp: i64,
 
