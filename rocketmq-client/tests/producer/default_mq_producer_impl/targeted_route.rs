@@ -153,6 +153,68 @@ impl TargetedRouteFixture {
 }
 
 #[tokio::test]
+async fn default_timeout_selectors_send_batches_to_the_selected_queue() {
+    use rocketmq_protocol::code::request_code::RequestCode;
+    use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::parse_request_header;
+
+    let fixture = TargetedRouteFixture::start().await;
+    let producer = fixture.namespaced_producer("batch-selector");
+    let inner = producer.default_mq_producer_impl().unwrap();
+    assert!(
+        fixture
+            .instance
+            .register_producer(producer.producer_group().as_str(), inner.registry_owner().unwrap())
+            .await
+    );
+
+    let message = || Message::builder().topic("Orders").body_slice(b"item").build_unchecked();
+    let batch = || MessageBatch::try_from(vec![message(), message()]).unwrap();
+
+    let mut invalid = batch();
+    invalid.messages[1].set_body(None);
+    let error = producer
+        .send_with_selector(invalid, |_, _, _| panic!("invalid batch reached the selector"), ())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        client_exception(&error).response_code(),
+        ResponseCode::MessageIllegal.to_i32()
+    );
+
+    let select = |queues: &[MessageQueue], msg: &Message, _: &()| {
+        assert_eq!(msg.topic().as_str(), "Orders");
+        queues.iter().find(|queue| queue.queue_id() == 2).cloned()
+    };
+    fixture.accept_send(2);
+    producer.send_with_selector(batch(), select, ()).await.unwrap().unwrap();
+
+    fixture.accept_send(2);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let callback: ArcSendCallback = Arc::new(move |result: Option<&SendResult>, _: Option<&ClientError>| {
+        tx.try_send(result.is_some()).unwrap();
+    });
+    producer
+        .send_with_selector_callback(batch(), select, (), Some(callback))
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap(),
+        Some(true)
+    );
+    let processor = fixture.processor.clone();
+    fixture.shutdown().await;
+    let requests = processor.send_requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests.iter() {
+        let code = RequestCode::from(request.code());
+        assert_eq!(code, RequestCode::SendBatchMessage);
+        let header = parse_request_header(request, code).unwrap();
+        assert_eq!(header.queue_id, 2);
+        assert_eq!(header.topic.as_str(), "tenant%Orders");
+    }
+}
+
+#[tokio::test]
 async fn send_results_use_the_producer_namespace_even_on_a_shared_client() {
     let fixture = TargetedRouteFixture::start().await;
     let mut runtime = fixture.producer.runtime_snapshot().as_ref().clone();
@@ -203,6 +265,60 @@ async fn send_results_use_the_producer_namespace_even_on_a_shared_client() {
         [CheetahString::from("tenant%Orders")]
     );
     assert_eq!(receipts, vec![MessageQueue::from_parts("Orders", "broker-a", 2); 2]);
+}
+
+#[tokio::test]
+async fn query_message_distinguishes_broker_failures_from_a_miss() {
+    use rocketmq_protocol::code::request_code::RequestCode;
+    use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+    use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
+    use rocketmq_protocol::protocol::RemotingSerializable;
+    use ResponseCode::{QueryNotFound, SystemBusy, SystemError};
+
+    let fixture = TargetedRouteFixture::start().await;
+    let mut producer = fixture.namespaced_producer("query-group");
+    let processor = &fixture.processor;
+    // Both brokers use the same loopback server, which replies in query order.
+    let addrs = HashMap::from([(mix_all::MASTER_ID, fixture.server.local_addr().to_string().into())]);
+    let route = TopicRouteData {
+        broker_datas: ["broker-a", "broker-b"]
+            .map(|name| BrokerData::new("cluster-a".into(), name.into(), addrs.clone(), None))
+            .into(),
+        ..Default::default()
+    };
+    let cases = [
+        ([SystemError, SystemBusy], Some(SystemError)),
+        ([SystemBusy, SystemError], Some(SystemBusy)),
+        ([SystemError, QueryNotFound], None),
+        ([QueryNotFound, SystemError], None),
+    ];
+    let response = RemotingCommand::create_success_response_command().set_body(route.encode().unwrap());
+    *processor.responses.lock().unwrap() = vec![response; cases.len()].into();
+    for (replies, expected) in cases {
+        processor
+            .primary_responses
+            .lock()
+            .unwrap()
+            .extend(replies.map(RemotingCommand::create_response_command_with_code));
+
+        let error = producer.query_message("Orders", "key", 32, 0, 1000).await.unwrap_err();
+        assert!(processor.primary_responses.lock().unwrap().is_empty());
+        if let Some(code) = expected {
+            assert_eq!(error.broker_response_code(), Some(code.to_i32()));
+        } else {
+            assert_eq!(
+                client_exception(&error).response_code(),
+                ResponseCode::NoMessage.to_i32()
+            );
+        }
+    }
+    assert!(processor
+        .send_requests
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|r| r.code() == RequestCode::QueryMessage.to_i32()));
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
