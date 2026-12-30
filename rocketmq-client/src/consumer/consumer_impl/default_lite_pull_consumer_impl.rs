@@ -1543,13 +1543,17 @@ impl DefaultLitePullConsumerImpl {
             .cloned()
             .collect();
 
+        let mut first_error = None;
         for topic in topics {
-            let new_message_queues = self.fetch_message_queues(topic.clone()).await?;
-            self.notify_topic_message_queue_change_if_needed(&topic, new_message_queues)
-                .await;
+            match self.fetch_message_queues(topic.clone()).await {
+                Ok(queues) => self.notify_topic_message_queue_change_if_needed(&topic, queues).await,
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
         }
 
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 
     /// Shuts down the lite pull consumer gracefully.
@@ -5680,6 +5684,7 @@ mod tests {
         );
     }
 
+    #[derive(Default)]
     struct CountingTopicMessageQueueChangeListener {
         calls: Arc<AtomicUsize>,
         last_topic: Arc<StdMutex<Option<String>>>,
@@ -5693,6 +5698,47 @@ mod tests {
             self.last_queue_count
                 .store(message_queues.len(), AtomicOrdering::SeqCst);
         }
+    }
+
+    #[tokio::test]
+    async fn topic_metadata_check_notifies_other_listeners_when_one_route_is_unreadable() {
+        use rocketmq_model::common::constant::PermName;
+        use rocketmq_protocol::protocol::route::route_data_view::QueueData;
+        use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
+
+        let consumer = test_consumer("lite-pull-topic-metadata");
+        let client = test_instance("lite-pull-topic-metadata");
+        *consumer.client_instance.write().unwrap() = Some(client.clone());
+        consumer.set_service_state(ServiceState::Running);
+        let listener = Arc::new(CountingTopicMessageQueueChangeListener::default());
+        let route = |queues, perm| TopicRouteData {
+            queue_datas: vec![QueueData::new("broker-a".into(), queues, queues, perm, 0)],
+            ..Default::default()
+        };
+        for topic in ["orders", "payments"] {
+            client
+                .topic_route_table
+                .insert(topic.into(), route(1, PermName::PERM_READ));
+            consumer
+                .register_topic_message_queue_change_listener(topic, listener.clone())
+                .await
+                .unwrap();
+        }
+
+        // Swap the failing topic so the test covers both traversal orders.
+        for (unreadable, changed) in [("orders", "payments"), ("payments", "orders")] {
+            client
+                .topic_route_table
+                .insert(unreadable.into(), route(1, PermName::PERM_WRITE));
+            client
+                .topic_route_table
+                .insert(changed.into(), route(2, PermName::PERM_READ));
+
+            assert!(consumer.fetch_topic_message_queues_and_compare().await.is_err());
+            assert_eq!(listener.last_topic.lock().unwrap().as_deref(), Some(changed));
+            assert_eq!(listener.last_queue_count.load(AtomicOrdering::SeqCst), 2);
+        }
+        assert_eq!(listener.calls.load(AtomicOrdering::SeqCst), 2);
     }
 
     #[tokio::test]
