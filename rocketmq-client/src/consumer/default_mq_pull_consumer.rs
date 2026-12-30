@@ -31,7 +31,11 @@ use crate::consumer::message_selector::MessageSelector;
 use crate::consumer::pull_result::PullResult;
 use crate::runtime::ClientRuntime;
 
-/// Validated parameters for one Classic Pull request.
+/// Parameters for one Classic Pull request.
+///
+/// [`Self::new`] validates the initial values. Builder methods change them
+/// without revalidating. Call [`Self::validate`] to check the final values
+/// before use. Request preparation also validates them.
 #[derive(Debug, Clone)]
 pub struct PullOptions {
     message_queue: MessageQueue,
