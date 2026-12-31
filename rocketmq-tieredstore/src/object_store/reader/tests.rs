@@ -347,3 +347,29 @@ async fn time_bounds_survive_a_clock_rollback_across_manifests() {
         Some(3)
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn time_lookups_read_only_the_chunk_with_the_answer() {
+    // 64 chunks need two directory pages.
+    let reader = seeded(640, 10).await;
+    let ctx = ctx();
+    let view = reader.open(&ctx, queue(), "Orders").await.unwrap().unwrap();
+    let requests = || reader.stats().range_requests;
+    // The clock of the writer starts at 10,000 and advances once per record.
+    assert_eq!(reader.offset_by_time(&ctx, &view, 20_000).await.unwrap(), None);
+    assert_eq!(
+        reader.last_offset_by_time(&ctx, &view, 20_000).await.unwrap(),
+        Some(639)
+    );
+    assert_eq!(requests(), 0);
+    assert_eq!(reader.offset_by_time(&ctx, &view, 10_635).await.unwrap(), Some(635));
+    // One range for the consume queue and one for the commit log.
+    assert_eq!(requests(), 2);
+    assert_eq!(reader.offset_by_time(&ctx, &view, 10_320).await.unwrap(), Some(320));
+    assert_eq!(requests(), 4);
+    assert_eq!(
+        reader.last_offset_by_time(&ctx, &view, 10_629).await.unwrap(),
+        Some(629)
+    );
+    assert_eq!(requests(), 4);
+}
