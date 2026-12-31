@@ -18,7 +18,7 @@
 use rocketmq_tieredstore::object_store::backend::{CloudObjectBackend, RequestContext};
 use rocketmq_tieredstore::object_store::reader::{ObjectReader, QueueView, ReadError};
 
-use super::{StoreComponent, StoreError, StoreOperation, TieredGetMessageResult, TieredGetMessageStatus};
+use super::{BoundaryType, StoreComponent, StoreError, StoreOperation, TieredGetMessageResult, TieredGetMessageStatus};
 
 pub(super) fn read_error(error: ReadError) -> StoreError {
     let descriptor = match &error {
@@ -89,6 +89,38 @@ pub(super) async fn fetch<B: CloudObjectBackend>(
     }))
 }
 
+/// Offset for a store time, or `None` if the local tier must answer. It can
+/// retain records from before the first object, as in [fetch].
+pub(super) async fn offset_by_time<B: CloudObjectBackend>(
+    reader: &ObjectReader<B>,
+    ctx: &RequestContext,
+    view: &QueueView,
+    timestamp: i64,
+    boundary: BoundaryType,
+    posix_min: impl FnOnce() -> Option<i64>,
+) -> Result<Option<i64>, StoreError> {
+    let cp = view.publication().checkpoint();
+    let (first, end) = (cp.min_queue_offset, cp.visible_queue_offset);
+    if first == end {
+        return Ok(None);
+    }
+    let offset = match boundary {
+        BoundaryType::Lower => reader
+            .offset_by_time(ctx, view, timestamp)
+            .await
+            .map(|n| n.unwrap_or(end)),
+        BoundaryType::Upper => reader
+            .last_offset_by_time(ctx, view, timestamp)
+            .await
+            .map(|n| n.unwrap_or(first)),
+    }
+    .map_err(read_error)?;
+    if offset == first && posix_min().is_some_and(|local| local < first as i64) {
+        return Ok(None);
+    }
+    Ok(Some(offset as i64))
+}
+
 #[cfg(test)]
 mod tests {
     use cheetah_string::CheetahString;
@@ -130,9 +162,15 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn object_pull_preserves_java_tags_and_enforces_archive_only_before_reading() {
-        let log = include_bytes!("../../../rocketmq-tieredstore/tests/fixtures/java_v1/data/commit-log-a.bin");
+    const LOG: &[u8] = include_bytes!("../../../rocketmq-tieredstore/tests/fixtures/java_v1/data/commit-log-a.bin");
+
+    /// Offsets 800 to 803 of one queue.
+    async fn published_orders() -> (
+        ObjectMetadataStore<MemoryObjectBackend>,
+        TieredDataScopePolicy,
+        RequestContext,
+        QueueId,
+    ) {
         let cq = include_bytes!("../../../rocketmq-tieredstore/tests/fixtures/java_v1/data/consume-queue.bin");
         let ctx = RequestContext::new(Instant::now() + Duration::from_secs(10), 1, 1);
         let store = ObjectMetadataStore::new(MemoryObjectBackend::default()).unwrap();
@@ -166,11 +204,17 @@ mod tests {
         for raw in cq[..80].chunks_exact(20) {
             let unit = JavaV1Codec.decode_consume_queue(raw).unwrap();
             let end = cursor + unit.size as usize;
-            writer.append(&ctx, &log[cursor..end], unit.tags_code).await.unwrap();
+            writer.append(&ctx, &LOG[cursor..end], unit.tags_code).await.unwrap();
             cursor = end;
         }
         writer.flush(&ctx).await.unwrap();
         drop(writer);
+        (store, policy, ctx, queue)
+    }
+
+    #[tokio::test]
+    async fn object_pull_preserves_java_tags_and_enforces_archive_only_before_reading() {
+        let (store, policy, ctx, queue) = published_orders().await;
         let reader = ObjectReader::new(store.clone(), policy, ReadCacheLimits::default());
         let view = reader.open(&ctx, queue, "Orders").await.unwrap().unwrap();
         for (tag, status, expected) in [
@@ -183,7 +227,7 @@ mod tests {
             assert_eq!(result.message_queue_offset(), expected.as_slice());
             assert_eq!(result.next_begin_offset(), 804);
             if !expected.is_empty() {
-                assert_eq!(result.message_mapped_list()[0].get_buffer(), &log[..128]);
+                assert_eq!(result.message_mapped_list()[0].get_buffer(), &LOG[..128]);
             }
         }
         let prefix = fetch(&reader, &ctx, &view, 799, 4, || None).await.unwrap().unwrap();
@@ -229,5 +273,23 @@ mod tests {
             reader.open(&ctx, queue, "Orders").await,
             Err(ReadError::Timeout)
         ));
+    }
+
+    #[tokio::test]
+    async fn times_before_the_first_object_are_left_to_older_records_of_the_local_tier() {
+        let (store, policy, ctx, queue) = published_orders().await;
+        let reader = ObjectReader::new(store, policy, ReadCacheLimits::default());
+        let view = reader.open(&ctx, queue, "Orders").await.unwrap().unwrap();
+        let first = view.first_timestamp_ms().unwrap();
+        for boundary in [BoundaryType::Lower, BoundaryType::Upper] {
+            for (local, expected) in [(None, Some(800)), (Some(800), Some(800)), (Some(0), None)] {
+                let found = offset_by_time(&reader, &ctx, &view, first - 1, boundary, || local).await;
+                assert_eq!(found.unwrap(), expected, "{boundary:?} {local:?}");
+            }
+        }
+        let later = offset_by_time(&reader, &ctx, &view, i64::MAX, BoundaryType::Lower, || Some(0)).await;
+        assert_eq!(later.unwrap(), Some(804));
+        let later = offset_by_time(&reader, &ctx, &view, i64::MAX, BoundaryType::Upper, || Some(0)).await;
+        assert_eq!(later.unwrap(), Some(803));
     }
 }
