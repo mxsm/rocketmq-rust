@@ -55,6 +55,8 @@ pub enum CleanupProgress {
 pub struct CleanupWorker {
     observed: Option<(QueueId, u64, DeletionV1, Instant)>,
     unreferenced: Option<sweep::Census>,
+    /// The last withdrawal stopped at its size or time limit.
+    more_expired: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -160,17 +162,28 @@ impl CleanupWorker {
         let queue = next.queue;
         let mut stop = next.min_queue_offset;
         let mut keys = BTreeSet::new();
-        for _ in 0..MAX_EXPIRED_LEAVES {
-            if stop >= cutoff || stop == next.visible_queue_offset {
+        let mut leaves = 0;
+        self.more_expired = false;
+        // Keep half of the request budget to publish what this scan found. A
+        // long expired prefix is then withdrawn in several steps.
+        let started = Instant::now();
+        let limit = started + ctx.deadline.saturating_duration_since(started) / 2;
+        let mut stack: Vec<_> = next.manifests.iter().rev().copied().collect();
+        while let Some(entry) = stack.pop() {
+            if stop >= cutoff {
                 break;
             }
-            let manifest = owner
-                .store()
-                .manifest_at(ctx, owner.publication(), stop)
-                .await?
-                .ok_or(MetadataError::MissingObject)?;
-            let reference = manifest.reference().map_err(MetadataError::Corrupt)?;
-            if reference.end > cutoff
+            if leaves == MAX_EXPIRED_LEAVES || (leaves > 0 && Instant::now() >= limit) {
+                self.more_expired = true;
+                break;
+            }
+            if matches!(entry.kind, ObjectKind::ManifestPage(_)) {
+                let page = owner.store().page(ctx, &next, entry).await?;
+                stack.extend(page.children.into_iter().rev());
+                continue;
+            }
+            let manifest = owner.store().read_leaf(ctx, &next, entry).await?;
+            if entry.end > cutoff
                 || older_than_ms.is_some_and(|time| {
                     manifest
                         .chunks
@@ -180,7 +193,8 @@ impl CleanupWorker {
             {
                 break;
             }
-            stop = reference.end;
+            stop = entry.end;
+            leaves += 1;
             for chunk in manifest.chunks {
                 keys.insert(chunk.commit_log.key(queue, next.source_epoch));
                 keys.insert(chunk.consume_queue.key(queue, next.source_epoch));
