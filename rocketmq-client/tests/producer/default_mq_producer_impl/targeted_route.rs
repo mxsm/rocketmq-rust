@@ -960,10 +960,17 @@ async fn a_stopped_producer_cannot_publish_requests_through_a_shared_client() {
     assert_eq!(inner.load_state(Ordering::SeqCst), ProducerState::Stopped);
 
     let queue = MessageQueue::from_parts("Orders", "broker-a", 2);
-    let message = || Message::builder().topic("Orders").body_slice(b"request").build_unchecked();
+    let message = || {
+        Message::builder()
+            .topic("Orders")
+            .body_slice(b"request")
+            .build_unchecked()
+    };
 
     let direct = stopped.request_to_queue(message(), queue.clone(), 750).await;
-    let callback = stopped.request_to_queue_with_callback(message(), queue, |_, _| {}, 750).await;
+    let callback = stopped
+        .request_to_queue_with_callback(message(), queue, |_, _| {}, 750)
+        .await;
 
     for error in [direct.unwrap_err(), callback.unwrap_err()] {
         assert!(
