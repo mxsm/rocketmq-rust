@@ -40,6 +40,7 @@ use rocketmq_protocol::protocol::subscription::subscription_group_config::Subscr
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::client_adapter::services::admin::admin_builder_with_credentials;
 use crate::client_adapter::services::admin::AdminBuilder;
 use crate::client_adapter::services::broker::BrokerTarget;
 use crate::client_adapter::services::resolver::BrokerAddressResolver;
@@ -1434,18 +1435,6 @@ fn builder_with_namesrv(namesrv_addr: Option<&str>) -> AdminBuilder {
     let builder = AdminBuilder::new();
     match namesrv_addr {
         Some(addr) => builder.namesrv_addr(addr),
-        None => builder,
-    }
-}
-
-fn admin_builder_with_credentials(
-    builder: AdminBuilder,
-    credentials: Option<crate::core::security::AdminCredentials>,
-    client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
-) -> AdminBuilder {
-    let builder = builder.client_runtime(client_runtime);
-    match credentials {
-        Some(hook) => builder.credentials(hook),
         None => builder,
     }
 }
