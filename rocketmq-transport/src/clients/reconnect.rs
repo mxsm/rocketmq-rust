@@ -74,7 +74,9 @@ pub struct CircuitBreaker {
     /// Duration to wait before transitioning OPEN → HALF_OPEN
     timeout: Duration,
 
-    /// Timestamp when circuit opened
+    /// Start of the current open-state timeout. A failure while the circuit is
+    /// already open restarts the timeout without changing the state. Closing
+    /// the circuit clears this value.
     opened_at: Option<Instant>,
 }
 
