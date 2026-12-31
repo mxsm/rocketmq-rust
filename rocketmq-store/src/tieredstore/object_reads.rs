@@ -231,26 +231,14 @@ impl TieredStoreDecorator {
         let Some((reader, ctx, view)) = self.object_queue(topic, queue_id).await? else {
             return Ok(None);
         };
-        let cp = view.publication().checkpoint();
-        if cp.visible_queue_offset == cp.min_queue_offset {
-            return Ok(None);
-        }
-        let offset = match boundary {
-            BoundaryType::Lower => reader
-                .offset_by_time(&ctx, &view, timestamp)
-                .await
-                .map_err(read_error)?
-                .unwrap_or(cp.visible_queue_offset),
-            BoundaryType::Upper => reader
-                .last_offset_by_time(&ctx, &view, timestamp)
-                .await
-                .map_err(read_error)?
-                .unwrap_or(cp.min_queue_offset),
-        };
+        let offset = object_batch::offset_by_time(reader, &ctx, &view, timestamp, boundary, || {
+            self.store.consume_queue_min_offset(topic, queue_id)
+        })
+        .await?;
         if !self.permits_read(topic) {
             return Err(read_error(ReadError::Restricted));
         }
-        Ok(Some(offset as i64))
+        Ok(offset)
     }
 
     pub(super) async fn object_timestamp(
