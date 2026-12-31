@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store):** Clarify that `NativeDueBatch::write` treats a `max_in_flight` limit of zero as one, so the batch still makes progress ([#16662](https://github.com/mxsm/rocketmq-rust/issues/16662)).
 - **docs(store):** Clarify that `ConsumeQueueTrait::get_min_logic_offset` returns the minimum effective byte offset in consume-queue files (with `BatchConsumeQueue` returning `-1` when no valid record exists) and point callers to `Self::get_min_offset_in_queue` for the logical message offset ([#16613](https://github.com/mxsm/rocketmq-rust/issues/16613)).
 - **docs(store):** Document that `MappedFile::get_mapped_byte_buffer_access_count_since_last_swap` resets after a successful swap or forced cleanup of an expired retired generation, while stale cleanup leaves the count unchanged ([#16609](https://github.com/mxsm/rocketmq-rust/issues/16609)).
 - **docs(namesrv):** Clarify that `BrokerLiveTable::get_stale_version_brokers` returns every broker whose data version differs from the expected one, including newer versions ([#16545](https://github.com/mxsm/rocketmq-rust/issues/16545)).
