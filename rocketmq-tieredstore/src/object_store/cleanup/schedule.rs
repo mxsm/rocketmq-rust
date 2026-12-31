@@ -55,6 +55,8 @@ pub struct CleanupSchedule {
     worker: CleanupWorker,
     last: Option<Instant>,
     retired: bool,
+    /// The inventory of the current interval is not complete yet.
+    scan_due: bool,
     report: Option<GcReport>,
 }
 
@@ -77,6 +79,25 @@ impl CleanupSchedule {
         config: &CleanupConfig,
         retired: bool,
     ) -> Result<CleanupProgress, MetadataError> {
+        self.tick_for(ctx, owner, now_ms, config, retired, Duration::MAX).await
+    }
+
+    /// Whether the last turn left an inventory that must be continued.
+    pub(in crate::object_store) fn scanning(&self) -> bool {
+        self.worker.scan.is_some()
+    }
+
+    /// Like [Self::tick], but spend at most about `scan` on the inventory. Zero
+    /// postpones it. The queue shares its owner task with all other queues.
+    pub(in crate::object_store) async fn tick_for<B: CloudObjectBackend>(
+        &mut self,
+        ctx: &RequestContext,
+        owner: &mut WriterSession<B>,
+        now_ms: u64,
+        config: &CleanupConfig,
+        retired: bool,
+        scan: Duration,
+    ) -> Result<CleanupProgress, MetadataError> {
         if !config.valid() {
             return Err(MetadataError::Invalid(FormatError::InvalidRange));
         }
@@ -91,30 +112,39 @@ impl CleanupSchedule {
         let last = self.last.get_or_insert(now);
         let delete_topic = retired && config.delete_retired;
         // Continue a long expired prefix as soon as its last step is finished.
-        if !self.worker.more_expired
-            && self.retired == delete_topic
-            && last.elapsed() < Duration::from_millis(config.interval_ms)
-        {
-            return Ok(CleanupProgress::Idle);
-        }
-        self.retired = delete_topic;
-        *last = now;
+        let due = self.worker.more_expired
+            || self.retired != delete_topic
+            || last.elapsed() >= Duration::from_millis(config.interval_ms);
         let ctx = request(ctx);
-        if delete_topic || config.retention_ms.is_some() {
-            owner.refresh(&ctx).await?;
-            let time = config
-                .retention_ms
-                .filter(|_| !delete_topic)
-                .map(|age| now_ms.saturating_sub(age));
-            let state = self.worker.retire(&ctx, owner, u64::MAX, time).await?;
-            if state != CleanupProgress::Idle {
-                if delete_topic {
-                    self.retired = false;
+        if due {
+            self.retired = delete_topic;
+            *last = now;
+            self.scan_due = true;
+            if delete_topic || config.retention_ms.is_some() {
+                owner.refresh(&ctx).await?;
+                let time = config
+                    .retention_ms
+                    .filter(|_| !delete_topic)
+                    .map(|age| now_ms.saturating_sub(age));
+                let state = self.worker.retire(&ctx, owner, u64::MAX, time).await?;
+                if state != CleanupProgress::Idle {
+                    if delete_topic {
+                        self.retired = false;
+                    }
+                    return Ok(state);
                 }
-                return Ok(state);
             }
         }
-        let report = self.worker.sweep(&ctx, owner, &config.orphan, &[]).await?;
+        if !self.scan_due || scan.is_zero() {
+            return Ok(CleanupProgress::Idle);
+        }
+        // A failed scan waits for the next interval.
+        self.scan_due = false;
+        let report = self.worker.sweep_for(&ctx, owner, &config.orphan, &[], scan).await?;
+        if report.incomplete {
+            self.scan_due = true;
+            return Ok(CleanupProgress::Idle);
+        }
         let outcome = if report.scheduled {
             if owner.publication().deletion().is_some() {
                 CleanupProgress::More

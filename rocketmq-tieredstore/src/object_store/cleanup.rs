@@ -55,6 +55,7 @@ pub enum CleanupProgress {
 pub struct CleanupWorker {
     observed: Option<(QueueId, u64, DeletionV1, Instant)>,
     unreferenced: Option<sweep::Census>,
+    scan: Option<Box<sweep::Scan>>,
     /// The last withdrawal stopped at its size or time limit.
     more_expired: bool,
 }
@@ -241,6 +242,8 @@ impl CleanupWorker {
         owner.commit_deletion(ctx, &next, Some(deletion)).await?;
         self.observed = Some((queue, ctx.writer_epoch, deletion, Instant::now()));
         self.unreferenced = None;
+        // The pending pages of a scan can be among the withdrawn objects.
+        self.scan = None;
         Ok(CleanupProgress::WaitingForReaders)
     }
 

@@ -14,9 +14,15 @@
 
 //! Mark all retained checkpoints and active journals, then sweep only stable
 //! versions from two complete, separated scans. Losing the census is safe.
+//! A scan of a long history continues over several turns of its queue.
+
+use std::collections::HashSet;
+use std::sync::Arc;
 
 use super::*;
 use crate::object_store::backend::MultipartUpload;
+use crate::object_store::metadata::Publication;
+use crate::object_store::ObjectRef;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
@@ -32,6 +38,13 @@ pub(super) struct Census {
     root: Digest,
     entries: BTreeMap<String, (ObjectMetadata, Instant)>,
     bytes: u64,
+}
+
+#[cfg(test)]
+impl Census {
+    pub(super) fn keys(&self) -> impl Iterator<Item = &String> {
+        self.entries.keys()
+    }
 }
 
 impl Default for GcConfig {
@@ -53,6 +66,28 @@ pub struct GcReport {
     pub stopped: bool,
     pub busy: bool,
     pub scheduled: bool,
+    /// The turn ended before the scan did. The next call continues it.
+    pub incomplete: bool,
+}
+
+/// Loads per turn, also when they take longer than the turn. One publication adds fewer entries than
+/// this, so the scan of a queue that never stops receiving still ends.
+const MIN_LOADS: usize = 16;
+
+/// The state of one inventory between two turns. A publication in between adds
+/// its new objects to the marks. What it dropped stays marked until the next scan.
+pub(super) struct Scan {
+    queue: QueueId,
+    /// Hashes of all keys that a marked checkpoint or an active upload needs.
+    live: HashSet<Digest>,
+    checkpoints: Vec<Digest>,
+    pending: Vec<(Arc<QueueCheckpointV1>, ObjectRef)>,
+    /// Listed keys that are not classified yet, and the position after them.
+    listed: Vec<String>,
+    cursor: Option<String>,
+    exhausted: bool,
+    unmarked: BTreeSet<String>,
+    found: BTreeMap<String, ObjectMetadata>,
 }
 
 // Restrict deletion to this queue's generated V1 namespaces. Unrelated
@@ -115,61 +150,152 @@ pub(super) async fn abort_stale<B: CloudObjectBackend>(
     Ok(())
 }
 
-async fn mark<B: CloudObjectBackend>(
-    store: &ObjectMetadataStore<B>,
-    ctx: &RequestContext,
-    cp: &QueueCheckpointV1,
-    live: &mut BTreeSet<String>,
-) -> Result<(), MetadataError> {
-    let key = |reference: crate::object_store::ObjectRef| reference.key(cp.queue, cp.source_epoch);
-    if let Some(index) = cp.index_generation {
-        live.insert(key(index));
-    }
-    let mut stack = cp.manifests.clone();
-    while let Some(entry) = stack.pop() {
-        if !live.insert(key(entry)) {
-            continue;
-        }
-        if matches!(entry.kind, ObjectKind::ManifestPage(_)) {
-            stack.extend(store.page(ctx, cp, entry).await?.children);
-        } else {
-            let manifest = store.read_leaf(ctx, cp, entry).await?;
-            if let Some(index) = manifest.index {
-                live.insert(key(index));
-            }
-            for chunk in manifest.chunks {
-                live.insert(key(chunk.commit_log));
-                live.insert(key(chunk.consume_queue));
-            }
+impl Scan {
+    fn new(queue: QueueId) -> Self {
+        Self {
+            queue,
+            live: HashSet::new(),
+            checkpoints: Vec::new(),
+            pending: Vec::new(),
+            listed: Vec::new(),
+            cursor: None,
+            exhausted: false,
+            unmarked: BTreeSet::new(),
+            found: BTreeMap::new(),
         }
     }
-    Ok(())
-}
 
-async fn reachable<B: CloudObjectBackend>(
-    owner: &WriterSession<B>,
-    ctx: &RequestContext,
-    retained: &[Digest],
-) -> Result<BTreeSet<String>, MetadataError> {
-    let cp = owner.publication().checkpoint();
-    let store = owner.store();
-    let mut live = BTreeSet::new();
-    let prefix = format!("{}checkpoints/", cp.queue.prefix());
-    live.insert(format!("{prefix}{}", owner.publication().digest()));
-    mark(store, ctx, cp, &mut live).await?;
-    for hash in cp.previous.into_iter().chain(retained.iter().copied()) {
-        let key = format!("{prefix}{hash}");
-        if !live.insert(key.clone()) {
-            continue;
-        }
-        let bytes = store.immutable(ctx, &key, hash, QueueCheckpointV1::MAX_BYTES).await?;
-        let previous = QueueCheckpointV1::decode(&bytes).map_err(MetadataError::Corrupt)?;
-        if previous.queue != cp.queue {
-            return Err(MetadataError::Corrupt(FormatError::WrongObject));
-        }
-        mark(store, ctx, &previous, &mut live).await?;
+    fn marked(&self, key: &str) -> bool {
+        self.live.contains(&Digest::of(key.as_bytes()))
     }
-    Ok(live)
+
+    /// Returns false for a key that is already marked.
+    fn mark(&mut self, key: &str) -> bool {
+        self.live.insert(Digest::of(key.as_bytes()))
+    }
+
+    fn checkpoint_key(&self, hash: Digest) -> String {
+        format!("{}checkpoints/{hash}", self.queue.prefix())
+    }
+
+    /// Add CURRENT, its predecessor and the retained snapshots.
+    fn add_roots(&mut self, publication: &Publication, retained: &[Digest]) {
+        let checkpoint = publication.checkpoint();
+        if self.mark(&self.checkpoint_key(publication.digest())) {
+            self.add_checkpoint(checkpoint.clone());
+        }
+        self.checkpoints
+            .extend(checkpoint.previous.into_iter().chain(retained.iter().copied()));
+    }
+
+    fn add_checkpoint(&mut self, checkpoint: QueueCheckpointV1) {
+        let checkpoint = Arc::new(checkpoint);
+        if let Some(index) = checkpoint.index_generation {
+            self.mark(&index.key(checkpoint.queue, checkpoint.source_epoch));
+        }
+        let entries = checkpoint.manifests.iter();
+        self.pending
+            .extend(entries.map(|entry| (Arc::clone(&checkpoint), *entry)));
+    }
+
+    /// Load one more checkpoint, page or manifest. Returns false when every
+    /// object below the added roots is marked. Marked subtrees are not read again.
+    async fn mark_next<B: CloudObjectBackend>(
+        &mut self,
+        store: &ObjectMetadataStore<B>,
+        ctx: &RequestContext,
+    ) -> Result<bool, MetadataError> {
+        while let Some((checkpoint, entry)) = self.pending.pop() {
+            let key = |reference: ObjectRef| reference.key(checkpoint.queue, checkpoint.source_epoch);
+            if !self.mark(&key(entry)) {
+                continue;
+            }
+            if matches!(entry.kind, ObjectKind::ManifestPage(_)) {
+                let page = store.page(ctx, &checkpoint, entry).await?;
+                let children = page.children.into_iter();
+                self.pending
+                    .extend(children.map(|child| (Arc::clone(&checkpoint), child)));
+            } else {
+                let manifest = store.read_leaf(ctx, &checkpoint, entry).await?;
+                if let Some(index) = manifest.index {
+                    self.mark(&key(index));
+                }
+                for chunk in manifest.chunks {
+                    self.mark(&key(chunk.commit_log));
+                    self.mark(&key(chunk.consume_queue));
+                }
+            }
+            return Ok(true);
+        }
+        while let Some(hash) = self.checkpoints.pop() {
+            let key = self.checkpoint_key(hash);
+            if !self.mark(&key) {
+                continue;
+            }
+            let bytes = store.immutable(ctx, &key, hash, QueueCheckpointV1::MAX_BYTES).await?;
+            let checkpoint = QueueCheckpointV1::decode(&bytes).map_err(MetadataError::Corrupt)?;
+            if checkpoint.queue != self.queue {
+                return Err(MetadataError::Corrupt(FormatError::WrongObject));
+            }
+            self.add_checkpoint(checkpoint);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Classify listed keys until one needs a request, or load the next page.
+    /// Also returns after each unmarked key above the maximum. Returns false at
+    /// the end.
+    async fn list_next<B: CloudObjectBackend>(
+        &mut self,
+        backend: &B,
+        ctx: &RequestContext,
+        maximum: usize,
+    ) -> Result<bool, MetadataError> {
+        let uploads = format!("{}uploads/", self.queue.prefix());
+        while let Some(key) = self.listed.pop() {
+            if !managed(self.queue, &key) || self.marked(&key) {
+                continue;
+            }
+            if !key.starts_with(&uploads) {
+                self.unmarked.insert(key);
+                if self.unmarked.len() > maximum {
+                    return Ok(true);
+                }
+                continue;
+            }
+            if let Some(upload) = read_journal(backend, ctx, &key).await? {
+                validate_upload(self.queue, &key, &upload)?;
+                if upload.writer_epoch >= ctx.writer_epoch {
+                    self.mark(&upload.key);
+                } else {
+                    self.unmarked.insert(key);
+                }
+            }
+            return Ok(true);
+        }
+        if self.exhausted {
+            return Ok(false);
+        }
+        let page = backend
+            .list_page(ctx, &self.queue.prefix(), self.cursor.as_deref(), 1000)
+            .await?;
+        if page.next.is_some() && self.cursor == page.next {
+            return Err(MetadataError::Corrupt(FormatError::InvalidRange));
+        }
+        self.exhausted = page.next.is_none();
+        self.cursor = page.next;
+        self.listed = page.keys;
+        self.listed.reverse();
+        Ok(true)
+    }
+
+    fn drop_marked(&mut self) {
+        let live = &self.live;
+        let unreferenced = |key: &String| !live.contains(&Digest::of(key.as_bytes()));
+        self.unmarked.retain(unreferenced);
+        self.found.retain(|key, _| unreferenced(key));
+    }
 }
 
 impl CleanupWorker {
@@ -188,6 +314,29 @@ impl CleanupWorker {
         config: &GcConfig,
         retained: &[Digest],
     ) -> Result<GcReport, MetadataError> {
+        self.sweep_for(parent, owner, config, retained, Duration::MAX).await
+    }
+
+    /// Like [Self::sweep], but end the turn after about `turn`. An incomplete
+    /// report authorizes no deletion. Call again with the same arguments.
+    pub(super) async fn sweep_for<B: CloudObjectBackend>(
+        &mut self,
+        parent: &RequestContext,
+        owner: &mut WriterSession<B>,
+        config: &GcConfig,
+        retained: &[Digest],
+        turn: Duration,
+    ) -> Result<GcReport, MetadataError> {
+        let started = Instant::now();
+        let end = started.checked_add(turn);
+        // On a very slow store even a few loads need most of the request time.
+        let half = started + parent.deadline.saturating_duration_since(started) / 2;
+        let mut loads = 0;
+        let mut spent = || {
+            loads += 1;
+            let now = Instant::now();
+            end.is_some_and(|end| now >= half || (loads >= MIN_LOADS && now >= end))
+        };
         let grace = Duration::from_millis(config.grace_ms);
         if grace < MAX_READER_LIFETIME || config.max_objects == 0 || config.max_bytes == 0 {
             return Err(MetadataError::Invalid(FormatError::InvalidRange));
@@ -205,52 +354,54 @@ impl CleanupWorker {
         if owner.publication().deletion().is_some() {
             return Ok(busy);
         }
-        let mut live = reachable(owner, &ctx, retained).await?;
+        let incomplete = GcReport {
+            incomplete: true,
+            ..GcReport::default()
+        };
+        // An error drops the scan, and the next one starts from the beginning.
+        let mut scan = self
+            .scan
+            .take()
+            .filter(|scan| scan.queue == queue)
+            .unwrap_or_else(|| Box::new(Scan::new(queue)));
         let backend = owner.store().backend();
-        let mut cursor = None;
-        let mut unmarked = BTreeSet::new();
-        let prefix = queue.prefix();
-        let uploads = format!("{prefix}uploads/");
         let mut report = GcReport::default();
-        loop {
-            let page = backend.list_page(&ctx, &prefix, cursor.as_deref(), 1000).await?;
-            for key in page.keys {
-                if !managed(queue, &key) || live.contains(&key) {
-                    continue;
-                }
-                if key.starts_with(&uploads) {
-                    let Some(upload) = read_journal(backend, &ctx, &key).await? else {
-                        continue;
-                    };
-                    validate_upload(queue, &key, &upload)?;
-                    if upload.writer_epoch >= ctx.writer_epoch {
-                        unmarked.remove(&upload.key);
-                        live.insert(upload.key);
-                        continue;
-                    }
-                }
-                unmarked.insert(key);
-                if unmarked.len() > config.max_objects {
-                    self.unreferenced = None;
-                    report.candidates = unmarked.len();
-                    report.stopped = true;
-                    return Ok(report);
-                }
+        scan.add_roots(owner.publication(), retained);
+        while scan.mark_next(owner.store(), &ctx).await? {
+            if spent() {
+                self.scan = Some(scan);
+                return Ok(incomplete);
             }
-            if page.next.is_none() {
-                break;
-            }
-            if cursor == page.next {
-                return Err(MetadataError::Corrupt(FormatError::InvalidRange));
-            }
-            cursor = page.next;
         }
-        let mut current = BTreeMap::new();
-        for key in unmarked {
-            let head = match backend.head(&ctx, &key).await {
-                Err(error) if error.kind == Kind::NotFound => continue,
-                result => result?,
-            };
+        scan.drop_marked();
+        while scan.list_next(backend, &ctx, config.max_objects).await? {
+            if scan.unmarked.len() > config.max_objects {
+                self.unreferenced = None;
+                report.candidates = scan.unmarked.len();
+                report.stopped = true;
+                return Ok(report);
+            }
+            if spent() {
+                self.scan = Some(scan);
+                return Ok(incomplete);
+            }
+        }
+        // An active upload that was listed later than its object protects it.
+        scan.drop_marked();
+        while let Some(key) = scan.unmarked.pop_first() {
+            match backend.head(&ctx, &key).await {
+                Err(error) if error.kind == Kind::NotFound => (),
+                result => {
+                    scan.found.insert(key, result?);
+                }
+            }
+            if spent() && !scan.unmarked.is_empty() {
+                self.scan = Some(scan);
+                return Ok(incomplete);
+            }
+        }
+        let current = scan.found;
+        for head in current.values() {
             report.candidates += 1;
             let Some(total) = report.bytes.checked_add(head.size).filter(|n| *n <= config.max_bytes) else {
                 self.unreferenced = None;
@@ -258,7 +409,6 @@ impl CleanupWorker {
                 return Ok(report);
             };
             report.bytes = total;
-            current.insert(key, head);
         }
         let previous = self.unreferenced.as_ref().filter(|seen| seen.queue == queue);
         // An operator-set absolute ceiling is always enforced. A sudden

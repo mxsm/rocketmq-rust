@@ -233,6 +233,10 @@ impl MirrorStatus {
 
 /// Queue entries read at once. A turn repeats this until its budget is used.
 pub(super) const COPY_WINDOW: usize = 256;
+/// Time per round for orphan scans. All queues share it with their uploads.
+const SCAN_TIME: Duration = Duration::from_millis(500);
+/// A scan of a long history holds the hashes of its live keys between rounds.
+const MAX_SCANS: usize = 8;
 /// Idle sessions kept open. Lanes with a partial chunk are always kept.
 const OPEN_LANES: usize = 1024;
 
@@ -250,6 +254,9 @@ pub struct ObjectMirror<B> {
     /// Partial chunks held by the parked lanes, in bytes.
     buffered: usize,
     cleanup: BTreeMap<Lane, CleanupSchedule>,
+    /// Lanes with an unfinished scan, and the scan time left in this round.
+    scans: BTreeSet<Lane>,
+    scan_time: Duration,
     budget: ByteBudget,
 
     refresh: BTreeMap<Lane, Instant>,
@@ -330,6 +337,8 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             active: BTreeMap::new(),
             buffered: 0,
             cleanup: BTreeMap::new(),
+            scans: BTreeSet::new(),
+            scan_time: SCAN_TIME,
             budget: ByteBudget::default(),
             refresh: BTreeMap::new(),
         })
@@ -410,6 +419,34 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
     fn park(&mut self, lane: Lane, uploader: ChunkUploader<B>) {
         self.buffered = self.buffered.saturating_add(uploader.buffered_bytes());
         self.active.insert(lane, uploader);
+    }
+
+    /// Run the maintenance that is due, within the scan time of this round.
+    async fn maintain(
+        &mut self,
+        ctx: &RequestContext,
+        lane: &Lane,
+        owner: &mut WriterSession<B>,
+        now_ms: u64,
+        retired: bool,
+    ) -> Result<(), MirrorError> {
+        let time = if self.scans.contains(lane) || self.scans.len() < MAX_SCANS {
+            self.scan_time
+        } else {
+            Duration::ZERO
+        };
+        let schedule = self.cleanup.entry(lane.clone()).or_default();
+        let started = Instant::now();
+        let result = schedule
+            .tick_for(ctx, owner, now_ms, &self.config.cleanup, retired, time)
+            .await;
+        self.scan_time = self.scan_time.saturating_sub(started.elapsed());
+        if schedule.scanning() {
+            self.scans.insert(lane.clone());
+        } else {
+            self.scans.remove(lane);
+        }
+        result.map(|_| ()).map_err(metadata_error)
     }
 
     async fn acquire(
@@ -526,6 +563,9 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         let index = self
             .budget
             .lane(slot, self.lanes.len(), self.chunk.target_size.max(16 * 1024 * 1024))?;
+        if slot == 0 {
+            self.scan_time = SCAN_TIME;
+        }
         let (lane, queue) = self.lanes[index].clone();
         if ctx.writer_epoch != self.writer_epoch() || ctx.cancellation.is_cancelled() {
             return Err(MirrorError::Fenced);
@@ -549,13 +589,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             })
             .await
             .map_err(metadata_error)?;
-            self.cleanup
-                .entry(lane)
-                .or_default()
-                .tick(ctx, &mut owner, now_ms, &self.config.cleanup, true)
-                .await
-                .map_err(metadata_error)?;
-            return Ok(());
+            return self.maintain(ctx, &lane, &mut owner, now_ms, true).await;
         }
         let mut scoped = ctx.clone();
         scoped.cancellation = ctx.cancellation.child_token();
@@ -690,12 +724,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         uploader.flush_due(ctx).await.map_err(upload_error)?;
         if uploader.deadline().is_none() {
             let base = uploader.publication().digest();
-            self.cleanup
-                .entry(lane.clone())
-                .or_default()
-                .tick(ctx, uploader.session_mut(), now_ms, &self.config.cleanup, false)
-                .await
-                .map_err(metadata_error)?;
+            self.maintain(ctx, lane, uploader.session_mut(), now_ms, false).await?;
             if matches!(uploader.publication().deletion(), Some(super::DeletionV1::Sweep(_))) {
                 return Err(MirrorError::Unavailable);
             }
