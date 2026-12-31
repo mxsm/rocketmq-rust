@@ -735,8 +735,11 @@ impl MessageStoreReader for LocalFileMessageStore {
     ) -> Result<i64, StoreError> {
         #[cfg(feature = "tieredstore")]
         if let Some(tiered_store) = self.tiered_store.as_ref() {
-            let local_range_missing = self.should_try_tiered_offset_by_time(topic, queue_id, timestamp);
-            if tiered_store.should_try_offset_by_time(local_range_missing) {
+            // The tiered copy trails the local queue and answers with its own end for later times.
+            // Only times before the local range need it, whatever the storage level.
+            if self.should_try_tiered_offset_by_time(topic, queue_id, timestamp)
+                && tiered_store.should_try_offset_by_time(true)
+            {
                 if let Some(offset) = tiered_store
                     .offset_by_time(topic, queue_id, timestamp, boundary_type)
                     .await?
@@ -983,6 +986,27 @@ mod tiered_routing_tests {
         queue.read().correct_min_offset(positions[local_min]);
         assert_eq!(queue.read().get_min_offset_in_queue(), local_min as i64);
         assert_eq!(queue.read().get_max_offset_in_queue(), end as i64);
+    }
+
+    #[tokio::test]
+    async fn times_that_are_not_tiered_yet_come_from_the_local_queue() {
+        // The tier ends at offset 21, the local queue at 60.
+        for level in [
+            TieredStorageLevel::NotInDisk,
+            TieredStorageLevel::NotInMem,
+            TieredStorageLevel::Force,
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut store = store_with_ranges(&root, level, 0).await;
+            let topic = CheetahString::from_static_str(TOPIC);
+            let last = store.get_message_store_timestamp(&topic, 0, 59);
+            let upper = store
+                .get_offset_in_queue_by_time_with_boundary_async(&topic, 0, last, BoundaryType::Upper)
+                .await;
+            let lower = store.get_offset_in_queue_by_time_async(&topic, 0, last + 1).await;
+            assert_eq!((upper.unwrap(), lower.unwrap()), (59, 60), "{level:?}");
+            store.shutdown().await;
+        }
     }
 
     #[tokio::test]
