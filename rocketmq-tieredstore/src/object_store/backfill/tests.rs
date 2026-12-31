@@ -155,7 +155,8 @@ async fn lost_local_history_is_a_gap_even_after_restart() {
 async fn live_tail_and_reverse_history_meet_once_and_resume_after_restart() {
     let backend = MemoryObjectBackend::default();
     let chunk = ChunkConfig {
-        target_size: 1,
+        // Exactly the live tail, which ends the copy turn.
+        target_size: 3 * 128,
         ..Default::default()
     };
     let mut live = ObjectMirror::new(backend.clone(), "east", "a", config(1, Backfill::None), chunk).unwrap();

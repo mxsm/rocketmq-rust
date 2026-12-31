@@ -656,6 +656,9 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         if ctx.cancellation.is_cancelled() {
             return Err(MirrorError::Fenced);
         }
+        // Maintenance needs an empty buffer. Publish a due chunk first, and end a
+        // copy turn at a chunk boundary, so that a busy lane also reaches it.
+        uploader.flush_due(ctx).await.map_err(upload_error)?;
         if uploader.deadline().is_none() {
             let base = uploader.publication().digest();
             self.cleanup
@@ -685,6 +688,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
                 if units.is_empty() {
                     return Err(MirrorError::Gap);
                 }
+                let base = uploader.publication().digest();
                 for unit in units {
                     if unit.queue_offset < 0
                         || unit.queue_offset as u64 != uploader.next_queue_offset()
@@ -717,6 +721,9 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
                         .append(ctx, &message.bytes, unit.tags_code)
                         .await
                         .map_err(upload_error)?;
+                    if uploader.publication().digest() != base {
+                        break;
+                    }
                 }
             }
         }

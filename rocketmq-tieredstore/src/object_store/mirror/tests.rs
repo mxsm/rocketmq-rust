@@ -401,6 +401,31 @@ async fn partial_chunks_of_all_queues_share_one_memory_limit() {
     assert_eq!(mirror.buffered, 0);
 }
 
+#[tokio::test(start_paused = true)]
+async fn retention_also_runs_on_a_queue_that_never_stops_receiving() {
+    let source = Growing::new(1);
+    // No round ends with a full chunk by accident for a long time.
+    let chunk = ChunkConfig {
+        target_size: 1001 * 128,
+        index_enabled: false,
+        ..ChunkConfig::default()
+    };
+    let mut mirror = growing_mirror(MemoryObjectBackend::default(), 1, chunk);
+    mirror.config.cleanup.retention_ms = Some(1);
+    mirror.config.cleanup.interval_ms = 1000;
+    let now = 1_800_000_000_000;
+    round(&mut mirror, &source, now).await;
+    for _ in 0..200 {
+        source.append(0, 250);
+        round(&mut mirror, &source, now).await;
+        tokio::time::advance(Duration::from_millis(250)).await;
+    }
+    let progress = mirror.status().progress("Orders", 0).unwrap();
+    assert!(progress.next > 40_000, "{progress:?}");
+    assert!(progress.first > 0, "{progress:?}");
+    assert!(mirror.active.values().any(|lane| lane.deadline().is_some()));
+}
+
 #[cfg(feature = "tiered-s3")]
 #[tokio::test]
 async fn inventory_gauge_tracks_unpublished_local_messages_and_expiry_without_network_io() {
