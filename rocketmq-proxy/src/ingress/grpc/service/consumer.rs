@@ -61,7 +61,9 @@ impl SubscribedTags {
         message.properties().tags().is_some_and(|tag| self.0.contains(tag))
     }
 
-    /// Removes the messages with other tags and returns the entries that acknowledge them.
+    /// Removes untagged messages and messages whose tags are not subscribed.
+    /// Returns an acknowledgement entry for each removed message that has a
+    /// `POP_CK` receipt handle. The caller sends the acknowledgements.
     pub fn take_others(&self, plan: &mut ReceiveMessagePlan) -> Vec<AckMessageEntry> {
         let mut others = Vec::new();
         plan.messages.retain(|received| {
