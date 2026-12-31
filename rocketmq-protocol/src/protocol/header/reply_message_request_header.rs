@@ -74,7 +74,8 @@ pub struct ReplyMessageRequestHeader {
     #[header(required)]
     pub born_host: CheetahString,
 
-    /// Host where the message is stored.
+    /// Broker socket address copied from the send policy into the reply push header.
+    /// The broker sets this field even when reply storage is disabled.
     #[header(required)]
     pub store_host: CheetahString,
 
