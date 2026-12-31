@@ -4585,16 +4585,29 @@ pub(in crate::implementation) fn admin_message_matches_query(
 }
 
 impl MQClientAPIImpl {
-    pub(super) async fn invoke_admin_request(
+    #[cfg(feature = "admin-read")]
+    async fn invoke_admin_request(
         &self,
+        operation: &'static str,
         address: &str,
         request: RemotingCommand,
         timeout_millis: u64,
-    ) -> Result<OutboundRequestResult, rocketmq_transport::api::TransportError> {
+    ) -> ClientResult<RemotingCommand> {
         let address = CheetahString::from_slice(address);
-        self.remoting_client
+        let outcome = self
+            .remoting_client
             .invoke_request(Some(&address), request, timeout_millis)
-            .await
+            .await;
+        match outcome {
+            Ok(OutboundRequestResult::Response(response)) => Ok(response),
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
+                Err(admin_request_error(operation, RetryInput::Rejected(rejection)))
+            }
+            Ok(OutboundRequestResult::Contract(contract)) => {
+                Err(admin_request_error(operation, RetryInput::Contract(contract)))
+            }
+            Err(error) => Err(admin_request_error(operation, RetryInput::Transport(error))),
+        }
     }
 }
 
