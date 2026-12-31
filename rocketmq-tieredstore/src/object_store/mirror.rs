@@ -21,6 +21,7 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -37,7 +38,7 @@ use super::policy::{ScopeRules, TieredDataScopePolicy};
 use super::s3_config::S3StorageConfig;
 use super::upload::{ChunkConfig, ChunkUploader};
 use super::{DataScope, Profile, QueueCheckpointV1, QueueId};
-use crate::dispatcher::local_source::LocalQueueSource;
+use crate::dispatcher::local_source::{LocalMessage, LocalQueueSource};
 
 /// The deployment supplies a persistent incarnation ID. On deletion, allocate
 /// a new ID before allowing that topic name to be used for another queue.
@@ -230,6 +231,8 @@ impl MirrorStatus {
     }
 }
 
+/// Queue entries read at once. A turn repeats this until its budget is used.
+pub(super) const COPY_WINDOW: usize = 256;
 /// Idle sessions kept open. Lanes with a partial chunk are always kept.
 const OPEN_LANES: usize = 1024;
 
@@ -592,6 +595,32 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         result
     }
 
+    /// Collect the records right below the published minimum, up to one chunk
+    /// or the credit for historical data.
+    async fn history(
+        &mut self,
+        source: &dyn LocalQueueSource,
+        (topic, id): &Lane,
+        range: Range<u64>,
+    ) -> Result<Vec<LocalMessage>, MirrorError> {
+        let mut parts = Vec::new();
+        let mut bytes = 0_usize;
+        let mut end = range.end;
+        while end > range.start && bytes < self.chunk.target_size {
+            let part = previous_batch(source, topic, *id, range.start..end, &mut self.budget)?;
+            let window = (end - range.start).min(COPY_WINDOW as u64);
+            let complete = part.len() as u64 == window;
+            end -= part.len() as u64;
+            bytes += part.iter().map(|message| message.bytes.len()).sum::<usize>();
+            parts.push(part);
+            if !complete {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        Ok(parts.into_iter().rev().flatten().collect())
+    }
+
     async fn replicate(
         &mut self,
         ctx: &RequestContext,
@@ -681,14 +710,15 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             if cursor < first || cursor > range.max_offset as u64 {
                 return Err(MirrorError::Gap);
             }
-            if cursor < range.max_offset as u64 {
+            // The byte budget bounds a turn, together with one published chunk.
+            let base = uploader.publication().digest();
+            'copy: while uploader.next_queue_offset() < range.max_offset as u64 {
                 let units = source
-                    .read_units(topic, *id, cursor as i64, 256)
+                    .read_units(topic, *id, uploader.next_queue_offset() as i64, COPY_WINDOW)
                     .map_err(|_| MirrorError::InvalidSource)?;
                 if units.is_empty() {
                     return Err(MirrorError::Gap);
                 }
-                let base = uploader.publication().digest();
                 for unit in units {
                     if unit.queue_offset < 0
                         || unit.queue_offset as u64 != uploader.next_queue_offset()
@@ -702,7 +732,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
                         .checked_add(i64::from(unit.size))
                         .ok_or(MirrorError::InvalidSource)?;
                     if end > source.upload_limit() || !self.budget.live(unit.size as usize) {
-                        break;
+                        break 'copy;
                     }
                     let message = source
                         .read_message(&unit)
@@ -722,9 +752,11 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
                         .await
                         .map_err(upload_error)?;
                     if uploader.publication().digest() != base {
-                        break;
+                        break 'copy;
                     }
                 }
+                // Local reads complete without waiting. Let other tasks run.
+                tokio::task::yield_now().await;
             }
         }
         if ctx.cancellation.is_cancelled() {
@@ -742,7 +774,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             let end = uploader.publication().checkpoint().min_queue_offset;
             let start = first.max(target.requested).max(target.retention_floor.unwrap_or(0));
             if start < end && range.is_some() && uploader.publication().deletion().is_none() {
-                let records = previous_batch(source, topic, *id, start..end, &mut self.budget)?;
+                let records = self.history(source, lane, start..end).await?;
                 if !records.is_empty() {
                     uploader.flush(ctx).await.map_err(upload_error)?;
                     uploader.prepend(ctx, &records).await.map_err(upload_error)?;

@@ -426,6 +426,53 @@ async fn retention_also_runs_on_a_queue_that_never_stops_receiving() {
     assert!(mirror.active.values().any(|lane| lane.deadline().is_some()));
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_backlog_is_limited_by_bytes_instead_of_a_record_count() {
+    // 6.4 MB, less than the credit of a single round for live records.
+    const RECORDS: u64 = 50_000;
+    let chunk = ChunkConfig {
+        index_enabled: false,
+        ..ChunkConfig::default()
+    };
+    let lane = ("Orders".to_owned(), 0);
+    let live = Growing::new(1);
+    let mut mirror = growing_mirror(MemoryObjectBackend::default(), 1, chunk);
+    round(&mut mirror, &live, 0).await;
+    live.append(0, RECORDS);
+    round(&mut mirror, &live, 0).await;
+    assert_eq!(mirror.active[&lane].next_queue_offset(), RECORDS);
+
+    // History has the smaller share, so it needs a second round.
+    let history = Growing::new(1);
+    history.append(0, RECORDS);
+    let mut mirror = growing_mirror(MemoryObjectBackend::default(), 1, chunk);
+    round(&mut mirror, &history, 0).await;
+    round(&mut mirror, &history, 0).await;
+    let progress = mirror.status().progress("Orders", 0).unwrap();
+    assert_eq!((progress.first, progress.next), (0, RECORDS));
+    assert_eq!(chunk_count(&mirror, 0).await, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_backlog_leaves_credit_for_the_other_queues() {
+    let source = Growing::new(4);
+    let chunk = ChunkConfig {
+        index_enabled: false,
+        ..ChunkConfig::default()
+    };
+    let mut mirror = growing_mirror(MemoryObjectBackend::default(), 4, chunk);
+    round(&mut mirror, &source, 0).await;
+    // Several rounds of live credit. The first lane changes in every round.
+    source.append(0, 400_000);
+    let quiet = ("Orders".to_owned(), 1);
+    for turn in 1..=4 {
+        source.append(1, 1);
+        round(&mut mirror, &source, 0).await;
+        assert_eq!(mirror.active[&quiet].next_queue_offset(), turn);
+    }
+    assert!(mirror.status().progress("Orders", 0).unwrap().next > 0);
+}
+
 #[cfg(feature = "tiered-s3")]
 #[tokio::test]
 async fn inventory_gauge_tracks_unpublished_local_messages_and_expiry_without_network_io() {
