@@ -555,7 +555,7 @@ async fn one_way_discards_pre_admission_deadline_security_and_admission_plans_wi
         .expect("hold embedded caller queue");
     let (processor, admission_state, _) = TestProcessor::new(Behavior::Reply);
     let admission_dispatcher = fixture.dispatcher(processor, admission);
-    let outcome = admission_dispatcher
+    let one_way_result_on_queue_rejection = admission_dispatcher
         .dispatch_embedded(
             &fixture.task_group,
             Principal::new("broker-proxy"),
@@ -564,7 +564,10 @@ async fn one_way_discards_pre_admission_deadline_security_and_admission_plans_wi
         )
         .await
         .expect("one-way admission rejection");
-    assert!(matches!(outcome, EmbeddedDispatchResult::OneWay { .. }));
+    assert!(matches!(
+        one_way_result_on_queue_rejection,
+        EmbeddedDispatchResult::OneWay { .. }
+    ));
     assert_eq!(admission_state.clones.load(Ordering::SeqCst), 0);
     assert!(admission_state
         .observations

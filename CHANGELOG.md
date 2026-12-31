@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **refactor(transport):** Name the one-way dispatch result for a full queue in the embedded dispatcher test, so the queue limit is visible at the assertion ([#16725](https://github.com/mxsm/rocketmq-rust/issues/16725)).
 - **docs(protocol):** Clarify that `ResetOffsetBodyForC` is the reset-offset request body the broker pushes to consumers on the C++ path while the caller response uses `ResetOffsetBody` ([#16614](https://github.com/mxsm/rocketmq-rust/issues/16614)).
 - **refactor(transport):** Name the one-way dispatch result for an expired deadline in the embedded dispatcher test, so the trigger is visible at the assertion ([#16720](https://github.com/mxsm/rocketmq-rust/issues/16720)).
 - **docs(store):** Clarify that `NativeDueBatch::write` treats a `max_in_flight` limit of zero as one, so the batch still makes progress ([#16662](https://github.com/mxsm/rocketmq-rust/issues/16662)).
