@@ -542,7 +542,7 @@ fn api_exposes_the_affine_embedded_outcome_and_redacted_error_facades() {
 }
 
 #[test]
-fn api_exposes_exactly_three_exhaustive_affine_handler_outcomes() {
+fn api_exposes_reply_deferred_and_no_reply_actions() {
     assert_debug_contract::<ResponseAction>();
     assert_debug_contract::<DeferredRegistration>();
     assert_debug_contract::<ProtocolNoResponse>();
