@@ -17,18 +17,23 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use opendal::Writer;
 use parking_lot::Mutex;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::time::Instant;
 
 use super::super::request::MAX_PARTS;
 use super::{
     translate, Call, CloudStoreError, Digest, Kind, MultipartUpload, ObjectVersion, S3Backend, UploadedPart, PART_SIZE,
     SHA256,
 };
+
+/// Time to abort one abandoned session at the provider.
+const RECLAIM_TIME: Duration = Duration::from_secs(1);
 
 pub(super) struct Uploads {
     maximum: usize,
@@ -41,6 +46,8 @@ struct Session {
     digest: Sha256,
     receipts: Vec<UploadedPart>,
     phase: Phase,
+    /// The latest deadline of its requests. The owner is gone after it.
+    deadline: Instant,
 }
 
 #[derive(PartialEq, Eq)]
@@ -80,9 +87,41 @@ impl Session {
         }
         Ok(())
     }
+
+    fn abandoned(&self) -> bool {
+        match self.phase {
+            Phase::Open => self.deadline <= Instant::now(),
+            Phase::Uncertain => true,
+            Phase::Closed => false,
+        }
+    }
 }
 
 impl S3Backend {
+    /// Close abandoned sessions when none is left for a new upload. An uncertain
+    /// session accepts nothing but an abort, and its owner may never send that.
+    async fn reclaim(&self) {
+        let sessions: Vec<_> = {
+            let sessions = self.uploads.sessions.lock();
+            if sessions.len() < self.uploads.maximum {
+                return;
+            }
+            sessions.values().cloned().collect()
+        };
+        for session in sessions {
+            // A request is in progress in a locked session.
+            let Ok(mut session) = session.try_lock() else {
+                continue;
+            };
+            if session.abandoned() {
+                // The lifecycle rule of the bucket removes the parts that a
+                // failed abort leaves behind.
+                self.uploads.remove(&mut session);
+                let _ = tokio::time::timeout(RECLAIM_TIME, session.writer.abort()).await;
+            }
+        }
+    }
+
     pub(super) async fn begin(
         &self,
         call: Call<'_>,
@@ -93,6 +132,7 @@ impl S3Backend {
             return Err(call.error(Kind::InvalidRequest));
         }
         call.check_checksum(Some(checksum))?;
+        self.reclaim().await;
         // OpenDAL creates its remote session lazily when the writer needs multipart.
         let writer = self
             .operator
@@ -120,6 +160,7 @@ impl S3Backend {
             digest: Sha256::new(),
             receipts: Vec::new(),
             phase: Phase::Open,
+            deadline: call.ctx.deadline,
         };
         sessions.insert(upload.upload_id.clone(), Arc::new(AsyncMutex::new(session)));
         Ok(upload)
@@ -144,6 +185,7 @@ impl S3Backend {
         let session = self.uploads.lookup(upload).ok_or_else(|| call.error(Kind::NotFound))?;
         let mut session = session.lock().await;
         session.validate(call, upload)?;
+        session.deadline = session.deadline.max(call.ctx.deadline);
         let index = number as usize - 1;
         let checksum = call.body_checksum(&data)?;
         if let Some(receipt) = session.receipts.get(index) {

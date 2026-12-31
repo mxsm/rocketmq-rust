@@ -54,6 +54,45 @@ fn provider_messages_never_leak_into_public_errors() {
     }
 }
 
+#[tokio::test]
+async fn abandoned_uploads_do_not_use_up_the_session_limit() {
+    // Nothing listens on this port, so every request fails at once.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut config = S3Config::new("bucket".to_owned(), "us-east-1".to_owned()).with_credentials(
+        "id".to_owned(),
+        "secret".to_owned(),
+        None,
+    );
+    config.endpoint = Some(format!("http://127.0.0.1:{port}"));
+    let backend = S3Backend::new(config).unwrap();
+    let ctx = super::super::contract::request();
+    let data = Bytes::from(vec![0; PART_SIZE + 1]);
+    let hash = Digest::of(&data);
+    let begin = async |key: &str| backend.begin_multipart(&ctx, key, data.len() as u64, hash).await;
+    // One session fails in a request. The owner of the other one goes away.
+    let failed = begin("failed").await.unwrap();
+    let mut receipts = Vec::new();
+    for (number, part) in [(1, data.slice(..PART_SIZE)), (2, data.slice(PART_SIZE..))] {
+        receipts.push(backend.upload_part(&ctx, &failed, number, part).await.unwrap());
+    }
+    assert!(backend.complete_multipart(&ctx, &failed, &receipts).await.is_err());
+    let mut short = ctx.clone();
+    short.deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+    backend
+        .begin_multipart(&short, "expired", data.len() as u64, hash)
+        .await
+        .unwrap();
+    begin("first").await.unwrap();
+    tokio::time::sleep_until(short.deadline).await;
+    begin("second").await.unwrap();
+    // Sessions in use still count.
+    assert_eq!(begin("third").await.unwrap_err().kind, Kind::QuotaExceeded);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires an isolated writable S3 or MinIO test bucket"]
 async fn s3_backend_contract() {

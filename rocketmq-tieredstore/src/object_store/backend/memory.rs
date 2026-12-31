@@ -132,6 +132,11 @@ impl MemoryObjectBackend {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) async fn open_uploads(&self) -> usize {
+        self.state.lock().await.uploads.len()
+    }
+
     /// Delay every following request. Clones share the setting.
     pub fn set_latency(&self, latency: Duration) {
         *self.latency.lock() = latency;
