@@ -131,8 +131,43 @@ impl<B: CloudObjectBackend> ObjectReader<B> {
         Ok(result)
     }
 
+    /// Load the next manifest of a walk over the directory. The stack holds the
+    /// references ahead, the next one last. Each page is read only once.
+    async fn next_manifest(
+        &self,
+        ctx: &RequestContext,
+        view: &QueueView,
+        stack: &mut Vec<ObjectRef>,
+        newest_first: bool,
+    ) -> Result<Option<Arc<ChunkManifestV1>>, ReadError> {
+        let checkpoint = view.publication.checkpoint();
+        while let Some(entry) = stack.pop() {
+            if matches!(entry.kind, ObjectKind::ManifestPage(_)) {
+                let page = bounded(ctx, async { Ok(self.store.page(ctx, checkpoint, entry).await?) }).await?;
+                let mut children = page.children;
+                if !newest_first {
+                    children.reverse();
+                }
+                stack.extend(children);
+                continue;
+            }
+            let range = entry.start..entry.end;
+            let manifest = self
+                .manifests
+                .get(ctx, view.publication.digest(), range.clone(), async {
+                    let manifest = self.store.read_leaf(ctx, checkpoint, entry).await?;
+                    let weight = manifest.encode().map_err(|_| ReadError::Corrupt)?.len();
+                    Ok((range, weight, manifest))
+                })
+                .await?;
+            return Ok(Some(manifest));
+        }
+        Ok(None)
+    }
+
     /// First visible queue offset with store time at least the supplied time.
     /// Use verified message timestamps rather than assuming wall time is monotonic.
+    /// Chunks whose greatest store time is lower are skipped by their manifest.
     ///
     /// # Errors
     /// Fails on damage, provider errors or access denial as in [Self::read].
@@ -144,20 +179,26 @@ impl<B: CloudObjectBackend> ObjectReader<B> {
     ) -> Result<Option<u64>, ReadError> {
         self.authorize(ctx, view)?;
         let cp = view.publication.checkpoint();
-        let mut cursor = cp.min_queue_offset;
-        while cursor < cp.visible_queue_offset {
-            let batch = self.read(ctx, view, cursor, 512).await?;
-            if batch.is_empty() {
-                return Err(ReadError::Corrupt);
-            }
-            for record in batch {
-                let msg = JavaV1Codec
-                    .decode_commit_log(&record.bytes)
-                    .map_err(|_| ReadError::Corrupt)?;
-                if msg.meta.store_timestamp >= timestamp_ms {
-                    return Ok(Some(record.queue_offset as u64));
+        let mut stack: Vec<_> = cp.manifests.iter().rev().copied().collect();
+        while let Some(manifest) = self.next_manifest(ctx, view, &mut stack, false).await? {
+            for chunk in &manifest.chunks {
+                if greatest_time(chunk)? < timestamp_ms {
+                    continue;
                 }
-                cursor += 1;
+                let end = chunk.consume_queue.end;
+                let mut cursor = chunk.consume_queue.start.max(cp.min_queue_offset);
+                while cursor < end {
+                    let batch = self.read(ctx, view, cursor, (end - cursor) as usize).await?;
+                    if batch.is_empty() {
+                        return Err(ReadError::Corrupt);
+                    }
+                    for record in batch {
+                        if store_time(&record)? >= timestamp_ms {
+                            return Ok(Some(record.queue_offset as u64));
+                        }
+                        cursor += 1;
+                    }
+                }
             }
         }
         Ok(None)
@@ -165,6 +206,8 @@ impl<B: CloudObjectBackend> ObjectReader<B> {
 
     /// Last visible offset at or before the requested time. A writer's clock
     /// can move backwards, so subtracting one from a lower bound is unsafe.
+    /// Manifests have no smallest store time, so chunks with later records are
+    /// read until one contains the answer.
     ///
     /// # Errors
     /// Fails on damage, provider errors or access denial as in [Self::read].
@@ -176,33 +219,53 @@ impl<B: CloudObjectBackend> ObjectReader<B> {
     ) -> Result<Option<u64>, ReadError> {
         self.authorize(ctx, view)?;
         let cp = view.publication.checkpoint();
-        let mut end = cp.visible_queue_offset;
-        while end > cp.min_queue_offset {
-            let start = end.saturating_sub(512).max(cp.min_queue_offset);
-            let mut cursor = start;
-            let mut found = None;
-            // A read can return a byte-limited prefix of the requested window.
-            while cursor < end {
-                let batch = self.read(ctx, view, cursor, (end - cursor) as usize).await?;
-                if batch.is_empty() {
-                    return Err(ReadError::Corrupt);
+        let mut stack = cp.manifests.clone();
+        while let Some(manifest) = self.next_manifest(ctx, view, &mut stack, true).await? {
+            for chunk in manifest.chunks.iter().rev() {
+                let first = chunk.consume_queue.start.max(cp.min_queue_offset);
+                let mut end = chunk.consume_queue.end;
+                if first < end && greatest_time(chunk)? <= timestamp_ms {
+                    return Ok(Some(end - 1));
                 }
-                cursor += batch.len() as u64;
-                for record in batch.iter().rev() {
-                    let msg = JavaV1Codec
-                        .decode_commit_log(&record.bytes)
-                        .map_err(|_| ReadError::Corrupt)?;
-                    if msg.meta.store_timestamp <= timestamp_ms {
-                        found = Some(record.queue_offset as u64);
-                        break;
+                while end > first {
+                    let start = end.saturating_sub(TIME_WINDOW).max(first);
+                    let mut cursor = start;
+                    let mut found = None;
+                    // A read can return a byte-limited prefix of the requested window.
+                    while cursor < end {
+                        let batch = self.read(ctx, view, cursor, (end - cursor) as usize).await?;
+                        if batch.is_empty() {
+                            return Err(ReadError::Corrupt);
+                        }
+                        cursor += batch.len() as u64;
+                        for record in batch.iter().rev() {
+                            if store_time(record)? <= timestamp_ms {
+                                found = Some(record.queue_offset as u64);
+                                break;
+                            }
+                        }
                     }
+                    if found.is_some() {
+                        return Ok(found);
+                    }
+                    end = start;
                 }
             }
-            if found.is_some() {
-                return Ok(found);
-            }
-            end = start;
         }
         Ok(None)
     }
+}
+
+/// Records per backward step of a lookup by time.
+const TIME_WINDOW: u64 = 4096;
+
+fn greatest_time(chunk: &ChunkV1) -> Result<i64, ReadError> {
+    i64::try_from(chunk.last_timestamp_ms).map_err(|_| ReadError::Corrupt)
+}
+
+fn store_time(record: &TieredMessage) -> Result<i64, ReadError> {
+    let message = JavaV1Codec
+        .decode_commit_log(&record.bytes)
+        .map_err(|_| ReadError::Corrupt)?;
+    Ok(message.meta.store_timestamp)
 }
