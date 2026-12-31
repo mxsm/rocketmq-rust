@@ -284,6 +284,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(client):** Use the producer namespace for both the physical message ID lookup and the unique key fallback in `view_message` ([#16293](https://github.com/mxsm/rocketmq-rust/issues/16293)).
 - **fix(client):** Apply the producer namespace to the recall topic so the route lookup and broker request match the scheduled message ([#16161](https://github.com/mxsm/rocketmq-rust/issues/16161)).
 - **fix(client):** Keep the producer's VIP channel setting when an asynchronous send retries on a different broker ([#16552](https://github.com/mxsm/rocketmq-rust/issues/16552)).
+- **fix(client):** Continue notifying expired requests when a producer timeout callback panics and unwinds ([#16702](https://github.com/mxsm/rocketmq-rust/issues/16702)).
 - **fix(client):** Enforce the producer message size limit on requests sent to an explicit queue, with or without a callback ([#16580](https://github.com/mxsm/rocketmq-rust/issues/16580)).
 - **fix(client):** Reject explicit producer batches containing reply messages. Send each reply individually ([#16604](https://github.com/mxsm/rocketmq-rust/issues/16604)).
 - **fix(client):** Validate batch members before selecting a queue in the default-timeout producer send methods ([#16497](https://github.com/mxsm/rocketmq-rust/issues/16497)).
