@@ -260,6 +260,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(proxy):** Answer a gRPC `QueryAssignment` from the topic route in cluster mode, like the Java Proxy, instead of returning no queues because the Broker does not know the Proxy's consumers ([#16359](https://github.com/mxsm/rocketmq-rust/issues/16359)).
 - **docs(namesrv):** Clarify the deadline and durability behavior of `KVConfigManager::delete_kv_config`, including missing keys and timeouts after submission ([#15993](https://github.com/mxsm/rocketmq-rust/issues/15993)).
 
+- **fix(admin-cli):** Report errors when `consumerStatus` or `consumer` cannot fetch runtime information for the requested client ID ([#16729](https://github.com/mxsm/rocketmq-rust/issues/16729)).
 - **fix(admin-cli):** Continue `printMsgByQueue` after a filtered batch so later matches are printed and counted ([#16548](https://github.com/mxsm/rocketmq-rust/issues/16548)).
 - **fix(admin-cli):** Read a `consumeMessage` begin or end timestamp without milliseconds (`yyyy-MM-dd#HH:mm:ss`) in the local time zone, like the form with milliseconds, instead of UTC ([#16018](https://github.com/mxsm/rocketmq-rust/issues/16018)).
 - **fix(client):** Report the first broker error when every broker queried by the admin key or unique key lookup fails ([#16584](https://github.com/mxsm/rocketmq-rust/issues/16584)).

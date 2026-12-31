@@ -937,22 +937,21 @@ impl ConsumerService {
 
         let mut items = Vec::new();
         if let Some(client_id) = request.client_id() {
-            if let Ok(running_info) = admin
+            let running_info = admin
                 .get_consumer_running_info(request.group_name().clone(), client_id.clone(), request.jstack(), None)
                 .await
-            {
-                let version = consumer_connection
-                    .get_connection_set()
-                    .iter()
-                    .find(|connection| connection.get_client_id() == *client_id)
-                    .map(|connection| connection.get_version())
-                    .unwrap_or_default();
-                items.push(ConsumerRunningInfoItem {
-                    client_id: client_id.clone(),
-                    version,
-                    running_info,
-                });
-            }
+                .map_err(crate::IntoCanonicalError::into_canonical_error)?;
+            let version = consumer_connection
+                .get_connection_set()
+                .iter()
+                .find(|connection| connection.get_client_id() == *client_id)
+                .map(|connection| connection.get_version())
+                .unwrap_or_default();
+            items.push(ConsumerRunningInfoItem {
+                client_id: client_id.clone(),
+                version,
+                running_info,
+            });
         } else {
             for connection in consumer_connection.get_connection_set() {
                 let client_id = connection.get_client_id();
