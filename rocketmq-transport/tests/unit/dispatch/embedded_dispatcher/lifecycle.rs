@@ -126,11 +126,14 @@ async fn parent_cancellation_wins_an_inflight_processor_and_drains_under_the_exi
     });
     state.entered.notified().await;
     task_group.cancel();
-    let outcome = dispatch
+    let dispatch_result_after_parent_cancel = dispatch
         .await
         .expect("dispatch join")
         .expect("cancellation is a normal embedded dispatch outcome");
-    assert!(matches!(outcome, EmbeddedDispatchResult::Cancelled));
+    assert!(matches!(
+        dispatch_result_after_parent_cancel,
+        EmbeddedDispatchResult::Cancelled
+    ));
     assert!(state.observations.lock().expect("observation lock").is_empty());
     fixture.shutdown().await;
 }
