@@ -404,8 +404,8 @@ fn model_transition(state_code: u8, operation: ModelOperation) -> ModelTransitio
     }
 }
 
-fn expect_applied<T>(outcome: ResponseTransitionResult<T>, operation: &str) -> T {
-    match outcome {
+fn expect_applied<T>(transition_result: ResponseTransitionResult<T>, operation: &str) -> T {
+    match transition_result {
         ResponseTransitionResult::Applied(value) => value,
         ResponseTransitionResult::AlreadyCompleted { state, reason } => {
             panic!("{operation} unexpectedly observed terminal state {state:?} with reason {reason:?}");
