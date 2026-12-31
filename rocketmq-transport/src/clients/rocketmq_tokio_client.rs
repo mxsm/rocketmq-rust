@@ -135,7 +135,9 @@ impl EndpointCompletionTestHook {
 ///   eligible candidates by latency and errors, then tries those with healthy
 ///   cached sessions first.
 /// - **Request Multiplexing**: Multiple concurrent requests per connection
-/// - **Graceful Shutdown**: Drains in-flight requests before closing
+/// - **Shutdown**. The caller that starts graceful shutdown uses one deadline for
+///   task cleanup and connection closes. Pending requests can be interrupted.
+///   Immediate shutdown requests cancellation without waiting for cleanup.
 ///
 /// # Performance Characteristics
 ///
