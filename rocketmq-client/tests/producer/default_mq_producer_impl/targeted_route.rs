@@ -951,5 +951,39 @@ async fn transaction_listener_sees_the_application_topic_with_a_namespace() {
     fixture.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_stopped_producer_cannot_publish_requests_through_a_shared_client() {
+    let fixture = TargetedRouteFixture::start().await;
+    let mut stopped = fixture.namespaced_producer("stopped-request-peer");
+    stopped.shutdown_for_shared_factory().await;
+    let inner = stopped.default_mq_producer_impl().unwrap();
+    assert_eq!(inner.load_state(Ordering::SeqCst), ProducerState::Stopped);
+
+    let queue = MessageQueue::from_parts("Orders", "broker-a", 2);
+    let message = || Message::builder().topic("Orders").body_slice(b"request").build_unchecked();
+
+    let direct = stopped.request_to_queue(message(), queue.clone(), 750).await;
+    let callback = stopped.request_to_queue_with_callback(message(), queue, |_, _| {}, 750).await;
+
+    for error in [direct.unwrap_err(), callback.unwrap_err()] {
+        assert!(
+            client_exception(&error)
+                .error_message()
+                .unwrap_or_default()
+                .contains("producer service state not OK"),
+            "both explicit-queue request paths must report the stopped producer state"
+        );
+    }
+    // The broker must receive neither request from the stopped producer.
+    assert_eq!(fixture.processor.primary_sends.load(Ordering::SeqCst), 0);
+    assert!(fixture.processor.send_requests.lock().unwrap().is_empty());
+
+    // A live peer on the same shared client keeps publishing.
+    fixture.accept_send(2);
+    fixture.send("broker-a", 2_000).await.unwrap().unwrap();
+    assert_eq!(fixture.processor.primary_sends.load(Ordering::SeqCst), 1);
+    fixture.shutdown().await;
+}
+
 #[path = "accumulator_cancellation.rs"]
 mod accumulator_cancellation;
