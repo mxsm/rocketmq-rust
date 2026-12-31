@@ -28,6 +28,7 @@ use rocketmq_runtime::common::time_utils::current_millis;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::client_adapter::services::admin::admin_builder_with_credentials;
 use crate::client_adapter::services::admin::AdminBuilder;
 use crate::client_adapter::services::resolver::BrokerAddressResolver;
 use rocketmq_client_rust::DefaultMQAdminExt;
@@ -835,16 +836,4 @@ fn trim_required_cheetah(field: &'static str, value: impl Into<String>) -> Canon
         ));
     }
     Ok(CheetahString::from(value))
-}
-
-fn admin_builder_with_credentials(
-    builder: AdminBuilder,
-    credentials: Option<crate::core::security::AdminCredentials>,
-    client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
-) -> AdminBuilder {
-    let builder = builder.client_runtime(client_runtime);
-    match credentials {
-        Some(hook) => builder.credentials(hook),
-        None => builder,
-    }
 }
