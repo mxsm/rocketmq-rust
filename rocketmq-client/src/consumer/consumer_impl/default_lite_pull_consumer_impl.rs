@@ -30,6 +30,7 @@ use std::sync::Weak;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::base::validators::Validators;
 use crate::ClientError;
 use crate::ClientResult;
 use arc_swap::ArcSwap;
@@ -974,9 +975,7 @@ impl DefaultLitePullConsumerImpl {
     /// Validates configuration before starting.
     fn check_config(&self) -> ClientResult<()> {
         let config = self.consumer_config_snapshot();
-        if config.consumer_group.is_empty() {
-            return Err(crate::mq_client_err!("Consumer group cannot be empty"));
-        }
+        Validators::check_group(config.consumer_group.as_str())?;
 
         if config.consumer_group == mix_all::DEFAULT_CONSUMER_GROUP {
             return Err(crate::mq_client_err!(format!(
@@ -4045,6 +4044,31 @@ mod tests {
         assert!(client_exception(&error)
             .to_string()
             .contains("consumerGroup can not equal DEFAULT_CONSUMER"));
+    }
+
+    #[test]
+    fn check_config_rejects_illegal_consumer_group_like_java_lite_pull() {
+        let too_long = "g".repeat(Validators::GROUP_MAX_LENGTH + 1);
+        for (group, reason) in [
+            ("", "group is blank"),
+            ("order.consumer", "contains illegal characters"),
+            (too_long.as_str(), "longer than group max length"),
+        ] {
+            let impl_ = DefaultLitePullConsumerImpl::new(
+                crate::runtime::test_client_runtime("lite-pull-impl-test"),
+                Arc::new(ClientConfig::default()),
+                Arc::new(LitePullConsumerConfig {
+                    consumer_group: CheetahString::from(group),
+                    ..Default::default()
+                }),
+            );
+
+            let error = impl_
+                .check_config()
+                .expect_err("Java LitePull validates the group name");
+
+            assert!(client_exception(&error).to_string().contains(reason), "{error}");
+        }
     }
 
     #[test]
