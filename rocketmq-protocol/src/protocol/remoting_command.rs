@@ -117,11 +117,9 @@ pub struct RemotingCommand {
     #[serde(default)]
     opaque: i32,
 
-    ///flag -> bit: 00
-    /// The lowest bit of the flag indicates whether it is a response command.
-    /// Non-zero indicates a response command, while 0 indicates a request command.
-    /// The second bit indicates whether it is a one-way request.
-    /// Non-zero indicates a one-way request.
+    /// Bit 0 (`0x01`) marks a response. When clear, the command is a request.
+    /// Bit 1 (`0x02`) independently marks a one-way RPC. Both bits may be set.
+    /// Only bit 0 determines the command type.
     #[serde(default)]
     flag: i32,
     #[serde(default)]
