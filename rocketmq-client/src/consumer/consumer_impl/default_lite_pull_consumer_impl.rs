@@ -1616,7 +1616,9 @@ impl DefaultLitePullConsumerImpl {
                         warn!("Pull task for {:?} did not finish in time", mq);
                     }
                 }
+                // ASSIGN persistence needs the queue keys before we release the prefetched messages.
                 self.persist_consumer_offset().await;
+                self.assigned_message_queue.clear().await;
                 if let Some(offset_store) = self.offset_store() {
                     if !offset_store.shutdown(OFFSET_STORE_SHUTDOWN_TIMEOUT).await {
                         warn!(
@@ -3973,13 +3975,22 @@ mod tests {
     async fn concurrent_shutdown_calls_share_one_lifecycle_transition() {
         let impl_ = Arc::new(test_consumer("lite_pull_concurrent_shutdown_group"));
         impl_.bind_self();
+        let store = Arc::new(OffsetStore::new_test());
+        impl_.set_offset_store(Some(store.clone())).unwrap();
+        let mq = MessageQueue::from_parts("orders", "broker-a", 0);
+        impl_.assign(vec![mq.clone()]).await.unwrap();
         impl_.set_service_state(ServiceState::Running);
+        impl_.commit(HashMap::from([(mq.clone(), 0)]), false).await.unwrap();
+        let prefetched = cache_assigned_batch(&impl_, &mq).await;
+        assert!(prefetched.upgrade().is_some());
 
         let (first, second) = tokio::join!(impl_.shutdown(), impl_.shutdown());
 
         first.expect("first shutdown should complete");
         second.expect("second shutdown should observe the completed transition");
         assert_eq!(impl_.service_state(), ServiceState::ShutdownAlready);
+        assert_eq!(store.test_persisted_offset(&mq), Some(0));
+        assert!(prefetched.upgrade().is_none());
     }
 
     #[test]
@@ -4381,13 +4392,15 @@ mod tests {
         impl_.assignment_registry.remove_and_wait(&mq).await;
     }
 
-    async fn cache_assigned_batch(consumer: &DefaultLitePullConsumerImpl, mq: &MessageQueue) {
+    async fn cache_assigned_batch(consumer: &DefaultLitePullConsumerImpl, mq: &MessageQueue) -> Weak<StoredMessage> {
         let queue = consumer.assigned_message_queue.get_process_queue(mq).await.unwrap();
         let message = Arc::new(crate::consumer::consumer_impl::process_queue::fixture_message(0));
+        let prefetched = Arc::downgrade(&message);
         consumer
             .cache_lite_pull_batch(vec![message], mq, &queue, 0)
             .await
             .unwrap();
+        prefetched
     }
 
     #[tokio::test]

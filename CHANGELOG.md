@@ -270,6 +270,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(client):** Catch unwinding panics from Push queue listeners so the shared rebalance task can continue ([#16471](https://github.com/mxsm/rocketmq-rust/issues/16471)).
 - **fix(client):** Keep Classic Pull from starting LitePull background tasks when a subscription refresh assigns queues ([#16733](https://github.com/mxsm/rocketmq-rust/issues/16733)).
 - **fix(client):** Refresh missing broker routes when Classic Pull and LitePull consumers query minimum or maximum queue offsets ([#16706](https://github.com/mxsm/rocketmq-rust/issues/16706)).
+- **fix(client):** Release unpolled messages held by LitePull process queues on shutdown, even when the consumer handle stays alive ([#16750](https://github.com/mxsm/rocketmq-rust/issues/16750)).
 - **fix(client):** Keep checking other LitePull topics for queue changes when one topic cannot be fetched ([#16600](https://github.com/mxsm/rocketmq-rust/issues/16600)).
 - **fix(client):** Reject invalid LitePull assignment filters before replacing the current tag expression ([#16446](https://github.com/mxsm/rocketmq-rust/issues/16446)).
 - **fix(client):** Retry a failed LitePull offset lookup before choosing a starting position for a queue without a stored offset ([#16080](https://github.com/mxsm/rocketmq-rust/issues/16080)).
