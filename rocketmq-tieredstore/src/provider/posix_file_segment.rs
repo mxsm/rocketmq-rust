@@ -764,12 +764,12 @@ pub(crate) fn rename_path(source: &Path, destination: &Path) -> std::io::Result<
 }
 
 #[cfg(not(windows))]
-fn replace_file(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn replace_file(source: &Path, destination: &Path) -> std::io::Result<()> {
     std::fs::rename(source, destination)
 }
 
 #[cfg(windows)]
-fn replace_file(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn replace_file(source: &Path, destination: &Path) -> std::io::Result<()> {
     if !destination.try_exists()? {
         return std::fs::rename(source, destination);
     }

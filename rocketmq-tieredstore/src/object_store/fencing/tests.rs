@@ -297,11 +297,77 @@ async fn incompatible_candidate_does_not_displace_the_healthy_writer() {
     let (store, mut first) = active().await;
     let before = first.publication().digest();
     let initial = initial();
-    let rejected = Session::acquire_checked(&store, &context(2), WriterId::fresh(), &initial, |cp| {
+    let rejected = Session::acquire_checked(&store, &context(2), &WriterId::fresh().into(), &initial, |cp| {
         cp.source_epoch == 99
     })
     .await;
     assert!(matches!(rejected, Err(MetadataError::Invalid(FormatError::Conflict))));
     assert_eq!(first.refresh(&context(1)).await.unwrap().digest(), before);
     append(&mut first, 42).await;
+}
+
+#[tokio::test]
+async fn a_restarted_store_continues_its_term_and_ends_the_former_writer() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("config").join("writers.json");
+    let copy = root.path().join("copy.json");
+    let store = Store::new(MemoryObjectBackend::default()).unwrap();
+    let (ctx, seed) = (context(1), initial());
+    let acquire = |writer: WriterIdentity| {
+        let (store, ctx, seed) = (&store, &ctx, &seed);
+        async move { Session::acquire_checked(store, ctx, &writer, seed, |_| true).await }
+    };
+    let first = WriterIdentity::open(&file).await.unwrap();
+    let mut old = acquire(first.clone()).await.unwrap();
+    append(&mut old, b'a').await;
+    std::fs::copy(&file, &copy).unwrap();
+    assert!(matches!(
+        acquire(WriterId::fresh().into()).await,
+        Err(MetadataError::Fenced)
+    ));
+
+    // The deletion of a crashed process stays pending in the next one.
+    let next = old.publication().successor();
+    let sweep = Some(DeletionV1::Sweep(Digest::of(b"page")));
+    old.commit_deletion(&ctx, &next, sweep).await.unwrap();
+    let second = WriterIdentity::open(&file).await.unwrap();
+    assert_ne!(first.id(), second.id());
+    // A takeover that did not reach the bucket is tried again.
+    store.backend().inject(Operation::CompareAndSwap, Fault::TimeoutBefore);
+    let lost = acquire(second.clone()).await.map(|_| ()).unwrap_err();
+    assert!(matches!(lost, MetadataError::Backend(_)), "{lost:?}");
+    let mut current = acquire(second).await.unwrap();
+    assert_eq!(current.publication().deletion(), sweep);
+    let next = current.publication().successor();
+    current.commit_deletion(&ctx, &next, None).await.unwrap();
+    append(&mut current, b'b').await;
+
+    let stale = old.publication().successor();
+    let late = old.commit_deletion(&ctx, &stale, None).await;
+    assert_eq!(late, Err(MetadataError::Fenced));
+    assert!(matches!(acquire(first).await, Err(MetadataError::Fenced)));
+    // The copy was made before the second start, so it cannot prove anything.
+    let copied = WriterIdentity::open(&copy).await.unwrap();
+    assert!(matches!(acquire(copied).await, Err(MetadataError::Fenced)));
+
+    let third = acquire(WriterIdentity::open(&file).await.unwrap()).await.unwrap();
+    let queue = seed.queue;
+    let cache = store.rebuild(&ctx, &[queue]).await.unwrap();
+    assert_eq!(cache.get(queue), Some(third.publication()));
+    assert_eq!(third.publication().checkpoint().visible_queue_offset, 2);
+}
+
+#[tokio::test]
+async fn writer_ids_are_kept_in_a_bounded_file_and_damage_is_reported() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("writers.json");
+    let old: Vec<_> = (0_u32..1000).map(|n| Digest::of(&n.to_be_bytes())).collect();
+    std::fs::write(&file, serde_json::to_vec(&old).unwrap()).unwrap();
+    let writer = WriterIdentity::open(&file).await.unwrap();
+    assert!(writer.was(old[0]) && writer.was(old[999]));
+    let kept: Vec<Digest> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!((kept.len(), kept[0], kept[999]), (1000, old[1], writer.id().digest()));
+    std::fs::write(&file, b"[\"").unwrap();
+    assert!(WriterIdentity::open(&file).await.is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), b"[\"");
 }

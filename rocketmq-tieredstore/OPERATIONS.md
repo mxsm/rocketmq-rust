@@ -49,7 +49,7 @@ Include this prefix in the permission policy. A failed probe stops startup.
 
 | Setting under `objectStorage` | Meaning |
 | --- | --- |
-| `writerEpoch` | Positive term issued by the controller or deployment owner. Increase it for a new writer process or takeover. Never infer ownership from a timeout. |
+| `writerEpoch` | Positive term issued by the controller or deployment owner. Increase it when another Broker or an empty disk takes over. A restart of the same Broker keeps its term. Never infer ownership from a timeout. |
 | `sourceEpoch` | Positive local log lineage. Preserve it on failover. A truncated and rewritten log needs a verified new source before uploads resume. |
 | `policyEpoch` | Positive policy generation. Increase on every scope or backfill change. Reconcile old archive-only data before widening read access. |
 | `topics` | Exact name to `topicId` and `queues` bindings. An unknown selected queue keeps the WAL pinned. |
@@ -93,6 +93,13 @@ cargo run --locked -p rocketmq-tieredstore --features tiered-s3 \
 ```
 
 Broker runtime information exposes the aggregate JSON field `tieredObjectStorageMetricsV1`.
+The Broker logs a warning when the copy of a queue stops and a message when all queues continue.
+
+Every start creates a new writer ID and adds it to `config/tieredObjectWriters.json`
+in the store directory. A Broker continues a term only if this file contains
+the ID of the last writer. If two Brokers use copies of one store directory, only
+one of them can publish and the other one is fenced. If the file is lost,
+increase `writerEpoch` once.
 
 Alert on any fencing or integrity failure, rising lag with zero publications,
 sustained throttling, stalled retries, orphans above the configured cap and

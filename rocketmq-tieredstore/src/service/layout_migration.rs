@@ -74,7 +74,7 @@ async fn rename_path(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-async fn sync_directory(path: &Path) -> Result<(), StoreError> {
+pub(crate) async fn sync_directory(path: &Path) -> Result<(), StoreError> {
     // On Windows the write-through rename already makes the entry durable.
     #[cfg(unix)]
     fs::File::open(path).await.map_err(io)?.sync_all().await.map_err(io)?;

@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use super::backend::{CloudObjectBackend, RequestContext};
 use super::backfill::{anchor, previous_batch, Backfill, ByteBudget, CoverageReport, CoverageTarget, QueueCoverage};
 use super::cleanup::{CleanupConfig, CleanupSchedule, GcReport};
-use super::fencing::{WriterId, WriterSession};
+use super::fencing::{WriterId, WriterIdentity, WriterSession};
 use super::metadata::{MetadataError, ObjectMetadataStore};
 use super::policy::{ScopeRules, TieredDataScopePolicy};
 use super::s3_config::S3StorageConfig;
@@ -67,7 +67,7 @@ pub struct ObjectStorageConfig {
     pub rules: ScopeRules,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum MirrorError {
     InvalidConfiguration,
     Fenced,
@@ -249,7 +249,7 @@ const OPEN_LANES: usize = 1024;
 pub struct ObjectMirror<B> {
     store: ObjectMetadataStore<B>,
     status: MirrorStatus,
-    writer: WriterId,
+    writer: WriterIdentity,
     config: ObjectStorageConfig,
     chunk: ChunkConfig,
     lanes: Vec<(Lane, QueueId)>,
@@ -336,7 +336,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         Ok(Self {
             store: ObjectMetadataStore::new(backend).map_err(metadata_error)?,
             status,
-            writer: WriterId::fresh(),
+            writer: WriterId::fresh().into(),
             config,
             chunk,
             lanes,
@@ -349,6 +349,13 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             budget: ByteBudget::default(),
             refresh: BTreeMap::new(),
         })
+    }
+
+    /// Continue the terms of earlier processes of the same store. Without
+    /// this, every start needs a higher writer epoch.
+    pub fn with_writer(mut self, writer: WriterIdentity) -> Self {
+        self.writer = writer;
+        self
     }
 
     pub fn metadata_store(&self) -> &ObjectMetadataStore<B> {
@@ -517,7 +524,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             },
             policy_epoch: self.config.policy_epoch,
             policy_sha256: descriptor.policy_sha256,
-            writer_id: self.writer.digest(),
+            writer_id: self.writer.id().digest(),
             writer_epoch: ctx.writer_epoch,
             source_epoch: self.config.source_epoch,
             previous: None,
@@ -530,7 +537,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             index_visible_queue_offset: 0,
             created_at_ms: now,
         };
-        let mut owner = WriterSession::acquire_checked(&self.store, ctx, self.writer, &initial, |cp| {
+        let mut owner = WriterSession::acquire_checked(&self.store, ctx, &self.writer, &initial, |cp| {
             let changed = cp.policy_sha256 != initial.policy_sha256 || cp.profile != initial.profile;
             cp.source_epoch == initial.source_epoch
                 && cp.profile.storage_format == initial.profile.storage_format
@@ -622,7 +629,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
                 return Ok(());
             };
             let descriptor = self.status.policy.descriptor();
-            let mut owner = WriterSession::acquire_checked(&self.store, ctx, self.writer, prior.checkpoint(), |cp| {
+            let mut owner = WriterSession::acquire_checked(&self.store, ctx, &self.writer, prior.checkpoint(), |cp| {
                 cp.source_epoch == self.config.source_epoch
                     && cp.policy_epoch == self.config.policy_epoch
                     && cp.policy_sha256 == descriptor.policy_sha256

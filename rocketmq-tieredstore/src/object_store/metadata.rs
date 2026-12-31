@@ -250,16 +250,17 @@ impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
         error: CloudStoreError,
     ) -> Result<Publication, MetadataError> {
         let observed = self.load(ctx, next.queue).await?;
-        if let Some(actual) = &observed {
-            if actual.digest == pointer.checkpoint && actual.deletion == pointer.deletion {
-                return Ok(actual.clone());
-            }
-            if fenced_by(next, actual.checkpoint()) {
-                return Err(MetadataError::Fenced);
-            }
+        if observed
+            .as_ref()
+            .is_some_and(|p| p.digest == pointer.checkpoint && p.deletion == pointer.deletion)
+        {
+            return observed.ok_or(MetadataError::Conflict);
         }
         if ambiguous(error.kind) && observed.as_ref().map(Publication::digest) == next.previous {
             return Err(error.into());
+        }
+        if observed.is_some_and(|p| fenced_by(next, p.checkpoint())) {
+            return Err(MetadataError::Fenced);
         }
         Err(MetadataError::Conflict)
     }
@@ -275,11 +276,19 @@ fn fenced_by(proposed: &QueueCheckpointV1, actual: &QueueCheckpointV1) -> bool {
         || proposed.source_epoch < actual.source_epoch
 }
 
+/// Whether the checkpoint only passes the same term to another writer.
+fn continues_term(previous: &QueueCheckpointV1, next: &QueueCheckpointV1) -> bool {
+    next.writer_epoch == previous.writer_epoch
+        && next.writer_id != previous.writer_id
+        && next.source_epoch == previous.source_epoch
+}
+
 fn check_lineage(previous: &QueueCheckpointV1, next: &QueueCheckpointV1) -> Result<(), MetadataError> {
     if previous.queue != next.queue {
         return Err(MetadataError::Invalid(FormatError::InvalidIdentity));
     }
-    if fenced_by(next, previous) {
+    // Who may continue a term is decided before the publication, see `publish`.
+    if fenced_by(next, previous) && !continues_term(previous, next) {
         return Err(MetadataError::Fenced);
     }
     let policy_changed =
@@ -361,6 +370,22 @@ impl<B: CloudObjectBackend> TieredRemoteMetadataStore for ObjectMetadataStore<B>
         prior: Option<&Publication>,
         next: &QueueCheckpointV1,
     ) -> Result<Publication, MetadataError> {
+        if prior.is_some_and(|old| continues_term(old.checkpoint(), next)) {
+            return Err(MetadataError::Fenced);
+        }
+        self.publish_unchecked(parent, prior, next).await
+    }
+}
+
+impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
+    /// Like `publish`, but another writer may continue the term of the prior
+    /// checkpoint. The caller must know that the prior writer has ended.
+    pub(super) async fn publish_unchecked(
+        &self,
+        parent: &RequestContext,
+        prior: Option<&Publication>,
+        next: &QueueCheckpointV1,
+    ) -> Result<Publication, MetadataError> {
         let deletion = prior.and_then(Publication::deletion);
         if let Some(old) = prior.filter(|_| deletion.is_some()) {
             let checkpoint = old.checkpoint();
@@ -374,16 +399,16 @@ impl<B: CloudObjectBackend> TieredRemoteMetadataStore for ObjectMetadataStore<B>
                 takeover.writer_id = next.writer_id;
                 takeover.writer_epoch = next.writer_epoch;
                 takeover.created_at_ms = next.created_at_ms;
-                if next.writer_epoch <= checkpoint.writer_epoch || next != &takeover {
+                let same_writer =
+                    next.writer_epoch == checkpoint.writer_epoch && next.writer_id == checkpoint.writer_id;
+                if same_writer || next != &takeover {
                     return Err(MetadataError::Conflict);
                 }
             }
         }
         self.swap(parent, prior, next, deletion).await
     }
-}
 
-impl<B: CloudObjectBackend> ObjectMetadataStore<B> {
     pub(super) async fn swap(
         &self,
         parent: &RequestContext,
