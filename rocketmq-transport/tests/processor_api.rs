@@ -535,7 +535,7 @@ fn api_exposes_only_remoting_response_metadata_and_file_region_construction_dtos
 }
 
 #[test]
-fn api_exposes_the_affine_embedded_outcome_and_redacted_error_facades() {
+fn api_exposes_embedded_dispatch_result_and_transport_error() {
     assert_debug_contract::<EmbeddedDispatchResult>();
     assert_error_contract::<TransportError>();
     assert_embedded_dispatch_contract(None, None);
