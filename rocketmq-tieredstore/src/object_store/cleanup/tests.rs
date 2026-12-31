@@ -516,3 +516,34 @@ async fn intervening_publications_restart_the_orphan_grace_period() {
         Kind::NotFound
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_long_expired_prefix_is_withdrawn_in_steps_within_the_request_budget() {
+    let (store, mut owner) = setup(300).await;
+    // A pump gives one queue ten seconds. The whole prefix needs much longer.
+    store.backend().set_latency(Duration::from_millis(20));
+    let turn = || RequestContext::new(Instant::now() + Duration::from_secs(10), 1, 1);
+    let config = CleanupConfig {
+        interval_ms: 3_600_000,
+        retention_ms: Some(50),
+        ..CleanupConfig::default()
+    };
+    let now = 1_700_000_000_100;
+    let mut schedule = CleanupSchedule::default();
+    schedule.tick(&turn(), &mut owner, now, &config, false).await.unwrap();
+    tokio::time::advance(Duration::from_secs(3_600)).await;
+    let mut first = 0;
+    let mut steps = 0;
+    let begin = Instant::now();
+    while owner.publication().checkpoint().min_queue_offset < 300 {
+        schedule.tick(&turn(), &mut owner, now, &config, false).await.unwrap();
+        let next = owner.publication().checkpoint().min_queue_offset;
+        steps += u32::from(next > first);
+        first = next;
+        tokio::time::advance(Duration::from_secs(10)).await;
+        // Continue after the reader grace period, not one interval later.
+        assert!(begin.elapsed() < Duration::from_secs(3_000), "stuck at {first}");
+    }
+    assert!(steps > 1);
+    store.rebuild(&turn(), &[seed(9).queue]).await.unwrap();
+}

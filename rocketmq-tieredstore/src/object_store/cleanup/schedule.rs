@@ -90,7 +90,11 @@ impl CleanupSchedule {
         let now = Instant::now();
         let last = self.last.get_or_insert(now);
         let delete_topic = retired && config.delete_retired;
-        if self.retired == delete_topic && last.elapsed() < Duration::from_millis(config.interval_ms) {
+        // Continue a long expired prefix as soon as its last step is finished.
+        if !self.worker.more_expired
+            && self.retired == delete_topic
+            && last.elapsed() < Duration::from_millis(config.interval_ms)
+        {
             return Ok(CleanupProgress::Idle);
         }
         self.retired = delete_topic;
