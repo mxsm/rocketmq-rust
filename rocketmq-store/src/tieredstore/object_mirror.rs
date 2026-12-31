@@ -28,7 +28,7 @@ impl TieredStoreDecorator {
         Some(self.pin.as_ref()?.backend.get()?.backend().metrics().snapshot())
     }
 
-    pub(super) fn object_status(&self) -> Option<&MirrorStatus> {
+    pub(crate) fn object_status(&self) -> Option<&MirrorStatus> {
         self.pin.as_ref()?.mirror.get()
     }
 

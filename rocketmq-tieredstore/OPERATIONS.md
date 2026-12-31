@@ -52,7 +52,7 @@ Include this prefix in the permission policy. A failed probe stops startup.
 | `writerEpoch` | Positive term issued by the controller or deployment owner. Increase it when another Broker or an empty disk takes over. A restart of the same Broker keeps its term. Never infer ownership from a timeout. |
 | `sourceEpoch` | Positive local log lineage. Preserve it on failover. A truncated and rewritten log needs a verified new source before uploads resume. |
 | `policyEpoch` | Positive policy generation. Increase on every scope or backfill change. Reconcile old archive-only data before widening read access. |
-| `topics` | Exact name to `topicId` and `queues` bindings. An unknown selected queue keeps the WAL pinned. |
+| `topics` | Exact name to `topicId` and `queues` bindings. A selected queue without a binding, including `%RETRY%` and `%DLQ%` topics, is not copied to object storage and does not keep the WAL. The Broker logs a warning and counts these queues in `tieredObjectUnboundQueues`. |
 | `dataScope`, `rules` | JAVA_COMPATIBLE by default. ALL_MESSAGES archives internal topics. RULE_BASED uses exact names and optional `*` with INCLUDE, ARCHIVE_ONLY or EXCLUDE. Internal records cannot be promoted by a rule. |
 | `backfill` | `mode` is LOCAL_RETAINED by default. NONE starts at the durable end. JAVA_RECENT selects roughly two minutes. FROM_TIMESTAMP adds `timestamp_ms`. FROM_OFFSET requires an offset for each selected queue, keyed by its decimal ID. |
 | `s3.bucket`, `s3.region` | Required bucket and region. |
@@ -92,7 +92,8 @@ cargo run --locked -p rocketmq-tieredstore --features tiered-s3 \
   --example tiered_object_inspect -- s3.json east broker-a 9 2 800 1200
 ```
 
-Broker runtime information exposes the aggregate JSON field `tieredObjectStorageMetricsV1`.
+Broker runtime information exposes the aggregate JSON field `tieredObjectStorageMetricsV1`
+and `tieredObjectUnboundQueues`, the number of selected queues without a topic binding.
 The Broker logs a warning when the copy of a queue stops and a message when all queues continue.
 
 Every start creates a new writer ID and adds it to `config/tieredObjectWriters.json`

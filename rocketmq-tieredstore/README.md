@@ -260,6 +260,7 @@ faults since the last start. With `otel-metrics`, the metric
 | Runtime key | `event` | Meaning |
 | --- | --- | --- |
 | `tieredDispatchReady` | | `false` while a queue is blocked. |
+| `tieredObjectUnboundQueues` | | Queues that are not copied to object storage because their topic has no binding. |
 | `tieredBlockedQueues` | | Queues that wait for an operator. |
 | `tieredBackoffQueues` | | Queues that wait for their next retry. |
 | `tieredDegradedQueues` | | Queues with a gap in the tiered data. |

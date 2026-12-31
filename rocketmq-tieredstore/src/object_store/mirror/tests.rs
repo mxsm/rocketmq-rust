@@ -156,6 +156,29 @@ async fn a_restart_with_the_same_epoch_continues_the_copy_and_releases_the_log()
     }
 }
 
+#[tokio::test]
+async fn queues_without_a_binding_are_reported_and_do_not_keep_the_log() {
+    let mut mirror = mirror(MemoryObjectBackend::default(), 1);
+    let status = mirror.status();
+    let local = Local(7_000_128);
+    assert_eq!(status.protected_offset(&local, "Orders", 2), Some(0));
+    for slot in 0..3 {
+        mirror.pump(&request(1), &local, slot, 0).await.unwrap();
+    }
+    // The last queue was added to the topic after the binding.
+    let unbound = [("Other", 0), ("%RETRY%group", 0), ("%DLQ%group", 0), ("Orders", 3)];
+    let all = [("Orders", 2), ("SCHEDULE_TOPIC_XXXX", 0)].into_iter().chain(unbound);
+    status.observe_inventory(all);
+    for (topic, id) in unbound {
+        assert_eq!(status.protected_offset(&local, topic, id), None, "{topic}");
+    }
+    assert_eq!(status.unbound_queues(), 4);
+    assert_ne!(status.coverage(&local).missing, 0);
+    assert!(status.ready());
+    status.observe_inventory([("Orders", 2)].into_iter());
+    assert_eq!(status.unbound_queues(), 0);
+}
+
 #[test]
 fn archive_rules_and_source_identity_fail_closed() {
     let mut c = config(1);
@@ -203,7 +226,8 @@ async fn retire_cancels_an_inflight_acquisition_before_any_source_copy() {
     status.retire("Orders");
     assert_eq!(pending.await, Err(MirrorError::Fenced));
     assert!(status.progress("Orders", 2).is_none());
-    assert_eq!(status.protected_offset(&local, "Orders", 2), Some(0));
+    // A topic that is created again under this name needs a new ID first.
+    assert_eq!(status.protected_offset(&local, "Orders", 2), None);
 }
 
 #[tokio::test(start_paused = true)]

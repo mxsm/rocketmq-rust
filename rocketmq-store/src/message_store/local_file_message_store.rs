@@ -1638,6 +1638,12 @@ impl MessageStoreEngine for LocalFileMessageStore {
             result.insert("tieredStoreConfigured".to_string(), "true".to_string());
             let (ready, queues) = tiered_store.dispatch_status();
             result.insert("tieredDispatchReady".to_string(), ready.to_string());
+            if let Some(status) = tiered_store.object_status() {
+                result.insert(
+                    "tieredObjectUnboundQueues".to_string(),
+                    status.unbound_queues().to_string(),
+                );
+            }
             result.insert("tieredBlockedQueues".to_string(), queues.blocked.to_string());
             result.insert("tieredBackoffQueues".to_string(), queues.backoff.to_string());
             result.insert("tieredDegradedQueues".to_string(), queues.degraded.to_string());
