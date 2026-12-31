@@ -274,6 +274,133 @@ async fn takeover_resumes_an_interrupted_sweep_before_upgrading_policy() {
     assert_eq!(current.checkpoint().visible_queue_offset, 801);
 }
 
+/// Queues that receive records while the mirror runs. All are durable.
+struct Growing(Vec<std::sync::atomic::AtomicU64>);
+
+impl Growing {
+    fn new(queues: usize) -> Self {
+        Self((0..queues).map(|_| Default::default()).collect())
+    }
+
+    fn append(&self, id: usize, count: u64) {
+        self.0[id].fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn end(&self, id: i32) -> i64 {
+        self.0[id as usize].load(std::sync::atomic::Ordering::Relaxed) as i64
+    }
+}
+
+impl LocalQueueSource for Growing {
+    fn queue_range(&self, _: &str, id: i32) -> Option<LocalQueueRange> {
+        Some(LocalQueueRange {
+            min_offset: 0,
+            max_offset: self.end(id),
+        })
+    }
+    fn read_units(&self, _: &str, id: i32, from: i64, count: usize) -> Result<Vec<LocalCqUnit>, StoreError> {
+        let stride = 128 * self.0.len() as i64;
+        Ok((from..self.end(id))
+            .take(count)
+            .map(|n| LocalCqUnit {
+                queue_offset: n,
+                commit_log_offset: n * stride + 128 * i64::from(id),
+                size: 128,
+                tags_code: 112785,
+            })
+            .collect())
+    }
+    fn read_message(&self, unit: &LocalCqUnit) -> Result<Option<LocalMessage>, StoreError> {
+        let id = (unit.commit_log_offset / 128 % self.0.len() as i64) as i32;
+        let mut frame = include_bytes!("../../../tests/fixtures/java_v1/data/local.bin")[..128].to_vec();
+        frame[12..16].copy_from_slice(&id.to_be_bytes());
+        frame[20..28].copy_from_slice(&unit.queue_offset.to_be_bytes());
+        frame[28..36].copy_from_slice(&unit.commit_log_offset.to_be_bytes());
+        Ok(Some(LocalMessage {
+            unit: *unit,
+            store_timestamp: 1_700_000_000_000,
+            keys: None,
+            uniq_key: None,
+            bytes: Bytes::from(frame),
+        }))
+    }
+    fn upload_limit(&self) -> i64 {
+        i64::MAX
+    }
+    fn offset_by_time(&self, _: &str, _: i32, _: i64) -> i64 {
+        0
+    }
+}
+
+fn growing_mirror(backend: MemoryObjectBackend, queues: u32, chunk: ChunkConfig) -> ObjectMirror<MemoryObjectBackend> {
+    let mut config = config(1);
+    config.topics.get_mut("Orders").unwrap().queues = queues;
+    ObjectMirror::new(backend, "east", "broker-a", config, chunk).unwrap()
+}
+
+/// One round over every queue, as the Broker task drives it.
+async fn round(mirror: &mut ObjectMirror<MemoryObjectBackend>, source: &Growing, now: u64) {
+    for slot in 0..mirror.queue_count() {
+        mirror.pump(&request(1), source, slot, now).await.unwrap();
+    }
+}
+
+async fn chunk_count(mirror: &ObjectMirror<MemoryObjectBackend>, id: i32) -> usize {
+    let queue = QueueId::new("east", "broker-a", 9, id).unwrap();
+    let cache = mirror.store.rebuild(&request(1), &[queue]).await.unwrap();
+    let publication = cache.get(queue).unwrap();
+    mirror.store.manifests(&request(1), publication).await.unwrap().len()
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_queue_fills_its_chunk_until_the_delay_even_with_many_queues() {
+    let source = Growing::new(8);
+    let chunk = ChunkConfig {
+        index_enabled: false,
+        ..ChunkConfig::default()
+    };
+    let mut mirror = growing_mirror(MemoryObjectBackend::default(), 8, chunk);
+    round(&mut mirror, &source, 0).await;
+    // 25 seconds of steady writes stay below both the size and the delay limit.
+    for _ in 0..100 {
+        for id in 0..8 {
+            source.append(id, 1);
+        }
+        round(&mut mirror, &source, 0).await;
+        tokio::time::advance(Duration::from_millis(250)).await;
+    }
+    for id in 0..8 {
+        assert_eq!(chunk_count(&mirror, id).await, 0, "queue {id}");
+    }
+    tokio::time::advance(Duration::from_secs(5)).await;
+    round(&mut mirror, &source, 0).await;
+    for id in 0..8 {
+        assert_eq!(chunk_count(&mirror, id).await, 1, "queue {id}");
+        assert_eq!(mirror.status().progress("Orders", id).unwrap().next, 100);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn partial_chunks_of_all_queues_share_one_memory_limit() {
+    let source = Growing::new(64);
+    let chunk = ChunkConfig {
+        target_size: 10 * 128,
+        index_enabled: false,
+        ..ChunkConfig::default()
+    };
+    let mut mirror = growing_mirror(MemoryObjectBackend::default(), 64, chunk);
+    round(&mut mirror, &source, 0).await;
+    for id in 0..64 {
+        source.append(id, 5);
+    }
+    round(&mut mirror, &source, 0).await;
+    let held: usize = mirror.active.values().map(ChunkUploader::buffered_bytes).sum();
+    assert!(held > 0 && held <= 4 * chunk.target_size, "{held} bytes");
+    assert_eq!(held, mirror.buffered);
+    mirror.discard_buffers();
+    assert_eq!(mirror.buffered, 0);
+}
+
 #[cfg(feature = "tiered-s3")]
 #[tokio::test]
 async fn inventory_gauge_tracks_unpublished_local_messages_and_expiry_without_network_io() {

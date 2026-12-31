@@ -230,6 +230,9 @@ impl MirrorStatus {
     }
 }
 
+/// Idle sessions kept open. Lanes with a partial chunk are always kept.
+const OPEN_LANES: usize = 1024;
+
 /// The owner drives this from a cancellable task, never from the send path.
 /// Dropping the task discards pending buffers. The remote watermark is the
 /// restart cursor, so the unconfirmed suffix remains pinned and is replayed.
@@ -241,6 +244,8 @@ pub struct ObjectMirror<B> {
     chunk: ChunkConfig,
     lanes: Vec<(Lane, QueueId)>,
     active: BTreeMap<Lane, ChunkUploader<B>>,
+    /// Partial chunks held by the parked lanes, in bytes.
+    buffered: usize,
     cleanup: BTreeMap<Lane, CleanupSchedule>,
     budget: ByteBudget,
 
@@ -320,6 +325,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             chunk,
             lanes,
             active: BTreeMap::new(),
+            buffered: 0,
             cleanup: BTreeMap::new(),
             budget: ByteBudget::default(),
             refresh: BTreeMap::new(),
@@ -387,8 +393,20 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
 
     pub fn discard_buffers(&mut self) {
         self.active.clear();
+        self.buffered = 0;
         self.refresh.clear();
         self.status.state.write().published.clear();
+    }
+
+    fn checkout(&mut self, lane: &Lane) -> Option<ChunkUploader<B>> {
+        let uploader = self.active.remove(lane)?;
+        self.buffered = self.buffered.saturating_sub(uploader.buffered_bytes());
+        Some(uploader)
+    }
+
+    fn park(&mut self, lane: Lane, uploader: ChunkUploader<B>) {
+        self.buffered = self.buffered.saturating_add(uploader.buffered_bytes());
+        self.active.insert(lane, uploader);
     }
 
     async fn acquire(
@@ -510,7 +528,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             return Err(MirrorError::Fenced);
         }
         if self.status.state.read().retired.contains(&lane.0) {
-            self.active.remove(&lane);
+            self.checkout(&lane);
             if !self.config.cleanup.delete_retired {
                 return Err(MirrorError::Fenced);
             }
@@ -554,7 +572,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         if let Err(error) = result {
             // Discard any in-memory guesses after an ambiguous write. Reopen
             // CURRENT before the next local read. Do not advance on an error.
-            self.active.remove(&lane);
+            self.checkout(&lane);
             self.refresh.remove(&lane);
             let mut state = self.status.state.write();
             if !state.retired.contains(&lane.0) {
@@ -611,9 +629,9 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
                 .get(lane)
                 .is_some_and(|active| active.publication().checkpoint().coverage.is_none())
         {
-            self.active.remove(lane);
+            self.checkout(lane);
         }
-        let mut uploader = match self.active.remove(lane) {
+        let mut uploader = match self.checkout(lane) {
             Some(mut active) => {
                 if expired {
                     let before = active.publication().digest();
@@ -705,8 +723,10 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         if ctx.cancellation.is_cancelled() {
             return Err(MirrorError::Fenced);
         }
-        // Bound memory even when thousands of queues have one message each.
-        if self.active.len() >= 3 && uploader.deadline().is_some() {
+        // Every lane fills its own chunk until the size or delay limit. Only a
+        // shortage of buffer memory publishes a partial chunk earlier.
+        let limit = self.chunk.target_size.saturating_mul(4);
+        if self.buffered.saturating_add(uploader.buffered_bytes()) > limit {
             uploader.flush(ctx).await.map_err(upload_error)?;
         } else {
             uploader.flush_due(ctx).await.map_err(upload_error)?;
@@ -730,13 +750,15 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             target: cp.coverage,
             error: None,
         };
-        let mut state = self.status.state.write();
-        if state.retired.contains(topic) || ctx.cancellation.is_cancelled() {
-            return Err(MirrorError::Fenced);
+        {
+            let mut state = self.status.state.write();
+            if state.retired.contains(topic) || ctx.cancellation.is_cancelled() {
+                return Err(MirrorError::Fenced);
+            }
+            state.published.insert(lane.clone(), progress);
         }
-        state.published.insert(lane.clone(), progress);
-        if uploader.deadline().is_some() || self.active.len() < 3 {
-            self.active.insert(lane.clone(), uploader);
+        if uploader.deadline().is_some() || self.active.len() < OPEN_LANES {
+            self.park(lane.clone(), uploader);
         }
         Ok(())
     }
