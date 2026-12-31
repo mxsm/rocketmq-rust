@@ -231,6 +231,11 @@ impl<B: CloudObjectBackend> ChunkUploader<B> {
         self.batch.deadline
     }
 
+    /// Encoded bytes that wait for the next publication.
+    pub fn buffered_bytes(&self) -> usize {
+        self.batch.log.len() + self.batch.cq.len()
+    }
+
     fn check_owner(&self, ctx: &RequestContext) -> Result<(), UploadError> {
         if self.owner.state() != WriterState::Active || ctx.writer_epoch != self.publication().checkpoint().writer_epoch
         {
