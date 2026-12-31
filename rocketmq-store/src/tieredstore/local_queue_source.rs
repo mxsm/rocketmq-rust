@@ -23,7 +23,6 @@ use rocketmq_protocol::message::frame::parse_index_frame;
 use rocketmq_store_local::consume_queue::root::clamp_consume_queue_offset;
 use rocketmq_tieredstore::dispatcher::local_source::LocalCqUnit;
 use rocketmq_tieredstore::dispatcher::local_source::LocalIndexMessage;
-use rocketmq_tieredstore::dispatcher::local_source::LocalKeySpan;
 use rocketmq_tieredstore::dispatcher::local_source::LocalKeyText;
 use rocketmq_tieredstore::dispatcher::local_source::LocalMessage;
 use rocketmq_tieredstore::dispatcher::local_source::LocalQueueRange;
@@ -66,56 +65,65 @@ fn corrupt_record() -> StoreError {
         .in_component(StoreComponent::TieredStore)
 }
 
-/// Reads the index fields from a record. The dispatcher indexes no other
-/// property, so this skips the work of a full dispatch request.
+/// Passes the index values of a record to `map` while they still borrow the
+/// record. The dispatcher indexes no other property, so this skips the work
+/// of a full dispatch request.
+fn map_index_values<T>(
+    unit: &LocalCqUnit,
+    record: &[u8],
+    expected: Option<i64>,
+    mut map: impl FnMut(i64, Option<&str>, Option<&str>) -> T,
+) -> Result<T, StoreError> {
+    let frame = parse_index_frame(record).map_err(|error| corrupt_record().with_source(error))?;
+    if frame.store_size != unit.size || expected.is_some_and(|offset| offset != frame.commit_log_offset) {
+        return Err(corrupt_record());
+    }
+    let property_bytes = &record[frame.properties];
+    Ok(match std::str::from_utf8(property_bytes) {
+        Ok(properties) => {
+            let [keys, uniq_key] = index_values(properties);
+            map(frame.store_timestamp, keys, uniq_key)
+        }
+        Err(_) => {
+            let properties = String::from_utf8_lossy(property_bytes);
+            let [keys, uniq_key] = index_values(&properties);
+            map(frame.store_timestamp, keys, uniq_key)
+        }
+    })
+}
+
+fn index_values(properties: &str) -> [Option<&str>; 2] {
+    Properties::get_all_from_text(
+        properties,
+        [
+            MessageConst::PROPERTY_KEYS,
+            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
+        ],
+    )
+}
+
 fn index_fields(
     unit: &LocalCqUnit,
     record: &[u8],
     expected: Option<i64>,
     keys_text: &mut LocalKeyText,
 ) -> Result<LocalIndexMessage, StoreError> {
-    let frame = parse_index_frame(record).map_err(|error| corrupt_record().with_source(error))?;
-    if frame.store_size != unit.size || expected.is_some_and(|offset| offset != frame.commit_log_offset) {
-        return Err(corrupt_record());
-    }
-    let property_bytes = &record[frame.properties];
-    let (keys, uniq_key) = match std::str::from_utf8(property_bytes) {
-        Ok(properties) => push_index_values(properties, keys_text),
-        Err(_) => {
-            let properties = String::from_utf8_lossy(property_bytes);
-            push_index_values(&properties, keys_text)
+    map_index_values(unit, record, expected, |store_timestamp, keys, uniq_key| {
+        LocalIndexMessage {
+            unit: *unit,
+            store_timestamp,
+            keys: keys.map(|value| keys_text.push(value)),
+            uniq_key: uniq_key.map(|value| keys_text.push(value)),
         }
-    };
-    Ok(LocalIndexMessage {
-        unit: *unit,
-        store_timestamp: frame.store_timestamp,
-        keys,
-        uniq_key,
     })
 }
 
-fn push_index_values(properties: &str, keys_text: &mut LocalKeyText) -> (Option<LocalKeySpan>, Option<LocalKeySpan>) {
-    let [keys, uniq_key] = Properties::get_all_from_text(
-        properties,
-        [
-            MessageConst::PROPERTY_KEYS,
-            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-        ],
-    );
-    (
-        keys.map(|value| keys_text.push(value)),
-        uniq_key.map(|value| keys_text.push(value)),
-    )
-}
-
 fn owned_index_fields(unit: &LocalCqUnit, record: &[u8], expected: Option<i64>) -> Result<LocalMessage, StoreError> {
-    let mut keys = LocalKeyText::new();
-    let message = index_fields(unit, record, expected, &mut keys)?;
-    Ok(LocalMessage {
-        unit: message.unit,
-        store_timestamp: message.store_timestamp,
-        keys: message.keys(&keys).map(str::to_owned),
-        uniq_key: message.uniq_key(&keys).map(str::to_owned),
+    map_index_values(unit, record, expected, |store_timestamp, keys, uniq_key| LocalMessage {
+        unit: *unit,
+        store_timestamp,
+        keys: keys.map(str::to_owned),
+        uniq_key: uniq_key.map(str::to_owned),
         bytes: Bytes::new(),
     })
 }
@@ -498,6 +506,47 @@ mod tests {
         store.shutdown().await;
     }
 
+    #[test]
+    fn index_values_borrow_the_record_without_a_temporary_key_buffer() {
+        use rocketmq_protocol::message::frame::encode_frame;
+
+        let mut properties = Properties::new();
+        properties.set(MessageConst::PROPERTY_KEYS, "key-1 shared").unwrap();
+        properties
+            .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "id-1")
+            .unwrap();
+        let message = rocketmq_model::message::StoredMessage {
+            topic: TOPIC.into(),
+            body: Some(Bytes::new()),
+            properties,
+            meta: rocketmq_model::message::StoreMeta {
+                commit_log_offset: 8,
+                store_timestamp: 42,
+                ..Default::default()
+            },
+        };
+        let mut record = BytesMut::new();
+        encode_frame(&message, &mut record).unwrap();
+        let record = record.freeze();
+        let unit = LocalCqUnit {
+            queue_offset: 0,
+            commit_log_offset: 8,
+            size: record.len() as i32,
+            tags_code: 0,
+        };
+        let bounds = record.as_ptr() as usize..record.as_ptr() as usize + record.len();
+        let (keys, uniq_key) = map_index_values(&unit, &record, Some(8), |timestamp, keys, uniq_key| {
+            assert_eq!(timestamp, 42);
+            let keys = keys.unwrap();
+            let uniq_key = uniq_key.unwrap();
+            assert!(bounds.contains(&(keys.as_ptr() as usize)));
+            assert!(bounds.contains(&(uniq_key.as_ptr() as usize)));
+            (keys.to_owned(), uniq_key.to_owned())
+        })
+        .unwrap();
+        assert_eq!((keys.as_str(), uniq_key.as_str()), ("key-1 shared", "id-1"));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn group_index_fields_match_owned_fields_in_one_shared_key_text() {
         let root = TempDir::new().unwrap();
@@ -524,7 +573,7 @@ mod tests {
             assert_eq!(indexed.uniq_key(&keys), owned.uniq_key.as_deref());
         }
         assert_eq!(index_log.len(), log.len());
-        assert!(keys.len() > 0);
+        assert!(!keys.is_empty());
         drop((owned_reader, index_reader));
         store.shutdown().await;
     }
