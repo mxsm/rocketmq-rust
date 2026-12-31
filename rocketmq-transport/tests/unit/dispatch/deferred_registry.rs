@@ -1163,8 +1163,12 @@ fn simultaneous_lifecycle_stops_report_parent_before_session_and_deadline() {
     harness.session.close();
     harness.parent.cancel();
 
-    let outcome = registry.register_with(DeferredParts::new(responder, permit), |_| Ok::<_, BuilderFailure>(23));
-    assert!(matches!(outcome, DeferredRegistrationResult::ParentCancelled));
+    let registration_with_competing_stops =
+        registry.register_with(DeferredParts::new(responder, permit), |_| Ok::<_, BuilderFailure>(23));
+    assert!(matches!(
+        registration_with_competing_stops,
+        DeferredRegistrationResult::ParentCancelled
+    ));
     assert_eq!(registry.inner.index_counts(), (0, 0, 0));
     assert_eq!(harness.admission.snapshot().waiting_count(), 0);
 }
