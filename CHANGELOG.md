@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(protocol):** Clarify that `ResetOffsetBodyForC` is the reset-offset request body the broker pushes to consumers on the C++ path while the caller response uses `ResetOffsetBody` ([#16614](https://github.com/mxsm/rocketmq-rust/issues/16614)).
 - **refactor(transport):** Name the one-way dispatch result for an expired deadline in the embedded dispatcher test, so the trigger is visible at the assertion ([#16720](https://github.com/mxsm/rocketmq-rust/issues/16720)).
 - **docs(store):** Clarify that `NativeDueBatch::write` treats a `max_in_flight` limit of zero as one, so the batch still makes progress ([#16662](https://github.com/mxsm/rocketmq-rust/issues/16662)).
 - **docs(store):** Clarify that `ConsumeQueueTrait::get_min_logic_offset` returns the minimum effective byte offset in consume-queue files (with `BatchConsumeQueue` returning `-1` when no valid record exists) and point callers to `Self::get_min_offset_in_queue` for the logical message offset ([#16613](https://github.com/mxsm/rocketmq-rust/issues/16613)).
