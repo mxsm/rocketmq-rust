@@ -46,7 +46,7 @@ Broker 不会访问对象存储。
 | `writerEpoch` | 控制器或运维授权的正整数任期。由另一个 Broker 或空盘接管时递增，同一个 Broker 重启时保持不变。不能仅凭超时接管。 |
 | `sourceEpoch` | 本地日志世代。正常切主保持不变，截断重写日志后先验证并切换数据源。 |
 | `policyEpoch` | 策略版本。调整范围或回填起点时递增。扩大读取范围前核实此前仅归档的数据。 |
-| `topics` | 主题名映射到 `topicId` 和 `queues`。缺少绑定的选中队列会阻止清理本地日志。 |
+| `topics` | 主题名映射到 `topicId` 和 `queues`。缺少绑定的选中队列（包括 `%RETRY%` 和 `%DLQ%` 主题）不会复制到对象存储，也不阻止清理本地日志。Broker 会记录警告，并在 `tieredObjectUnboundQueues` 中给出数量。 |
 | `dataScope`、`rules` | 默认 JAVA_COMPATIBLE。ALL_MESSAGES 将内部主题仅用于归档。RULE_BASED 使用精确名称或 `*` 匹配，支持 INCLUDE、ARCHIVE_ONLY 和 EXCLUDE。规则不能放开内部消息的普通读取权限。 |
 | `backfill` | 默认 LOCAL_RETAINED。NONE 从已持久化的末尾开始，JAVA_RECENT 约取近两分钟，FROM_TIMESTAMP 需提供 `timestamp_ms`，FROM_OFFSET 需为每个选中队列提供偏移量，键为十进制队列号。 |
 | `s3.bucket`、`s3.region` | 桶名和区域，均为必填项。 |
@@ -83,7 +83,8 @@ cargo run --locked -p rocketmq-tieredstore --features tiered-s3 \
   --example tiered_object_inspect -- s3.json east broker-a 9 2 800 1200
 ```
 
-Broker 运行时信息通过 `tieredObjectStorageMetricsV1` 返回汇总指标。
+Broker 运行时信息通过 `tieredObjectStorageMetricsV1` 返回汇总指标，通过
+`tieredObjectUnboundQueues` 返回缺少主题绑定的选中队列数。
 队列停止复制时 Broker 会记录警告日志，全部恢复后再记录一条日志。
 
 每次启动都会生成新的写入者 ID，并追加到存储目录下的

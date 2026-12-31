@@ -100,11 +100,12 @@ struct State {
     published: BTreeMap<Lane, RemoteProgress>,
     retired: BTreeSet<String>,
     in_flight: BTreeMap<String, tokio_util::sync::CancellationToken>,
-    unknown: usize,
+    /// Selected queues without a topic binding.
+    unbound: usize,
     inventory_seen: bool,
 }
 
-/// Clones share the last confirmed remote snapshot. A missing sample always pins.
+/// Clones share the last confirmed remote snapshot. A bound queue without a sample always pins.
 #[derive(Clone)]
 pub struct MirrorStatus {
     policy: TieredDataScopePolicy,
@@ -120,7 +121,7 @@ impl MirrorStatus {
         // topics missing from the configured bindings. Unknown is never complete.
         let missing = {
             let state = self.state.read();
-            state.unknown + usize::from(!state.inventory_seen)
+            state.unbound + usize::from(!state.inventory_seen)
         };
         let mut report = CoverageReport {
             queues: Vec::new(),
@@ -164,38 +165,58 @@ impl MirrorStatus {
         }
     }
 
+    fn bound(&self, topic: &str, id: i32) -> bool {
+        self.topics
+            .get(topic)
+            .is_some_and(|binding| u32::try_from(id).is_ok_and(|id| id < binding.queues))
+    }
+
     /// Refresh from the same queue inventory used by the local WAL sampler.
     pub fn observe_inventory<'a>(&self, queues: impl Iterator<Item = (&'a str, i32)>) {
-        let missing = queues
-            .filter(|(name, id)| {
-                self.policy.decide(name).uploads()
-                    && self.topics.get(*name).is_none_or(|t| *id < 0 || *id as u32 >= t.queues)
-            })
-            .count();
-        let mut state = self.state.write();
-        state.unknown = missing;
-        state.inventory_seen = true;
+        let mut unbound = queues
+            .filter(|(name, id)| !self.bound(name, *id) && self.policy.decide(name).uploads())
+            .peekable();
+        let example = unbound.peek().map(|(topic, _)| *topic);
+        let count = unbound.count();
+        let known = {
+            let mut state = self.state.write();
+            state.inventory_seen = true;
+            std::mem::replace(&mut state.unbound, count)
+        };
+        if let Some(topic) = example.filter(|_| count != known) {
+            tracing::warn!(
+                queues = count,
+                topic,
+                "queues without a binding in objectStorage.topics are not copied to object storage"
+            );
+        }
     }
 
+    /// Selected queues that are not copied because no topic binding covers them.
+    pub fn unbound_queues(&self) -> usize {
+        self.state.read().unbound
+    }
+
+    /// Whether every bound queue is copied without an error.
     pub fn ready(&self) -> bool {
         let state = self.state.read();
-        state.unknown == 0
-            && self.topics.iter().all(|(topic, binding)| {
-                !self.policy.decide(topic).uploads()
-                    || (!state.retired.contains(topic)
-                        && (0..binding.queues).all(|id| {
-                            state
-                                .published
-                                .get(&(topic.clone(), id as i32))
-                                .is_some_and(|p| p.error.is_none())
-                        }))
-            })
+        self.topics.iter().all(|(topic, binding)| {
+            !self.policy.decide(topic).uploads()
+                || (!state.retired.contains(topic)
+                    && (0..binding.queues).all(|id| {
+                        state
+                            .published
+                            .get(&(topic.clone(), id as i32))
+                            .is_some_and(|p| p.error.is_none())
+                    }))
+        })
     }
 
-    /// Merge this offset with the other retention owners. For an unconfigured
-    /// topic selected by policy, fail closed until the deployment binds an ID.
+    /// Merge this offset with the other retention owners. A queue that is never
+    /// copied, because its topic has no binding or a retired one, protects
+    /// nothing. A bound queue protects the whole log until its first copy.
     pub fn protected_offset(&self, source: &dyn LocalQueueSource, topic: &str, id: i32) -> Option<u64> {
-        if !self.policy.decide(topic).uploads() {
+        if !self.bound(topic, id) || !self.policy.decide(topic).uploads() || self.state.read().retired.contains(topic) {
             return None;
         }
         let Some(progress) = self.progress(topic, id) else {
