@@ -407,8 +407,10 @@ pub fn build_query_route_response(request: &v2::QueryRouteRequest, plan: &QueryR
 
 /// Builds a consumer's queue assignment from the topic route.
 ///
-/// Every readable master Broker contributes one queue with ID `-1`, which stands for all its
-/// queues, or each of its read queues when the subscription group consumes in order.
+/// Each readable route entry with a master and at least one read queue
+/// contributes one assignment with ID `-1` for all its queues.
+/// Only orderly groups without a Lite topic binding receive a separate
+/// assignment for each read queue instead.
 pub fn build_query_assignment_response(
     request: &v2::QueryAssignmentRequest,
     plan: &QueryAssignmentPlan,
