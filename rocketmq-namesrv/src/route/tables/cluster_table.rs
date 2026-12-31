@@ -41,7 +41,9 @@ use crate::route::types::RouteClusterName;
 /// - Looking up a cluster by name takes O(1) on average. `contains_broker`
 ///   scans that cluster until it finds a match or exhausts the set.
 ///   `get_brokers` visits every broker in the selected cluster.
-/// - Write operations: O(1) average, per-entry lock
+/// - Adding or removing a broker uses keyed operations on the map and set.
+///   Keys in the same shard share a lock. `cleanup_empty_clusters` checks
+///   every cluster, and `clear` removes all entries.
 ///
 /// # Example
 /// ```no_run
