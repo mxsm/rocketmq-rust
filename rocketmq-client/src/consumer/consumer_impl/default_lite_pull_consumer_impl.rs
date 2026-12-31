@@ -295,16 +295,14 @@ impl MessageQueueListener for LitePullRebalanceListener {
                 biased;
                 _ = shutdown_token.cancelled() => {},
                 _ = async move {
-                    if !consumer_impl.consumer_config_snapshot().classic_pull_manual_mode {
-                        if let Err(error) = consumer_impl
-                            .update_assign_queue_and_start_pull_task(topic.as_str(), &mq_all, &mq_assigned)
-                            .await
-                        {
-                            warn!(
-                                "LitePull rebalance assignment update failed. topic={}, error={}",
-                                topic, error
-                            );
-                        }
+                    if let Err(error) = consumer_impl
+                        .update_assign_queue_and_start_pull_task(topic.as_str(), &mq_all, &mq_assigned)
+                        .await
+                    {
+                        warn!(
+                            "LitePull rebalance assignment update failed. topic={}, error={}",
+                            topic, error
+                        );
                     }
 
                     let listener = user_listener.read().ok().and_then(|listener| listener.clone());
@@ -1131,6 +1129,11 @@ impl DefaultLitePullConsumerImpl {
         mq_all: &HashSet<MessageQueue>,
         mq_divided: &HashSet<MessageQueue>,
     ) -> ClientResult<()> {
+        // Both the listener and the subscription refresh reach here. Classic Pull fetches only on request.
+        if self.consumer_config.load().classic_pull_manual_mode {
+            return Ok(());
+        }
+
         // The listener and periodic sync can overlap. Keep replacement pulls behind
         // the previous update's task shutdown and cached-batch cleanup for this topic.
         let _update = self.assignment_registry.lock_topic_update(topic).await;
@@ -5679,37 +5682,45 @@ mod tests {
             crate::runtime::test_client_runtime("classic-pull-rebalance-test"),
             Arc::new(ClientConfig::default()),
             Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("classic_pull_rebalance_group"),
                 classic_pull_manual_mode: true,
+                // Start at zero without querying the broker for the queue's maximum offset.
+                consume_from_where: ConsumeFromWhere::ConsumeFromFirstOffset,
                 ..Default::default()
             }),
         ));
         impl_.bind_self();
+        impl_
+            .set_consumer_group(CheetahString::from_static_str("classic_pull_rebalance_group"))
+            .unwrap();
+        impl_.set_message_model(MessageModel::Broadcasting);
+        impl_.set_offset_store(Some(Arc::new(OffsetStore::new_test()))).unwrap();
+        impl_.set_service_state(ServiceState::Running);
 
         let calls = Arc::new(AtomicUsize::new(0));
-        {
-            let mut user_listener = impl_
-                .user_message_queue_listener
-                .write()
-                .expect("user listener lock should not be poisoned");
-            *user_listener = Some(Arc::new(CountingMessageQueueListener { calls: calls.clone() }));
-        }
-
-        let listener = LitePullRebalanceListener {
-            consumer_impl: Arc::downgrade(&impl_),
-            user_listener: impl_.user_message_queue_listener.clone(),
-            task_tracker: impl_.rebalance_listener_tasks.clone(),
-            shutdown_token: impl_.rebalance_listener_shutdown.clone(),
-        };
+        impl_.set_message_queue_listener(Some(Arc::new(CountingMessageQueueListener { calls: calls.clone() })));
         let mq = MessageQueue::from_parts("topic-a", "broker-a", 0);
-        let all = HashSet::from([mq.clone()]);
-        listener.message_queue_changed("topic-a", &all, &all);
+        let topic = mq.topic().clone();
+        impl_.register_classic_pull_subscription(&topic).await.unwrap();
+        let queues = HashSet::from([mq]);
+        impl_.update_topic_subscribe_info(topic, &queues).await;
+        impl_
+            .update_topic_subscribe_info_when_subscription_changed()
+            .await
+            .unwrap();
 
         impl_.rebalance_listener_tasks.close();
         tokio::time::timeout(Duration::from_secs(1), impl_.rebalance_listener_tasks.wait())
             .await
             .expect("classic rebalance listener task should finish before timeout");
 
+        assert_eq!(
+            impl_
+                .rebalance_impl
+                .rebalance_impl_inner
+                .get_working_message_queue("topic-a")
+                .await,
+            queues
+        );
         assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
         assert!(
             impl_.assignment().await.is_empty(),
