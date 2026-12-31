@@ -37,7 +37,7 @@ impl MQClientAPIImpl {
         timeout: u64,
     ) -> ClientResult<BrokerMutationConfigState> {
         let request = self.create_remoting_command(RequestCode::GetBrokerMutationConfig);
-        let response = self.conditional_read(endpoint, request, timeout).await?;
+        let response = self.invoke_admin_request(OPERATION, endpoint, request, timeout).await?;
         broker_state(&response)
     }
 
@@ -58,7 +58,7 @@ impl MQClientAPIImpl {
             Some(true),
         );
         let request = self.create_request_command(RequestCode::GetTopicConfig, header);
-        let response = self.conditional_read(endpoint, request, timeout).await?;
+        let response = self.invoke_admin_request(OPERATION, endpoint, request, timeout).await?;
         topic_state(&response, topic)
     }
 
@@ -75,7 +75,7 @@ impl MQClientAPIImpl {
                 rpc_request_header: None,
             },
         );
-        let response = self.conditional_read(endpoint, request, timeout).await?;
+        let response = self.invoke_admin_request(OPERATION, endpoint, request, timeout).await?;
         group_state(&response, group)
     }
 
@@ -91,26 +91,8 @@ impl MQClientAPIImpl {
             consumer_group: group.to_owned(),
         };
         let request = self.create_request(RequestCode::GetMessageRequestMode, body.encode()?);
-        let response = self.conditional_read(endpoint, request, timeout).await?;
+        let response = self.invoke_admin_request(OPERATION, endpoint, request, timeout).await?;
         mode_state(&response)
-    }
-
-    async fn conditional_read(
-        &self,
-        endpoint: &CheetahString,
-        request: RemotingCommand,
-        timeout: u64,
-    ) -> ClientResult<RemotingCommand> {
-        match self.invoke_admin_request(endpoint, request, timeout).await {
-            Ok(OutboundRequestResult::Response(response)) => Ok(response),
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                Err(admin_request_error(OPERATION, RetryInput::Rejected(rejection)))
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                Err(admin_request_error(OPERATION, RetryInput::Contract(contract)))
-            }
-            Err(error) => Err(ClientError::from_shared(error.into_shared_error())),
-        }
     }
 }
 

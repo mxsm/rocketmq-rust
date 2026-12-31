@@ -30,6 +30,7 @@ use std::sync::Weak;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::base::validators::Validators;
 use crate::ClientError;
 use crate::ClientResult;
 use arc_swap::ArcSwap;
@@ -974,9 +975,7 @@ impl DefaultLitePullConsumerImpl {
     /// Validates configuration before starting.
     fn check_config(&self) -> ClientResult<()> {
         let config = self.consumer_config_snapshot();
-        if config.consumer_group.is_empty() {
-            return Err(crate::mq_client_err!("Consumer group cannot be empty"));
-        }
+        Validators::check_group(config.consumer_group.as_str())?;
 
         if config.consumer_group == mix_all::DEFAULT_CONSUMER_GROUP {
             return Err(crate::mq_client_err!(format!(
@@ -3209,8 +3208,8 @@ impl DefaultLitePullConsumerImpl {
             .component_snapshot(&self.client_instance)
             .ok_or_else(|| crate::mq_client_err!("Client instance not initialized"))?;
 
-        let broker_result = client_instance
-            .find_broker_address_in_subscribe(message_queue.broker_name(), mix_all::MASTER_ID, true)
+        let broker_addr = client_instance
+            .resolve_queue_master_address(message_queue)
             .await
             .ok_or_else(|| {
                 crate::mq_client_err!(format!("Broker address not found for: {}", message_queue.broker_name()))
@@ -3220,7 +3219,7 @@ impl DefaultLitePullConsumerImpl {
             .mq_client_api_impl
             .load_full()
             .ok_or_else(|| crate::mq_client_err!("MQClientAPIImpl not initialized"))?
-            .get_max_offset(broker_result.broker_addr.as_str(), message_queue, 3000)
+            .get_max_offset(&broker_addr, message_queue, 3000)
             .await
     }
 
@@ -3231,8 +3230,8 @@ impl DefaultLitePullConsumerImpl {
             .component_snapshot(&self.client_instance)
             .ok_or_else(|| crate::mq_client_err!("Client instance not initialized"))?;
 
-        let broker_result = client_instance
-            .find_broker_address_in_subscribe(message_queue.broker_name(), mix_all::MASTER_ID, true)
+        let broker_addr = client_instance
+            .resolve_queue_master_address(message_queue)
             .await
             .ok_or_else(|| {
                 crate::mq_client_err!(format!("Broker address not found for: {}", message_queue.broker_name()))
@@ -3242,7 +3241,7 @@ impl DefaultLitePullConsumerImpl {
             .mq_client_api_impl
             .load_full()
             .ok_or_else(|| crate::mq_client_err!("MQClientAPIImpl not initialized"))?
-            .get_min_offset(broker_result.broker_addr.as_str(), message_queue, 3000)
+            .get_min_offset(&broker_addr, message_queue, 3000)
             .await
     }
 
@@ -4048,6 +4047,31 @@ mod tests {
     }
 
     #[test]
+    fn check_config_rejects_illegal_consumer_group_like_java_lite_pull() {
+        let too_long = "g".repeat(Validators::GROUP_MAX_LENGTH + 1);
+        for (group, reason) in [
+            ("", "group is blank"),
+            ("order.consumer", "contains illegal characters"),
+            (too_long.as_str(), "longer than group max length"),
+        ] {
+            let impl_ = DefaultLitePullConsumerImpl::new(
+                crate::runtime::test_client_runtime("lite-pull-impl-test"),
+                Arc::new(ClientConfig::default()),
+                Arc::new(LitePullConsumerConfig {
+                    consumer_group: CheetahString::from(group),
+                    ..Default::default()
+                }),
+            );
+
+            let error = impl_
+                .check_config()
+                .expect_err("Java LitePull validates the group name");
+
+            assert!(client_exception(&error).to_string().contains(reason), "{error}");
+        }
+    }
+
+    #[test]
     fn check_config_rejects_consumer_suspend_timeout_below_broker_suspend_like_java() {
         let impl_ = DefaultLitePullConsumerImpl::new(
             crate::runtime::test_client_runtime("lite-pull-impl-test"),
@@ -4667,6 +4691,75 @@ mod tests {
             .expect("valid local timestamp");
         assert_eq!(offset, 7);
         assert_eq!(sent, expected.to_string());
+    }
+
+    #[tokio::test]
+    async fn queue_offset_bounds_resolve_the_broker_without_prior_queue_discovery() {
+        use rocketmq_model::common::constant::PermName;
+        use rocketmq_protocol::code::request_code::RequestCode;
+        use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
+        use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+        use rocketmq_protocol::protocol::route::route_data_view::QueueData;
+        use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
+        use rocketmq_transport::test_support::Connection;
+
+        let mq = MessageQueue::from_parts("orders", "broker-a", 0);
+        for (operation, offset) in [(RequestCode::GetMinOffset, 3), (RequestCode::GetMaxOffset, 12)] {
+            let namesrv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let broker = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let consumer = test_consumer("queue-offset-bounds");
+            let config = ClientConfig {
+                namesrv_addr: Some(namesrv.local_addr().unwrap().to_string().into()),
+                vip_channel_enabled: false,
+                ..ClientConfig::default()
+            };
+            let (client, token) = consumer.client_pool.get_or_create(config, None).unwrap().into_parts();
+            client.get_mq_client_api_impl().unwrap().start().await.unwrap();
+            *consumer.client_instance.write().unwrap() = Some(client);
+            consumer.set_service_state(ServiceState::Running);
+
+            let serve = async {
+                let route = TopicRouteData {
+                    broker_datas: vec![BrokerData::new(
+                        "cluster".into(),
+                        "broker-a".into(),
+                        HashMap::from([(mix_all::MASTER_ID, broker.local_addr().unwrap().to_string().into())]),
+                        None,
+                    )],
+                    queue_datas: vec![QueueData::new("broker-a".into(), 1, 1, PermName::PERM_READ, 0)],
+                    ..Default::default()
+                };
+                let mut connection = Connection::new(namesrv.accept().await.unwrap().0);
+                let lookup = connection.receive_command().await.unwrap().unwrap();
+                assert_eq!(lookup.code(), RequestCode::GetRouteinfoByTopic.to_i32());
+                assert_eq!(lookup.ext_field("topic"), Some("orders"));
+                let reply = RemotingCommand::create_success_response_command()
+                    .set_opaque(lookup.opaque())
+                    .set_body(route.encode_standard_json().unwrap());
+                connection.send_command(reply).await.unwrap();
+
+                let mut connection = Connection::new(broker.accept().await.unwrap().0);
+                let request = connection.receive_command().await.unwrap().unwrap();
+                assert_eq!(request.code(), operation.to_i32());
+                assert_eq!(request.ext_field("topic"), Some("orders"));
+                assert_eq!(request.ext_field("queueId"), Some("0"));
+                let mut response = RemotingCommand::create_success_response_command().set_opaque(request.opaque());
+                response.add_ext_field("offset", offset.to_string());
+                connection.send_command(response).await.unwrap();
+                Ok(())
+            };
+            let query = async {
+                if operation == RequestCode::GetMinOffset {
+                    consumer.min_offset(&mq).await
+                } else {
+                    consumer.max_offset(&mq).await
+                }
+            };
+            let result = tokio::time::timeout(Duration::from_secs(5), async { tokio::try_join!(serve, query) }).await;
+            consumer.client_pool.release(token).await;
+            let (_, actual) = result.expect("offset lookup timed out").unwrap();
+            assert_eq!(actual, offset);
+        }
     }
 
     #[tokio::test]

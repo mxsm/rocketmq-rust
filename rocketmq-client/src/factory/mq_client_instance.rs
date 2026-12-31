@@ -1974,6 +1974,17 @@ impl MQClientInstance {
         message_queue.broker_name().clone()
     }
 
+    pub(crate) async fn resolve_queue_master_address(&self, mq: &MessageQueue) -> Option<CheetahString> {
+        let broker_name = self.get_broker_name_from_message_queue(mq).await;
+        if let Some(addr) = self.find_broker_address_in_publish(&broker_name) {
+            return Some(addr);
+        }
+
+        self.update_topic_route_info_from_name_server_topic(mq.topic()).await;
+        let broker_name = self.get_broker_name_from_message_queue(mq).await;
+        self.find_broker_address_in_publish(&broker_name)
+    }
+
     pub fn find_broker_address_in_publish(&self, broker_name: &CheetahString) -> Option<CheetahString> {
         if broker_name.is_empty() {
             return None;

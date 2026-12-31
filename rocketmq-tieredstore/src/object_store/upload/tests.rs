@@ -31,6 +31,7 @@ fn initial() -> QueueCheckpointV1 {
     QueueCheckpointV1 {
         queue: QueueId::new("east", "broker", 9, 2).unwrap(),
         profile: Profile::default(),
+        coverage: None,
         policy_epoch: 1,
         policy_sha256: Digest::of(b"default"),
         writer_id: Digest::of(b"unassigned"),
@@ -161,6 +162,33 @@ async fn cq_failure_and_lost_checkpoint_ack_never_expose_a_partial_batch() {
         store.rebuild(&ctx, &[queue]).await.unwrap().get(queue),
         Some(uploader.publication())
     );
+}
+
+#[tokio::test]
+async fn a_failed_multipart_upload_leaves_no_open_session() {
+    let backend = MemoryObjectBackend::default();
+    let store = Store::new(backend.clone()).unwrap();
+    let writer = WriterId::fresh();
+    let config = ChunkConfig {
+        index_enabled: false,
+        part_size: 64,
+        ..ChunkConfig::default()
+    };
+    let failures = [
+        Operation::PutIfAbsent,
+        Operation::UploadPart,
+        Operation::CompleteMultipart,
+    ];
+    for (records, operation) in (1..).zip(failures) {
+        // Every retry has another boundary, so it uploads another object.
+        let mut uploader = open(&store, writer, config).await;
+        for offset in 0..records {
+            uploader.append(&context(), &frame(offset), TAGS).await.unwrap();
+        }
+        backend.inject(operation, Fault::TimeoutBefore);
+        assert!(uploader.flush(&context()).await.is_err());
+        assert_eq!(backend.open_uploads().await, 0, "{operation:?}");
+    }
 }
 
 #[tokio::test]

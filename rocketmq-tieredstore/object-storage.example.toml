@@ -1,0 +1,41 @@
+# Copyright 2023 The RocketMQ Rust Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Merge these tables into a Broker TOML with store.storeType = "LocalFile".
+# Adapt the bucket, topic bindings and epochs before starting a new writer.
+[store.tieredStoreConfig]
+storageLevel = "notInDisk"
+storageProviderId = "posix"
+
+[store.tieredStoreConfig.objectStorage]
+writerEpoch = 1
+sourceEpoch = 1
+policyEpoch = 1
+dataScope = "JAVA_COMPATIBLE"
+
+[store.tieredStoreConfig.objectStorage.s3]
+bucket = "tiered-test"
+region = "us-east-1"
+endpoint = "http://127.0.0.1:9000"
+pathStyle = true
+encryption = "BUCKET_DEFAULT"
+maxRequests = 16
+maxInflightBytes = 134217728
+
+[store.tieredStoreConfig.objectStorage.topics.Orders]
+topicId = 9
+queues = 4
+
+[store.tieredStoreConfig.objectStorage.backfill]
+mode = "LOCAL_RETAINED"

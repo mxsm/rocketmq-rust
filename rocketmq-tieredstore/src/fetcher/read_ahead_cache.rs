@@ -222,7 +222,7 @@ impl ReadAheadCache {
     pub(super) fn enabled(&self) -> bool {
         self.max_bytes != 0
     }
-    pub(super) fn epoch(&self) -> u64 {
+    pub(crate) fn epoch(&self) -> u64 {
         self.state.lock().epoch
     }
     fn update(&self, state: &State) {
@@ -232,7 +232,7 @@ impl ReadAheadCache {
 
     /// Only the first delivery changes an entry's deadline. Looking for a
     /// prefetch boundary must neither promote nor shorten an unread entry.
-    pub(super) fn lookup(
+    pub(crate) fn lookup(
         &self,
         topic: &Arc<str>,
         id: i32,
@@ -273,7 +273,7 @@ impl ReadAheadCache {
     /// Skip over completed batches when choosing where to start read-ahead.
     /// An evicted middle entry can make this prediction optimistic. Demand
     /// reads always check every requested offset and never skip a message.
-    pub(super) fn prefetch_start(&self, topic: &Arc<str>, id: i32, range: Range<i64>) -> Option<i64> {
+    pub(crate) fn prefetch_start(&self, topic: &Arc<str>, id: i32, range: Range<i64>) -> Option<i64> {
         let mut state = self.state.lock();
         let now = Instant::now();
         let mut cursor = range.start;
@@ -290,7 +290,7 @@ impl ReadAheadCache {
         None
     }
 
-    pub(super) fn publish(&self, epoch: u64, topic: &Arc<str>, id: i32, messages: &[TieredMessage], delivered: usize) {
+    pub(crate) fn publish(&self, epoch: u64, topic: &Arc<str>, id: i32, messages: &[TieredMessage], delivered: usize) {
         let Some(last) = messages.last() else {
             return;
         };

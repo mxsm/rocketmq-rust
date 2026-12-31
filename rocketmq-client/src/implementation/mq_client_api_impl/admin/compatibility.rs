@@ -32,17 +32,9 @@ impl MqClientAdmin for MQClientAPIImpl {
             CheetahString::from_static_str(if unique_key_flag { "true" } else { "false" }),
         );
 
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let mut response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error("query_message", RetryInput::Rejected(rejection)));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error("query_message", RetryInput::Contract(contract)));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let mut response = self
+            .invoke_admin_request("query_message", address, request, timeout_millis)
+            .await?;
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => {
                 let Some(body) = response.take_body() else {
@@ -70,23 +62,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<TopicStatsTable> {
         let request = self.create_request_command(RequestCode::GetTopicStatsInfo, request_header);
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "get_topic_stats_info",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "get_topic_stats_info",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("get_topic_stats_info", address, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             if let Some(body) = response.get_body() {
                 return TopicStatsTable::decode(body.as_ref()).map_err(ClientError::from);
@@ -105,23 +83,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<Vec<QueueTimeSpan>> {
         let request = self.create_request_command(RequestCode::QueryConsumeTimeSpan, request_header);
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "query_consume_time_span",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "query_consume_time_span",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("query_consume_time_span", address, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             if let Some(body) = response.get_body() {
                 let body: QueryConsumeTimeSpanBody = super::decode_admin_json(body.as_ref())?;
@@ -142,23 +106,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<()> {
         let request = self.create_request_command(RequestCode::UpdateAndCreateTopic, request_header);
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "update_or_create_topic",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "update_or_create_topic",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("update_or_create_topic", address, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             return Ok(());
         }
@@ -178,23 +128,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         let request = self
             .create_request_command(RequestCode::UpdateAndCreateSubscriptionGroup, EmptyHeader {})
             .set_body(config.encode()?);
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "update_or_create_subscription_group",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "update_or_create_subscription_group",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("update_or_create_subscription_group", address, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             return Ok(());
         }
@@ -212,23 +148,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<()> {
         let request = self.create_request_command(RequestCode::DeleteTopicInBroker, request_header);
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "delete_topic_in_broker",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "delete_topic_in_broker",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("delete_topic_in_broker", address, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             return Ok(());
         }
@@ -246,23 +168,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<()> {
         let request = delete_topic_list_request(&self.command_factory, topic_list)?;
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "delete_topic_in_broker_list",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "delete_topic_in_broker_list",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("delete_topic_in_broker_list", address, request, timeout_millis)
+            .await?;
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => Ok(()),
             _ => Err(mq_client_err!(
@@ -280,23 +188,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<()> {
         let request = self.create_request_command(RequestCode::DeleteTopicInNamesrv, request_header);
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "delete_topic_in_nameserver",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "delete_topic_in_nameserver",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("delete_topic_in_nameserver", address, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             return Ok(());
         }
@@ -314,17 +208,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<()> {
         let request = self.create_request_command(RequestCode::DeleteKvConfig, request_header);
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error("delete_kv_config", RetryInput::Rejected(rejection)));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error("delete_kv_config", RetryInput::Contract(contract)));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("delete_kv_config", address, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             return Ok(());
         }
@@ -342,23 +228,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<()> {
         let request = self.create_request_command(RequestCode::DeleteSubscriptionGroup, request_header);
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "delete_subscription_group",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "delete_subscription_group",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("delete_subscription_group", address, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             return Ok(());
         }
@@ -377,23 +249,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<()> {
         let request = delete_subscription_group_list_request(&self.command_factory, group_name_list, clean_offset)?;
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "delete_subscription_group_list",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "delete_subscription_group_list",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("delete_subscription_group_list", address, request, timeout_millis)
+            .await?;
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => Ok(()),
             _ => Err(mq_client_err!(
@@ -411,23 +269,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<HashMap<MessageQueue, i64>> {
         let request = self.create_request_command(RequestCode::InvokeBrokerToResetOffset, request_header);
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "invoke_broker_to_reset_offset",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "invoke_broker_to_reset_offset",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("invoke_broker_to_reset_offset", address, request, timeout_millis)
+            .await?;
         reset_offset_table_from_response(&response)
     }
 
@@ -438,17 +282,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<StoredMessage> {
         let request = self.create_request_command(RequestCode::ViewMessageById, request_header);
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error("view_message", RetryInput::Rejected(rejection)));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error("view_message", RetryInput::Contract(contract)));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("view_message", address, request, timeout_millis)
+            .await?;
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => {
                 if let Some(body) = response.get_body() {
@@ -466,23 +302,9 @@ impl MqClientAdmin for MQClientAPIImpl {
 
     async fn get_broker_cluster_info(&self, address: &str, timeout_millis: u64) -> ClientResult<ClusterInfo> {
         let request = self.create_request_command(RequestCode::GetBrokerClusterInfo, EmptyHeader {});
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "get_broker_cluster_info",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "get_broker_cluster_info",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("get_broker_cluster_info", address, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             if let Some(body) = response.get_body() {
                 return ClusterInfo::decode(body.as_ref()).map_err(ClientError::from);
@@ -501,23 +323,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<ConsumerConnection> {
         let request = self.create_request_command(RequestCode::GetConsumerConnectionList, request_header);
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "get_consumer_connection_list",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "get_consumer_connection_list",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("get_consumer_connection_list", address, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             if let Some(body) = response.get_body() {
                 return ConsumerConnection::decode(body.as_ref()).map_err(ClientError::from);
@@ -536,23 +344,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<TopicList> {
         let request = self.create_request_command(RequestCode::QueryTopicsByConsumer, request_header);
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "query_topics_by_consumer",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "query_topics_by_consumer",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("query_topics_by_consumer", address, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             if let Some(body) = response.get_body() {
                 return TopicList::decode(body.as_ref()).map_err(ClientError::from);
@@ -571,23 +365,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<SubscriptionData> {
         let request = self.create_request_command(RequestCode::QuerySubscriptionByConsumer, request_header);
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "query_subscription_by_consumer",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "query_subscription_by_consumer",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("query_subscription_by_consumer", address, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             let body = response
                 .get_body()
@@ -610,20 +390,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<ConsumeStats> {
         let request = self.create_request_command(RequestCode::GetConsumeStats, request_header);
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "get_consume_stats",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error("get_consume_stats", RetryInput::Contract(contract)));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("get_consume_stats", address, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             if let Some(body) = response.get_body() {
                 return ConsumeStats::decode(body.as_ref()).map_err(ClientError::from);
@@ -642,23 +411,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<GroupList> {
         let request = self.create_request_command(RequestCode::QueryTopicConsumeByWho, request_header);
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "query_topic_consume_by_who",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "query_topic_consume_by_who",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_admin_request("query_topic_consume_by_who", address, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             if let Some(body) = response.get_body() {
                 return GroupList::decode(body.as_ref()).map_err(ClientError::from);
@@ -677,23 +432,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<ConsumerRunningInfo> {
         let request = self.create_request_command(RequestCode::GetConsumerRunningInfo, request_header);
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let mut response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "get_consumer_running_info",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "get_consumer_running_info",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let mut response = self
+            .invoke_admin_request("get_consumer_running_info", address, request, timeout_millis)
+            .await?;
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => {
                 let Some(body) = response.take_body() else {
@@ -716,23 +457,9 @@ impl MqClientAdmin for MQClientAPIImpl {
         timeout_millis: u64,
     ) -> ClientResult<ConsumeMessageDirectlyResult> {
         let request = self.create_request_command(RequestCode::ConsumeMessageDirectly, request_header);
-        let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
-        let mut response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "consume_message_directly",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "consume_message_directly",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let mut response = self
+            .invoke_admin_request("consume_message_directly", address, request, timeout_millis)
+            .await?;
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => {
                 let Some(body) = response.take_body() else {

@@ -21,7 +21,9 @@ _rocketmq_native/v1/clusters/<cluster>/brokers/<broker>/queues/<topic-id>/<queue
 The queue ID, source epoch and typed object reference determine a key.
 Paths never use arbitrary keys supplied by a manifest. A source epoch changes
 when the local log lineage changes. A writer epoch changes on ownership
-transfer. Neither a listing nor a successful payload upload proves publication.
+transfer to another Broker. A restarted Broker keeps the epoch and publishes a
+new writer ID if it can prove that the previous ID was its own. Neither a
+listing nor a successful payload upload proves publication.
 
 Only the master may publish. Create all payloads, verify their lengths and
 SHA-256, create an immutable manifest and checkpoint, then conditionally swap

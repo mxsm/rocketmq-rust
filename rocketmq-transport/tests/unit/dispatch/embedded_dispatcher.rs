@@ -497,7 +497,7 @@ async fn one_way_discards_pre_admission_deadline_security_and_admission_plans_wi
         processor,
         Arc::new(AdmissionController::new(AdmissionLimits::default())),
     );
-    let outcome = deadline_dispatcher
+    let one_way_result_on_expired_deadline = deadline_dispatcher
         .dispatch_embedded(
             &fixture.task_group,
             Principal::new("broker-proxy"),
@@ -506,7 +506,10 @@ async fn one_way_discards_pre_admission_deadline_security_and_admission_plans_wi
         )
         .await
         .expect("one-way pre-admission deadline");
-    assert!(matches!(outcome, EmbeddedDispatchResult::OneWay { .. }));
+    assert!(matches!(
+        one_way_result_on_expired_deadline,
+        EmbeddedDispatchResult::OneWay { .. }
+    ));
     assert_eq!(deadline_state.clones.load(Ordering::SeqCst), 0);
     assert!(deadline_state.observations.lock().expect("observation lock").is_empty());
 

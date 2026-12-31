@@ -15,8 +15,10 @@
 //! Per-queue Java V1 publication. The dispatcher owns the uploader and polls
 //! its deadline. Only an acknowledged CURRENT moves the durable watermark.
 
+pub mod handoff;
 mod index;
-mod multipart;
+pub(super) mod multipart;
+mod prepend;
 #[cfg(test)]
 mod tests;
 
@@ -146,6 +148,7 @@ pub struct ChunkUploader<B> {
     source_end: u64,
     batch: Batch,
     pending: Option<Sealed>,
+    staged: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
 }
 
 impl<B: CloudObjectBackend> ChunkUploader<B> {
@@ -198,6 +201,7 @@ impl<B: CloudObjectBackend> ChunkUploader<B> {
             log_start,
             batch: Batch::default(),
             pending: None,
+            staged: None,
         })
     }
 
@@ -227,10 +231,18 @@ impl<B: CloudObjectBackend> ChunkUploader<B> {
         self.batch.deadline
     }
 
+    /// Encoded bytes that wait for the next publication.
+    pub fn buffered_bytes(&self) -> usize {
+        self.batch.log.len() + self.batch.cq.len()
+    }
+
     fn check_owner(&self, ctx: &RequestContext) -> Result<(), UploadError> {
         if self.owner.state() != WriterState::Active || ctx.writer_epoch != self.publication().checkpoint().writer_epoch
         {
             return Err(MetadataError::Fenced.into());
+        }
+        if matches!(self.publication().deletion(), Some(super::format::DeletionV1::Sweep(_))) {
+            return Err(MetadataError::Conflict.into());
         }
         if self.base != self.publication().digest() {
             return Err(MetadataError::Conflict.into());
@@ -311,7 +323,15 @@ impl<B: CloudObjectBackend> ChunkUploader<B> {
             if self.batch.log.is_empty() {
                 return Ok(());
             }
+            // Keep staged objects pinned across cancellation and retries.
+            let staged = self
+                .owner
+                .store()
+                .uploads(self.publication().checkpoint().queue)
+                .try_read_owned()
+                .map_err(|_| MetadataError::Conflict)?;
             self.pending = Some(self.seal()?);
+            self.staged = Some(staged);
         }
         let batch = self.pending.as_ref().ok_or(UploadError::Position)?;
         let ctx = RequestContext {
@@ -339,6 +359,7 @@ impl<B: CloudObjectBackend> ChunkUploader<B> {
         self.base = published.digest();
         self.log_start = chunk.commit_log.end;
         self.pending = None;
+        self.staged = None;
         self.batch = Batch::default();
         Ok(())
     }
@@ -449,6 +470,14 @@ async fn compact<B: CloudObjectBackend>(
     ctx: &RequestContext,
     next: &mut QueueCheckpointV1,
 ) -> Result<(), UploadError> {
+    compact_with_backend(owner.store().backend(), ctx, next).await
+}
+
+async fn compact_with_backend<B: CloudObjectBackend>(
+    backend: &B,
+    ctx: &RequestContext,
+    next: &mut QueueCheckpointV1,
+) -> Result<(), UploadError> {
     while let Some(start) = next.manifests.len().checked_sub(ManifestPageV1::WIDTH) {
         let tail = &next.manifests[start..];
         let kind = tail[0].kind;
@@ -466,7 +495,7 @@ async fn compact<B: CloudObjectBackend>(
             level,
             children: tail.to_vec(),
         };
-        let entry = write_page(owner, ctx, &page).await?;
+        let entry = store_page(backend, ctx, &page).await?;
         next.manifests.truncate(start);
         next.manifests.push(entry);
     }
@@ -478,14 +507,20 @@ async fn write_page<B: CloudObjectBackend>(
     ctx: &RequestContext,
     page: &ManifestPageV1,
 ) -> Result<ObjectRef, UploadError> {
+    store_page(owner.store().backend(), ctx, page).await
+}
+
+async fn store_page<B: CloudObjectBackend>(
+    backend: &B,
+    ctx: &RequestContext,
+    page: &ManifestPageV1,
+) -> Result<ObjectRef, UploadError> {
     let bytes = Bytes::from(page.encode()?);
     let start = page.children.first().ok_or(UploadError::Position)?.start;
     let end = page.children.last().ok_or(UploadError::Position)?.end;
     let entry = ObjectRef::new(ObjectKind::ManifestPage(page.level), start, end, &bytes)?;
     let key = entry.key(page.queue, page.source_epoch);
-    owner
-        .store()
-        .backend()
+    backend
         .put_if_absent(&ctx.clone().with_checksum(entry.sha256), &key, bytes)
         .await?;
     Ok(entry)

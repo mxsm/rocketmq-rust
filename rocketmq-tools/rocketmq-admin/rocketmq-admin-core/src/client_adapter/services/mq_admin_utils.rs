@@ -210,43 +210,22 @@ impl MQAdminUtils {
             .map_err(crate::IntoCanonicalError::into_canonical_error)?;
         MQAdminUtils::check_if_master_alive(broker_config_map.keys().cloned().collect(), &client_metadata)?;
 
-        for broker in brokers_to_map_in {
-            let addr = client_metadata.find_master_broker_addr(broker);
-            if let Some(addr) = addr {
-                if let Some(config_mapping) = broker_config_map.get(broker) {
-                    if let Some(mapping_detail) = &config_mapping.topic_queue_mapping_detail {
-                        default_mq_admin_ext
-                            .create_static_topic(
-                                addr,
-                                topic.clone(),
-                                config_mapping.topic_config.clone(),
-                                mapping_detail.clone(),
-                                force,
-                            )
-                            .await
-                            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-                    }
-                }
-            }
-        }
+        let write_mapping = async |broker: &CheetahString, mapping: &TopicConfigAndQueueMapping| {
+            let Some(addr) = client_metadata.find_master_broker_addr(broker) else {
+                return Ok(());
+            };
+            let Some(detail) = &mapping.topic_queue_mapping_detail else {
+                return Ok(());
+            };
+            default_mq_admin_ext
+                .create_static_topic(addr, topic.clone(), mapping.topic_config.clone(), detail.clone(), force)
+                .await
+                .map_err(crate::IntoCanonicalError::into_canonical_error)
+        };
 
-        for broker in brokers_to_map_out {
-            let addr = client_metadata.find_master_broker_addr(broker);
-            if let Some(addr) = addr {
-                if let Some(config_mapping) = broker_config_map.get(broker) {
-                    if let Some(mapping_detail) = &config_mapping.topic_queue_mapping_detail {
-                        default_mq_admin_ext
-                            .create_static_topic(
-                                addr,
-                                topic.clone(),
-                                config_mapping.topic_config.clone(),
-                                mapping_detail.clone(),
-                                force,
-                            )
-                            .await
-                            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-                    }
-                }
+        for broker in brokers_to_map_in.iter().chain(brokers_to_map_out) {
+            if let Some(mapping) = broker_config_map.get(broker) {
+                write_mapping(broker, mapping).await?;
             }
         }
 
@@ -340,45 +319,17 @@ impl MQAdminUtils {
 
         // write to the new leader with logic offset
         for broker in brokers_to_map_in {
-            let addr = client_metadata.find_master_broker_addr(broker);
-            if let Some(addr) = addr {
-                if let Some(config_mapping) = broker_config_map.get(broker) {
-                    if let Some(mapping_detail) = &config_mapping.topic_queue_mapping_detail {
-                        default_mq_admin_ext
-                            .create_static_topic(
-                                addr,
-                                topic.clone(),
-                                config_mapping.topic_config.clone(),
-                                mapping_detail.clone(),
-                                force,
-                            )
-                            .await
-                            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-                    }
-                }
+            if let Some(mapping) = broker_config_map.get(broker) {
+                write_mapping(broker, mapping).await?;
             }
         }
 
         // write the non-target brokers
-        for (broker, config_mapping) in broker_config_map.iter() {
+        for (broker, mapping) in broker_config_map.iter() {
             if brokers_to_map_in.contains(broker) || brokers_to_map_out.contains(broker) {
                 continue;
             }
-            let addr = client_metadata.find_master_broker_addr(broker);
-            if let Some(addr) = addr {
-                if let Some(mapping_detail) = &config_mapping.topic_queue_mapping_detail {
-                    default_mq_admin_ext
-                        .create_static_topic(
-                            addr,
-                            topic.clone(),
-                            config_mapping.topic_config.clone(),
-                            mapping_detail.clone(),
-                            force,
-                        )
-                        .await
-                        .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-                }
-            }
+            write_mapping(broker, mapping).await?;
         }
 
         Ok(())

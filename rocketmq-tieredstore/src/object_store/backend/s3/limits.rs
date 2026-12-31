@@ -21,9 +21,10 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
-use super::{Call, CloudStoreError, Kind};
+use super::{Call, CloudStoreError, Kind, ObjectStorageMetrics};
 
 pub(super) struct Limits {
+    pub(super) metrics: ObjectStorageMetrics,
     maximum: usize,
     max_bytes: usize,
     window: Mutex<Window>,
@@ -59,6 +60,7 @@ impl Limits {
 
     pub(super) fn new(maximum: usize, max_bytes: usize) -> Self {
         Self {
+            metrics: ObjectStorageMetrics::default(),
             maximum,
             max_bytes,
             window: Mutex::new(Window {
@@ -98,7 +100,9 @@ impl Limits {
     ) -> Result<T, CloudStoreError> {
         let _permit = self.acquire(call, bytes).await?;
         call.check_budget()?;
+        let mut attempt = self.metrics.begin(call.operation, bytes);
         let result = request.await;
+        attempt.finish(result.as_ref().err().map(|error| error.kind));
         let mut window = self.window.lock();
         if matches!(&result, Err(e) if e.kind == Kind::Throttled) {
             window.slots = (window.slots / 2).max(1);
@@ -138,6 +142,8 @@ impl Limits {
                 .retry_after
                 .unwrap_or_else(|| Duration::from_millis(rand::random_range(0..=cap)));
             tokio::time::sleep(delay).await;
+            call.check_budget()?;
+            self.metrics.retry();
         }
         self.once(call, bytes, attempt()).await
     }
@@ -162,6 +168,8 @@ mod tests {
             .await;
         assert_eq!(result.unwrap_err().kind, Kind::Throttled);
         assert_eq!(attempts, 4);
+        let metrics = limits.metrics.snapshot();
+        assert_eq!((metrics.retries, metrics.throttled), (3, 4));
         assert_eq!(limits.window.lock().slots, 1);
         assert_eq!(
             limits
@@ -187,5 +195,8 @@ mod tests {
         }
         assert_eq!(limits.window.lock().bytes, 0);
         assert_eq!(limits.window.lock().active, 0);
+        let sample = limits.metrics.snapshot();
+        assert_eq!(sample.inflight_bytes, 0);
+        assert_eq!(sample.requests[Operation::GetRange as usize].failures, 5);
     }
 }

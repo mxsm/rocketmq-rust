@@ -343,10 +343,12 @@ impl NativeDueBatch {
         self.deliveries.is_empty()
     }
 
-    /// Writes the batch's messages through `writer`, at most `max_in_flight` at a time so the
-    /// CommitLog can merge them, and takes their outcomes in the lane's order. The first write
-    /// that stays stops further writes. Writes already in flight behind it may still land;
-    /// [`NativeTimerEngine::settle`] keeps those from being written again.
+    /// Writes through `writer` with up to `max_in_flight` writes in flight so the
+    /// CommitLog can merge them. A limit of zero is treated as one.
+    ///
+    /// Results are consumed in lane order. A `Stays` result stops new writes.
+    /// Later writes already in flight may still land. [`NativeTimerEngine::settle`]
+    /// keeps those from being written again.
     pub(crate) async fn write(
         self,
         writer: &impl NativeTimerWriter,

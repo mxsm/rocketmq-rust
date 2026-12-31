@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **docs(protocol):** Clarify that `ResetOffsetBodyForC` is the reset-offset request body the broker pushes to consumers on the C++ path while the caller response uses `ResetOffsetBody` ([#16614](https://github.com/mxsm/rocketmq-rust/issues/16614)).
+- **refactor(transport):** Name the one-way dispatch result for an expired deadline in the embedded dispatcher test, so the trigger is visible at the assertion ([#16720](https://github.com/mxsm/rocketmq-rust/issues/16720)).
+- **docs(store):** Clarify that `NativeDueBatch::write` treats a `max_in_flight` limit of zero as one, so the batch still makes progress ([#16662](https://github.com/mxsm/rocketmq-rust/issues/16662)).
+- **docs(store):** Clarify that `ConsumeQueueTrait::get_min_logic_offset` returns the minimum effective byte offset in consume-queue files (with `BatchConsumeQueue` returning `-1` when no valid record exists) and point callers to `Self::get_min_offset_in_queue` for the logical message offset ([#16613](https://github.com/mxsm/rocketmq-rust/issues/16613)).
 - **docs(store):** Document that `MappedFile::get_mapped_byte_buffer_access_count_since_last_swap` resets after a successful swap or forced cleanup of an expired retired generation, while stale cleanup leaves the count unchanged ([#16609](https://github.com/mxsm/rocketmq-rust/issues/16609)).
 - **docs(namesrv):** Clarify that `BrokerLiveTable::get_stale_version_brokers` returns every broker whose data version differs from the expected one, including newer versions ([#16545](https://github.com/mxsm/rocketmq-rust/issues/16545)).
 - **docs(store):** Clarify `HAService::join_master` behavior and `# Errors` conditions between `DefaultHAService` (returns `Ok(())` without modifying replication or logs) and `AutoSwitchHAService` ([#16522](https://github.com/mxsm/rocketmq-rust/issues/16522)).
@@ -263,6 +266,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(client):** Report the first broker error when every broker queried by the admin key or unique key lookup fails ([#16584](https://github.com/mxsm/rocketmq-rust/issues/16584)).
 - **fix(client):** Return the first broker error when every attempted message query fails instead of reporting that no messages matched ([#16501](https://github.com/mxsm/rocketmq-rust/issues/16501)).
 - **fix(client):** Catch unwinding panics from Push queue listeners so the shared rebalance task can continue ([#16471](https://github.com/mxsm/rocketmq-rust/issues/16471)).
+- **fix(client):** Refresh missing broker routes when Classic Pull and LitePull consumers query minimum or maximum queue offsets ([#16706](https://github.com/mxsm/rocketmq-rust/issues/16706)).
 - **fix(client):** Keep checking other LitePull topics for queue changes when one topic cannot be fetched ([#16600](https://github.com/mxsm/rocketmq-rust/issues/16600)).
 - **fix(client):** Reject invalid LitePull assignment filters before replacing the current tag expression ([#16446](https://github.com/mxsm/rocketmq-rust/issues/16446)).
 - **fix(client):** Retry a failed LitePull offset lookup before choosing a starting position for a queue without a stored offset ([#16080](https://github.com/mxsm/rocketmq-rust/issues/16080)).
@@ -283,6 +287,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(client):** Use the producer namespace for both the physical message ID lookup and the unique key fallback in `view_message` ([#16293](https://github.com/mxsm/rocketmq-rust/issues/16293)).
 - **fix(client):** Apply the producer namespace to the recall topic so the route lookup and broker request match the scheduled message ([#16161](https://github.com/mxsm/rocketmq-rust/issues/16161)).
 - **fix(client):** Keep the producer's VIP channel setting when an asynchronous send retries on a different broker ([#16552](https://github.com/mxsm/rocketmq-rust/issues/16552)).
+- **fix(client):** Continue notifying expired requests when a producer timeout callback panics and unwinds ([#16702](https://github.com/mxsm/rocketmq-rust/issues/16702)).
 - **fix(client):** Enforce the producer message size limit on requests sent to an explicit queue, with or without a callback ([#16580](https://github.com/mxsm/rocketmq-rust/issues/16580)).
 - **fix(client):** Reject explicit producer batches containing reply messages. Send each reply individually ([#16604](https://github.com/mxsm/rocketmq-rust/issues/16604)).
 - **fix(client):** Validate batch members before selecting a queue in the default-timeout producer send methods ([#16497](https://github.com/mxsm/rocketmq-rust/issues/16497)).

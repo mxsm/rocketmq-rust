@@ -26,11 +26,13 @@ use super::backend::{
     confirm_multipart, CloudObjectBackend, CloudStoreErrorKind as Kind, MultipartUpload, ObjectVersion, RequestContext,
     UploadedPart,
 };
+use super::format::DeletionV1;
 use super::metadata::{MetadataError, ObjectMetadataStore, Publication, TieredRemoteMetadataStore};
 use super::{Digest, FormatError, QueueCheckpointV1};
 
 /// Create once per tiered service start. Reuse across that service's queues,
-/// never across restarts. A new writer needs a higher controller epoch.
+/// never across restarts. Another Broker needs a higher controller epoch. The
+/// next process of the same store continues the term, see [`WriterIdentity`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriterId(Digest);
 
@@ -43,6 +45,9 @@ impl WriterId {
         self.0
     }
 }
+
+mod identity;
+pub use identity::WriterIdentity;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriterState {
@@ -74,15 +79,16 @@ impl<B: CloudObjectBackend> WriterSession<B> {
         writer: WriterId,
         initial: &QueueCheckpointV1,
     ) -> Result<Self, MetadataError> {
-        Self::acquire_checked(store, ctx, writer, initial, |_| true).await
+        Self::acquire_checked(store, ctx, &writer.into(), initial, |_| true).await
     }
 
     /// Run the compatibility check on exactly the generation used for CAS.
     /// A misconfigured standby must never displace a healthy primary.
+    /// An earlier process of the same store is replaced within its term.
     pub(crate) async fn acquire_checked(
         store: &ObjectMetadataStore<B>,
         ctx: &RequestContext,
-        writer: WriterId,
+        writer: &WriterIdentity,
         initial: &QueueCheckpointV1,
         compatible: impl FnOnce(&QueueCheckpointV1) -> bool + Send,
     ) -> Result<Self, MetadataError> {
@@ -96,12 +102,14 @@ impl<B: CloudObjectBackend> WriterSession<B> {
                 if !compatible(active) {
                     return Err(MetadataError::Invalid(FormatError::Conflict));
                 }
+                let owned = writer.id().digest() == active.writer_id;
                 if ctx.writer_epoch < active.writer_epoch
-                    || (ctx.writer_epoch == active.writer_epoch && writer.digest() != active.writer_id)
+                    || (ctx.writer_epoch == active.writer_epoch && !owned && !writer.was(active.writer_id))
                 {
+                    store.backend().record_event(super::backend::ObjectStoreEvent::Fenced);
                     return Err(MetadataError::Fenced);
                 }
-                if ctx.writer_epoch == active.writer_epoch {
+                if ctx.writer_epoch == active.writer_epoch && owned {
                     // Reconciliation after an indeterminate acquisition uses
                     // the published token and does not issue another write.
                     return Ok(Self {
@@ -119,10 +127,10 @@ impl<B: CloudObjectBackend> WriterSession<B> {
                 initial.clone()
             }
         };
-        proposal.writer_id = writer.digest();
+        proposal.writer_id = writer.id().digest();
         proposal.writer_epoch = ctx.writer_epoch;
         proposal.created_at_ms = initial.created_at_ms;
-        let publication = store.publish(ctx, prior.as_ref(), &proposal).await?;
+        let publication = store.publish_unchecked(ctx, prior.as_ref(), &proposal).await?;
         Ok(Self {
             store: store.clone(),
             publication,
@@ -135,7 +143,12 @@ impl<B: CloudObjectBackend> WriterSession<B> {
     }
 
     pub fn fence(&mut self) {
-        self.state = WriterState::Fenced;
+        if self.state != WriterState::Fenced {
+            self.store
+                .backend()
+                .record_event(super::backend::ObjectStoreEvent::Fenced);
+            self.state = WriterState::Fenced;
+        }
     }
 
     pub fn publication(&self) -> &Publication {
@@ -222,6 +235,7 @@ impl<B: CloudObjectBackend> WriterSession<B> {
         if source_epoch <= next.source_epoch {
             return Err(MetadataError::Invalid(FormatError::InvalidIdentity));
         }
+        next.coverage = None;
         next.source_epoch = source_epoch;
         next.min_queue_offset = first_queue_offset;
         next.visible_queue_offset = first_queue_offset;
@@ -230,6 +244,26 @@ impl<B: CloudObjectBackend> WriterSession<B> {
         next.index_generation = None;
         next.index_visible_queue_offset = 0;
         self.commit(ctx, &next).await
+    }
+
+    pub(super) async fn commit_deletion(
+        &mut self,
+        ctx: &RequestContext,
+        next: &QueueCheckpointV1,
+        deletion: Option<DeletionV1>,
+    ) -> Result<(), MetadataError> {
+        self.check_term(ctx)?;
+        let current = self.publication.checkpoint();
+        if next.queue != current.queue
+            || next.source_epoch != current.source_epoch
+            || next.writer_epoch != current.writer_epoch
+            || next.writer_id != current.writer_id
+        {
+            return Err(MetadataError::Fenced);
+        }
+        let result = self.store.swap(ctx, Some(&self.publication), next, deletion).await;
+        self.publication = self.observe(result)?;
+        Ok(())
     }
 
     async fn commit(&mut self, ctx: &RequestContext, next: &QueueCheckpointV1) -> Result<&Publication, MetadataError> {

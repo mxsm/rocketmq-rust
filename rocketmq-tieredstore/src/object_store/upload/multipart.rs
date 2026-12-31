@@ -53,6 +53,8 @@ impl Journal {
 }
 
 const MAX_JOURNAL: u64 = 16 * 1024;
+/// Time to close a failed session, also after the deadline of its request.
+const ABORT_TIME: Duration = Duration::from_secs(1);
 
 async fn existing<B: CloudObjectBackend>(
     backend: &B,
@@ -91,19 +93,9 @@ async fn abort_previous<B: CloudObjectBackend>(
     key: &str,
     object: ObjectRef,
 ) -> Result<(), UploadError> {
-    let head = match backend.head(ctx, journal).await {
-        Err(error) if error.kind == Kind::NotFound => return Ok(()),
-        result => result?,
+    let Some(old) = read_journal(backend, ctx, journal).await? else {
+        return Ok(());
     };
-    if head.size > MAX_JOURNAL {
-        return Err(MetadataError::Corrupt(FormatError::TooLarge).into());
-    }
-    let bytes = backend.get_range(ctx, journal, 0..head.size).await?;
-    if head.checksum.is_some_and(|hash| hash != Digest::of(&bytes)) {
-        return Err(MetadataError::Corrupt(FormatError::DigestMismatch).into());
-    }
-    let old: Journal =
-        serde_json::from_slice(&bytes).map_err(|_| MetadataError::Corrupt(FormatError::InvalidEncoding))?;
     if old.key != key
         || old.checksum != object.sha256
         || old.size != object.size
@@ -111,8 +103,21 @@ async fn abort_previous<B: CloudObjectBackend>(
     {
         return Err(MetadataError::Corrupt(FormatError::WrongObject).into());
     }
-    backend.abort_multipart(ctx, &old.into_upload()).await?;
+    backend.abort_multipart(ctx, &old).await?;
     clear(backend, ctx, journal).await
+}
+
+/// A backend keeps few sessions open. The next attempt can have another chunk
+/// boundary and thus another key, so nobody else would close this session.
+async fn discard<B: CloudObjectBackend>(backend: &B, parent: &RequestContext, upload: &MultipartUpload) {
+    let ctx = RequestContext {
+        deadline: parent.deadline.max(Instant::now() + ABORT_TIME),
+        expected_checksum: None,
+        ..parent.clone()
+    };
+    if let Err(error) = backend.abort_multipart(&ctx, upload).await {
+        tracing::warn!(%error, "failed tiered upload session could not be aborted");
+    }
 }
 
 pub(super) async fn put<B: CloudObjectBackend>(
@@ -168,18 +173,48 @@ pub(super) async fn put<B: CloudObjectBackend>(
     if let Err(error) = backend.put_if_absent(ctx, &journal, record.into()).await {
         // No part was sent yet. A timed out create can also leave a journal
         // whose handle is safe for the next replay to abort again.
-        let _ = backend.abort_multipart(ctx, &upload).await;
+        discard(&backend, ctx, &upload).await;
         return Err(error.into());
     }
-    let mut receipts = Vec::new();
-    for (part, offset) in (0..bytes.len()).step_by(chunk).enumerate() {
-        let data = bytes.slice(offset..bytes.len().min(offset.saturating_add(chunk)));
-        let receipt = backend.upload_part(ctx, &upload, part as u32 + 1, data).await?;
-        receipts.push(receipt);
+    let sent: Result<(), UploadError> = async {
+        let mut receipts = Vec::new();
+        for (part, offset) in (0..bytes.len()).step_by(chunk).enumerate() {
+            let data = bytes.slice(offset..bytes.len().min(offset.saturating_add(chunk)));
+            let receipt = backend.upload_part(ctx, &upload, part as u32 + 1, data).await?;
+            receipts.push(receipt);
+        }
+        owner.complete_multipart(ctx, &upload, &receipts).await?;
+        Ok(())
     }
-    owner.complete_multipart(ctx, &upload, &receipts).await?;
+    .await;
+    if let Err(error) = sent {
+        // Keep the journal. An abort without a result is tried again from it.
+        discard(&backend, ctx, &upload).await;
+        return Err(error);
+    }
     if !existing(&backend, ctx, key, object).await? {
         return Err(MetadataError::MissingObject.into());
     }
     clear(&backend, ctx, &journal).await
+}
+
+pub(in crate::object_store) async fn read_journal<B: CloudObjectBackend>(
+    backend: &B,
+    ctx: &RequestContext,
+    journal: &str,
+) -> Result<Option<MultipartUpload>, MetadataError> {
+    let head = match backend.head(ctx, journal).await {
+        Err(error) if error.kind == Kind::NotFound => return Ok(None),
+        result => result?,
+    };
+    if head.size > MAX_JOURNAL {
+        return Err(MetadataError::Corrupt(FormatError::TooLarge));
+    }
+    let bytes = backend.get_range(ctx, journal, 0..head.size).await?;
+    if head.checksum.is_some_and(|hash| hash != Digest::of(&bytes)) {
+        return Err(MetadataError::Corrupt(FormatError::DigestMismatch));
+    }
+    let old: Journal =
+        serde_json::from_slice(&bytes).map_err(|_| MetadataError::Corrupt(FormatError::InvalidEncoding))?;
+    Ok(Some(old.into_upload()))
 }

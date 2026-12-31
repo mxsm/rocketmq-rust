@@ -52,6 +52,7 @@ pub enum Fault {
 pub struct MemoryObjectBackend {
     state: Arc<AsyncMutex<State>>,
     faults: Arc<Mutex<VecDeque<Injection>>>,
+    latency: Arc<Mutex<Duration>>,
 }
 
 struct Injection {
@@ -131,6 +132,16 @@ impl MemoryObjectBackend {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) async fn open_uploads(&self) -> usize {
+        self.state.lock().await.uploads.len()
+    }
+
+    /// Delay every following request. Clones share the setting.
+    pub fn set_latency(&self, latency: Duration) {
+        *self.latency.lock() = latency;
+    }
+
     /// Match only the given object key, or the given prefix for a listing.
     pub fn inject_for_key(&self, operation: Operation, key: &str, fault: Fault) {
         self.faults.lock().push_back(Injection {
@@ -149,6 +160,10 @@ impl MemoryObjectBackend {
     ) -> Result<T, CloudStoreError> {
         let call = Call::new(ctx, "memory", operation, key);
         call.run(async {
+            let latency = *self.latency.lock();
+            if !latency.is_zero() {
+                tokio::time::sleep(latency).await;
+            }
             let fault = {
                 let mut faults = self.faults.lock();
                 let index = faults.iter().position(|item| {

@@ -47,6 +47,7 @@ fast-load = ["rocketmq-store-local/fast-load"]
 # Uses sequential work in the optimized loader when fast-load is absent.
 safe-load = ["rocketmq-store-local/safe-load"]
 tieredstore = ["dep:rocketmq-tieredstore"]
+tiered-s3 = ["tieredstore", "rocketmq-tieredstore/tiered-s3"]
 observability = [
   "rocketmq-observability/otel-metrics",
   "rocketmq-store-local/observability",
