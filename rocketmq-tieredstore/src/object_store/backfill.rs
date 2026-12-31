@@ -21,7 +21,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use super::mirror::{MirrorError, RemoteProgress};
+use super::mirror::{MirrorError, RemoteProgress, COPY_WINDOW};
 use super::DataScope;
 use crate::dispatcher::local_source::{LocalCqUnit, LocalMessage, LocalQueueRange, LocalQueueSource};
 use serde::{Deserialize, Serialize};
@@ -300,6 +300,9 @@ pub(crate) struct ByteBudget {
     live: Credit,
     history: Credit,
     first: Option<usize>,
+    /// Live credit left for the current lane, and whether it copied anything.
+    turn: usize,
+    started: bool,
 }
 
 impl ByteBudget {
@@ -313,6 +316,14 @@ impl ByteBudget {
             self.replenish(bytes);
             self.first = Some(self.first.map_or(0, |n| (n + 1) % count));
         }
+        // One lane with a long backlog must not use up the credit of the lanes
+        // behind it. What it leaves adds up to the full rate over the rounds.
+        self.turn = if count == 1 {
+            usize::MAX
+        } else {
+            self.live.available / 2
+        };
+        self.started = false;
         Ok((self.first.unwrap_or_default() + slot) % count)
     }
 
@@ -322,7 +333,13 @@ impl ByteBudget {
         self.history.add(history, bytes);
     }
     pub(crate) fn live(&mut self, bytes: usize) -> bool {
-        self.live.take(bytes)
+        // A single record can be larger than the share of its lane.
+        if (self.started && bytes > self.turn) || !self.live.take(bytes) {
+            return false;
+        }
+        self.turn = self.turn.saturating_sub(bytes);
+        self.started = true;
+        true
     }
     pub(crate) fn history(&mut self, bytes: usize) -> bool {
         self.history.take(bytes)
@@ -337,7 +354,7 @@ pub(crate) fn previous_batch(
     range: Range<u64>,
     budget: &mut ByteBudget,
 ) -> Result<Vec<LocalMessage>, MirrorError> {
-    let from = range.end.saturating_sub(256).max(range.start);
+    let from = range.end.saturating_sub(COPY_WINDOW as u64).max(range.start);
     let mut cursor = from;
     let mut units = Vec::new();
     while cursor < range.end {

@@ -192,7 +192,11 @@ async fn first_activation_freezes_the_durable_tail_and_pins_history() {
         "east",
         "a",
         config(1, Backfill::LocalRetained),
-        ChunkConfig::default(),
+        ChunkConfig {
+            // One window of history fills a chunk.
+            target_size: 256 * 128,
+            ..Default::default()
+        },
     )
     .unwrap();
     mirror.pump(&ctx(1), &source, 0, 0).await.unwrap();
