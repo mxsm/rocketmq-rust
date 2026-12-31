@@ -492,10 +492,10 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
         }
     }
 
-    /// Starts the schedule message service.
-    ///
-    /// Initializes delay level tables, spawns delivery tasks for each level,
-    /// and starts the periodic offset persistence task.
+    /// Starts delivery tasks for the delay levels already loaded into the service
+    /// and schedules periodic offset persistence. Load the delay levels before
+    /// calling this method. Starting an already running service succeeds without
+    /// creating another set of tasks.
     ///
     /// # Returns
     ///

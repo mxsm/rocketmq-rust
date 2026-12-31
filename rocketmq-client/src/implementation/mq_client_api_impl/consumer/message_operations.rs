@@ -78,30 +78,9 @@ impl MQClientAPIImpl {
 
         let request = self.create_request_command(RequestCode::GetMaxOffset, request_header);
 
-        let outcome = self
-            .remoting_client
-            .invoke_request(
-                Some(&mix_all::broker_vip_channel(
-                    self.client_config.vip_channel_enabled,
-                    addr,
-                )),
-                request,
-                timeout_millis,
-            )
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(consumer_request_error(
-                    "get_max_offset",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(consumer_request_error("get_max_offset", RetryInput::Contract(contract)));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_consumer_vip_request("get_max_offset", addr, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             let response_header = response.decode_command_custom_header::<GetMaxOffsetResponseHeader>()?;
             return Ok(response_header.offset);
@@ -133,30 +112,9 @@ impl MQClientAPIImpl {
 
         let request = self.create_request_command(RequestCode::GetMinOffset, request_header);
 
-        let outcome = self
-            .remoting_client
-            .invoke_request(
-                Some(&mix_all::broker_vip_channel(
-                    self.client_config.vip_channel_enabled,
-                    addr,
-                )),
-                request,
-                timeout_millis,
-            )
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(consumer_request_error(
-                    "get_min_offset",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(consumer_request_error("get_min_offset", RetryInput::Contract(contract)));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_consumer_vip_request("get_min_offset", addr, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             let response_header = response.decode_command_custom_header::<GetMinOffsetResponseHeader>()?;
             return Ok(response_header.offset);
@@ -188,33 +146,9 @@ impl MQClientAPIImpl {
 
         let request = self.create_request_command(RequestCode::GetEarliestMsgStoreTime, request_header);
 
-        let outcome = self
-            .remoting_client
-            .invoke_request(
-                Some(&mix_all::broker_vip_channel(
-                    self.client_config.vip_channel_enabled,
-                    addr,
-                )),
-                request,
-                timeout_millis,
-            )
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(consumer_request_error(
-                    "get_earliest_msg_store_time",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(consumer_request_error(
-                    "get_earliest_msg_store_time",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_consumer_vip_request("get_earliest_msg_store_time", addr, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             let response_header = response.decode_command_custom_header::<GetEarliestMsgStoretimeResponseHeader>()?;
             return Ok(response_header.timestamp);
@@ -236,11 +170,11 @@ impl MQClientAPIImpl {
             .await
     }
 
-    /// Searches for the queue offset whose store timestamp is closest to `timestamp`.
+    /// Requests a queue offset for the store timestamp `timestamp` using `boundary_type`.
     ///
-    /// When `boundary_type` is [`BoundaryType::Lower`], the returned offset is the earliest one
-    /// whose store timestamp is greater than or equal to `timestamp`.  When
-    /// [`BoundaryType::Upper`], the latest such offset is returned.
+    /// In a single-message consume queue, [`BoundaryType::Lower`] selects the first
+    /// exact match and [`BoundaryType::Upper`] the last. Between two timestamps,
+    /// `Lower` selects the following record and `Upper` the preceding record.
     ///
     /// Mirrors `MQClientAPIImpl.searchOffset` in the Java implementation.
     ///
@@ -283,33 +217,9 @@ impl MQClientAPIImpl {
             }),
         };
         let request = self.create_request_command(RequestCode::SearchOffsetByTimestamp, request_header);
-        let outcome = self
-            .remoting_client
-            .invoke_request(
-                Some(&mix_all::broker_vip_channel(
-                    self.client_config.vip_channel_enabled,
-                    addr,
-                )),
-                request,
-                timeout_millis,
-            )
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(consumer_request_error(
-                    "search_offset_by_timestamp",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(consumer_request_error(
-                    "search_offset_by_timestamp",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_consumer_vip_request("search_offset_by_timestamp", addr, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             let response_header = response.decode_command_custom_header::<SearchOffsetResponseHeader>()?;
             return Ok(response_header.offset);
@@ -351,33 +261,9 @@ impl MQClientAPIImpl {
         let request = self
             .create_remoting_command(RequestCode::SetMessageRequestMode)
             .set_body(body.encode()?);
-        let outcome = self
-            .remoting_client
-            .invoke_request(
-                Some(&mix_all::broker_vip_channel(
-                    self.client_config.vip_channel_enabled,
-                    broker_addr,
-                )),
-                request,
-                timeout_millis,
-            )
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(consumer_request_error(
-                    "set_message_request_mode",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(consumer_request_error(
-                    "set_message_request_mode",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .invoke_consumer_vip_request("set_message_request_mode", broker_addr, request, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) != ResponseCode::Success {
             return Err(mq_client_err!(
                 response.code(),

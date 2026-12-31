@@ -64,13 +64,11 @@ pub trait ConsumeQueueTrait: FileQueueLifeCycle {
         count: i32,
     ) -> Option<Box<dyn Iterator<Item = CqUnit> + Send + '_>>;
 
-    /// Get a CqUnit at a specified index
+    /// Returns the consume-queue unit covering the logical message offset `index`,
+    /// or `None` if no unit is found.
     ///
-    /// # Parameters
-    /// * `index` - The index to retrieve
-    ///
-    /// # Returns
-    /// The CqUnit at the specified index
+    /// For `BatchConsumeQueue`, the returned unit's `queue_offset` is the start
+    /// of the batch and can be less than `index`.
     fn get(&self, index: i64) -> Option<CqUnit>;
 
     /// Get a CqUnit and its store time at a specified index
@@ -155,13 +153,11 @@ pub trait ConsumeQueueTrait: FileQueueLifeCycle {
     /// The maximum physical offset pointing to the commit log
     fn get_max_physic_offset(&self) -> i64;
 
-    /// Get the minimum logical offset in the queue
+    /// Returns the minimum effective byte offset in the consume-queue files.
     ///
-    /// The CQ files may not be exactly consistent with the commit log;
-    /// there may be redundant data in the first CQ file.
-    ///
-    /// # Returns
-    /// The minimum effective position of the CQ file
+    /// This position includes the file's base offset and can skip obsolete entries
+    /// in the first file. `BatchConsumeQueue` can return `-1` if no valid record
+    /// is found. Use [`Self::get_min_offset_in_queue`] for the logical message offset.
     fn get_min_logic_offset(&self) -> i64;
 
     /// Get the consume queue type

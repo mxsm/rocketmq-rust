@@ -46,6 +46,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::client_adapter::security::rpc_hook_from_credentials;
+use crate::client_adapter::services::admin::admin_builder_with_credentials;
 use crate::client_adapter::services::admin::AdminBuilder;
 use crate::client_adapter::services::admin::ServiceAdminSession;
 use crate::client_adapter::services::errors;
@@ -85,18 +86,6 @@ fn builder_with_namesrv(namesrv_addr: Option<&str>) -> AdminBuilder {
     let builder = AdminBuilder::new();
     match namesrv_addr {
         Some(addr) => builder.namesrv_addr(addr),
-        None => builder,
-    }
-}
-
-fn admin_builder_with_credentials(
-    builder: AdminBuilder,
-    credentials: Option<crate::core::security::AdminCredentials>,
-    client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
-) -> AdminBuilder {
-    let builder = builder.client_runtime(client_runtime);
-    match credentials {
-        Some(hook) => builder.credentials(hook),
         None => builder,
     }
 }
@@ -1625,6 +1614,53 @@ impl MessageService {
         Ok(trace_views)
     }
 
+    async fn print_queue_offsets(
+        admin: &DefaultMQAdminExt,
+        broker_addr: &CheetahString,
+        mq: &MessageQueue,
+        begin_timestamp: Option<u64>,
+        end_timestamp: Option<u64>,
+    ) -> CanonicalResult<Range<i64>> {
+        let mut min_offset = admin
+            .min_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
+            .await
+            .map_err(|error| errors::broker_operation_failed_by("min_offset", error))?;
+        let mut max_offset = admin
+            .max_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
+            .await
+            .map_err(|error| errors::broker_operation_failed_by("max_offset", error))?;
+
+        if let Some(begin_timestamp) = begin_timestamp {
+            min_offset = admin
+                .search_offset(
+                    broker_addr.clone(),
+                    mq.topic().clone(),
+                    mq.queue_id(),
+                    begin_timestamp,
+                    PULL_TIMEOUT_MILLIS,
+                )
+                .await
+                .map_err(|error| errors::broker_operation_failed_by("search_begin_offset", error))?
+                as i64;
+        }
+
+        if let Some(end_timestamp) = end_timestamp {
+            max_offset = admin
+                .search_offset(
+                    broker_addr.clone(),
+                    mq.topic().clone(),
+                    mq.queue_id(),
+                    end_timestamp,
+                    PULL_TIMEOUT_MILLIS,
+                )
+                .await
+                .map_err(|error| errors::broker_operation_failed_by("search_end_offset", error))?
+                as i64;
+        }
+
+        Ok(min_offset..max_offset)
+    }
+
     pub async fn print_messages_by_request_with_credentials<F>(
         request: PrintMessagesRequest,
         credentials: Option<crate::core::security::AdminCredentials>,
@@ -1663,52 +1699,18 @@ impl MessageService {
         }
 
         for (mq, broker_addr) in message_queues {
-            let mut min_offset = admin
-                .min_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
-                .await
-                .map_err(|error| errors::broker_operation_failed_by("min_offset", error))?;
-
-            let mut max_offset = admin
-                .max_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
-                .await
-                .map_err(|error| errors::broker_operation_failed_by("max_offset", error))?;
-
-            if let Some(begin_timestamp) = request.begin_timestamp {
-                min_offset = admin
-                    .search_offset(
-                        broker_addr.clone(),
-                        request.topic.clone(),
-                        mq.queue_id(),
-                        begin_timestamp,
-                        PULL_TIMEOUT_MILLIS,
-                    )
-                    .await
-                    .map_err(|error| errors::broker_operation_failed_by("search_begin_offset", error))?
-                    as i64;
-            }
-
-            if let Some(end_timestamp) = request.end_timestamp {
-                max_offset = admin
-                    .search_offset(
-                        broker_addr.clone(),
-                        request.topic.clone(),
-                        mq.queue_id(),
-                        end_timestamp,
-                        PULL_TIMEOUT_MILLIS,
-                    )
-                    .await
-                    .map_err(|error| errors::broker_operation_failed_by("search_end_offset", error))?
-                    as i64;
-            }
+            let offsets =
+                Self::print_queue_offsets(admin, &broker_addr, &mq, request.begin_timestamp, request.end_timestamp)
+                    .await?;
 
             sink(MessagePullEvent::QueueRange {
                 mq: mq.clone(),
-                min_offset,
-                max_offset,
+                min_offset: offsets.start,
+                max_offset: offsets.end,
             })?;
 
-            let mut offset = min_offset;
-            'read_queue: while offset < max_offset {
+            let mut offset = offsets.start;
+            'read_queue: while offset < offsets.end {
                 let pull_result = admin
                     .pull_message_from_queue(
                         broker_addr.as_str(),
@@ -1793,47 +1795,13 @@ impl MessageService {
             .map_err(crate::IntoCanonicalError::into_canonical_error)?;
         let mq = MessageQueue::from_parts(request.topic.clone(), request.broker_name.clone(), request.queue_id);
 
-        let mut min_offset = admin
-            .min_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
-            .await
-            .map_err(|error| errors::broker_operation_failed_by("min_offset", error))?;
-        let mut max_offset = admin
-            .max_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
-            .await
-            .map_err(|error| errors::broker_operation_failed_by("max_offset", error))?;
-
-        if let Some(begin_timestamp) = request.begin_timestamp {
-            min_offset = admin
-                .search_offset(
-                    broker_addr.clone(),
-                    request.topic.clone(),
-                    request.queue_id,
-                    begin_timestamp,
-                    PULL_TIMEOUT_MILLIS,
-                )
-                .await
-                .map_err(|error| errors::broker_operation_failed_by("search_begin_offset", error))?
-                as i64;
-        }
-
-        if let Some(end_timestamp) = request.end_timestamp {
-            max_offset = admin
-                .search_offset(
-                    broker_addr.clone(),
-                    request.topic.clone(),
-                    request.queue_id,
-                    end_timestamp,
-                    PULL_TIMEOUT_MILLIS,
-                )
-                .await
-                .map_err(|error| errors::broker_operation_failed_by("search_end_offset", error))?
-                as i64;
-        }
+        let offsets =
+            Self::print_queue_offsets(admin, &broker_addr, &mq, request.begin_timestamp, request.end_timestamp).await?;
 
         let mut tag_cal_map: BTreeMap<String, i64> = BTreeMap::new();
-        let mut offset = min_offset;
+        let mut offset = offsets.start;
 
-        'read_queue: while offset < max_offset {
+        'read_queue: while offset < offsets.end {
             let pull_result = admin
                 .pull_message_from_queue(
                     broker_addr.as_str(),
@@ -1847,6 +1815,7 @@ impl MessageService {
 
             match pull_result {
                 Ok(result) => {
+                    let previous_offset = offset;
                     offset = result.next_begin_offset() as i64;
                     match *result.pull_status() {
                         PullStatus::Found => {
@@ -1869,6 +1838,7 @@ impl MessageService {
                                 }
                             }
                         }
+                        PullStatus::NoMatchedMsg if offset > previous_offset => continue,
                         PullStatus::NoMatchedMsg | PullStatus::NoNewMsg | PullStatus::OffsetIllegal => {
                             break 'read_queue;
                         }
@@ -2150,6 +2120,103 @@ mod tests {
     fn consume_request_requires_broker_before_queue() {
         let result = ConsumeMessagesRequest::try_new("topic", None, Some(0), None, None, None, None, 1);
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn print_queue_continues_past_a_filtered_batch_and_stops_without_progress() {
+        use crate::client_adapter::{ClientRuntime, ClientRuntimeConfig, TelemetryHandle};
+        use rocketmq_model::message::SystemKey;
+        use rocketmq_protocol::code::request_code::RequestCode;
+        use rocketmq_protocol::code::response_code::ResponseCode;
+        use rocketmq_protocol::protocol::RemotingCommand;
+        use rocketmq_runtime::RuntimeContext;
+        use tokio::net::TcpListener;
+
+        let owner = RuntimeContext::from_current("filtered-queue");
+        let runtime = ClientRuntime::try_new(
+            owner.service_context("client"),
+            ClientRuntimeConfig::default(),
+            TelemetryHandle::noop(),
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let route = serde_json::json!({
+            "brokerDatas":[{"brokerName":"a","cluster":"c","brokerAddrs":{"0":addr},"enableActingMaster":false}],
+            "queueDatas":[{"brokerName":"a","readQueueNums":1,"writeQueueNums":1,"perm":6,"topicSysFlag":0}],
+            "filterServerTable":{}
+        });
+        let mut pulls = Vec::new();
+        let respond = |request: &RemotingCommand| {
+            let mut reply = RemotingCommand::create_success_response_command();
+            match RequestCode::from(request.code()) {
+                RequestCode::GetRouteinfoByTopic => return reply.set_body(route.to_string()),
+                RequestCode::GetMinOffset => {
+                    reply.add_ext_field("offset", "0");
+                }
+                RequestCode::GetMaxOffset => {
+                    reply.add_ext_field("offset", "34");
+                }
+                RequestCode::PullMessage => {
+                    assert_eq!(request.ext_field("subscription"), Some("Paid"));
+                    let offset = request.ext_field("queueOffset").unwrap().parse::<i64>().unwrap();
+                    pulls.push(offset);
+                    assert!(pulls.len() <= 3);
+                    reply
+                        .add_ext_field("minOffset", "0")
+                        .add_ext_field("maxOffset", "34")
+                        .add_ext_field("suggestWhichBrokerId", "0")
+                        .add_ext_field("nextBeginOffset", if offset == 0 { "32" } else { "33" });
+                    if offset != 32 {
+                        return reply.set_code(ResponseCode::PullRetryImmediately);
+                    }
+                    let mut message = StoredMessage {
+                        topic: "Orders".into(),
+                        body: Some(Bytes::from_static(b"order")),
+                        ..Default::default()
+                    };
+                    message.meta.queue_offset = offset;
+                    message.properties.set(SystemKey::Tags, "Paid").unwrap();
+                    let mut body = bytes::BytesMut::new();
+                    rocketmq_protocol::message::frame::encode_frame(&message, &mut body).unwrap();
+                    return reply.set_body(body.freeze());
+                }
+                code => panic!("unexpected request {code:?}"),
+            }
+            reply
+        };
+        let request = PrintMessagesByQueueRequest::try_new("Orders", "a", 0, "Paid", None, None, true, true)
+            .unwrap()
+            .with_optional_namesrv_addr(Some(addr));
+        let mut admin = request
+            .admin_builder()
+            .client_runtime(runtime.clone())
+            .vip_channel_enabled(false)
+            .build_and_start()
+            .await
+            .unwrap();
+        let mut counts = Vec::new();
+        let mut printed = Vec::new();
+        let print = MessageService::print_messages_by_queue_with_admin(&admin, &request, |event| {
+            match event {
+                MessagePullEvent::Messages { messages, .. } => {
+                    printed.extend(messages.iter().map(StoredMessage::queue_offset))
+                }
+                MessagePullEvent::TagCounts(tags) => counts = tags,
+                MessagePullEvent::PullError { error } => panic!("{error}"),
+                _ => {}
+            }
+            Ok(())
+        });
+        tokio::select! {
+            _ = crate::test_server::serve(&listener, respond) => unreachable!(),
+            result = print => result.unwrap(),
+        }
+        admin.shutdown().await;
+        assert_eq!(pulls, [0, 32, 33]);
+        assert_eq!(printed, [32]);
+        assert_eq!(counts, [("Paid".to_string(), 1)]);
+        assert!(runtime.shutdown().await.is_healthy());
     }
 
     #[test]

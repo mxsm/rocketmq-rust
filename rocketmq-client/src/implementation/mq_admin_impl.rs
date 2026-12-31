@@ -348,15 +348,10 @@ impl MQAdminImpl {
         client: &MQClientInstance,
         mq: &MessageQueue,
     ) -> crate::ClientResult<(Arc<MQClientAPIImpl>, CheetahString)> {
-        let broker_name = client.get_broker_name_from_message_queue(mq).await;
-        let mut broker_addr = client.find_broker_address_in_publish(broker_name.as_ref());
-        if broker_addr.is_none() {
-            client.update_topic_route_info_from_name_server_topic(mq.topic()).await;
-            let broker_name = client.get_broker_name_from_message_queue(mq).await;
-            broker_addr = client.find_broker_address_in_publish(broker_name.as_ref());
-        }
-        let broker_addr =
-            broker_addr.ok_or_else(|| mq_client_err!(format!("The broker[{}] not exist", mq.broker_name())))?;
+        let broker_addr = client
+            .resolve_queue_master_address(mq)
+            .await
+            .ok_or_else(|| mq_client_err!(format!("The broker[{}] not exist", mq.broker_name())))?;
         let api = client
             .mq_client_api_impl
             .load_full()

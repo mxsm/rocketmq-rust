@@ -29,9 +29,10 @@ use crate::route_info::broker_addr_info::BrokerAddrInfo;
 /// filter servers. Filter servers are used for message filtering in RocketMQ.
 ///
 /// # Performance
-/// - Read operations: O(1) average with sharded locking
-/// - Write operations: O(1) average, per-entry lock
-/// - Concurrent access: DashMap sharding plus per-entry mutation guards
+/// - `contains` performs a key lookup in O(1) time on average. A successful
+///   `get` also copies the broker's server list in O(s) time for `s` servers.
+/// - `get_all_broker_addrs` visits every broker. `get_all` also copies all server lists.
+/// - `DashMap` synchronizes access by shard. Different keys can share a shard.
 #[derive(Clone)]
 pub struct FilterServerTable {
     inner: DashMap<Arc<BrokerAddrInfo>, Vec<CheetahString>>,

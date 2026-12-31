@@ -213,9 +213,11 @@ impl fmt::Debug for BrokerLiveInfo {
 /// timestamps and data versions. Uses DashMap for concurrent access.
 ///
 /// # Performance
-/// - Read operations: O(1) average with sharded locking
-/// - Write operations: O(1) average, per-entry lock
-/// - Heartbeat updates: atomic timestamp update for an existing broker
+/// - Looking up a broker by its full key takes O(1) time on average.
+///   `get_all` and `get_expired_brokers` scan the table.
+/// - Heartbeats update the timestamp atomically. With expiry indexing enabled,
+///   registrations and heartbeat updates also acquire the index mutex and
+///   update the deadline tree in O(log n) time for `n` indexed brokers.
 ///
 /// # Example
 /// ```no_run
@@ -543,15 +545,16 @@ impl BrokerLiveTable {
         self.expiry_index.clear();
     }
 
-    /// Get brokers with stale data versions
+    /// Finds brokers whose data version differs from `expected_version`.
     ///
-    /// Useful for detecting brokers that need configuration updates.
+    /// Both older and newer versions match, so the result alone does not show
+    /// which side needs an update.
     ///
     /// # Arguments
     /// * `expected_version` - Expected data version
     ///
     /// # Returns
-    /// Vector of broker address info with stale versions
+    /// Addresses of brokers whose data version differs from the expected one.
     pub fn get_stale_version_brokers(&self, expected_version: &DataVersion) -> Vec<Arc<BrokerAddrInfo>> {
         self.inner
             .iter()

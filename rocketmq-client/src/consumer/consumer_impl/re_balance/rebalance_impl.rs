@@ -403,30 +403,22 @@ where
                     return true;
                 }
                 Err(input) => {
-                    let action = RetryPolicy::decide(
-                        RetryContext {
-                            operation: RetryOperation::AssignmentQuery,
-                            idempotency: RetryIdempotency::Idempotent,
-                            attempt,
-                            max_attempts: TIMEOUT_CHECK_TIMES,
-                            remaining: deadline.remaining(),
-                            producer_retry_response_codes: None,
-                            retry_not_store_ok: false,
-                        },
-                        &input,
-                    );
-                    match action {
-                        RetryAction::Stop => {
+                    let retry_context = || RetryContext {
+                        operation: RetryOperation::AssignmentQuery,
+                        idempotency: RetryIdempotency::Idempotent,
+                        attempt,
+                        max_attempts: TIMEOUT_CHECK_TIMES,
+                        remaining: deadline.remaining(),
+                        producer_retry_response_codes: None,
+                        retry_not_store_ok: false,
+                    };
+                    match RetryPolicy::decide(retry_context(), &input) {
+                        RetryAction::Stop | RetryAction::SwitchBroker => {
                             log_assignment_failure(topic, attempt, &input);
                             self.topic_client_rebalance.insert(topic.clone(), topic.clone());
                             return false;
                         }
                         RetryAction::RetryNow => {}
-                        RetryAction::SwitchBroker => {
-                            log_assignment_failure(topic, attempt, &input);
-                            self.topic_client_rebalance.insert(topic.clone(), topic.clone());
-                            return false;
-                        }
                         RetryAction::RetryAfter(delay) => {
                             if tokio::time::timeout_at(deadline.instant(), tokio::time::sleep(delay))
                                 .await
@@ -438,60 +430,23 @@ where
                             }
                         }
                         RetryAction::RefreshRoute | RetryAction::RefreshLeader => {
-                            match client_instance.refresh_topic_route_info_once(topic, deadline).await {
-                                Ok(Some(_)) => {}
-                                Ok(None) => {
-                                    let refresh_input = RetryInput::RouteUnavailable;
-                                    let refresh_action = RetryPolicy::decide(
-                                        RetryContext {
-                                            operation: RetryOperation::AssignmentQuery,
-                                            idempotency: RetryIdempotency::Idempotent,
-                                            attempt,
-                                            max_attempts: TIMEOUT_CHECK_TIMES,
-                                            remaining: deadline.remaining(),
-                                            producer_retry_response_codes: None,
-                                            retry_not_store_ok: false,
-                                        },
-                                        &refresh_input,
-                                    );
-                                    if !apply_assignment_auxiliary_action(
-                                        topic,
-                                        attempt,
-                                        deadline,
-                                        refresh_action,
-                                        &refresh_input,
-                                    )
-                                    .await
-                                    {
-                                        self.topic_client_rebalance.insert(topic.clone(), topic.clone());
-                                        return false;
-                                    }
-                                }
-                                Err(refresh_input) => {
-                                    let refresh_action = RetryPolicy::decide(
-                                        RetryContext {
-                                            operation: RetryOperation::AssignmentQuery,
-                                            idempotency: RetryIdempotency::Idempotent,
-                                            attempt,
-                                            max_attempts: TIMEOUT_CHECK_TIMES,
-                                            remaining: deadline.remaining(),
-                                            producer_retry_response_codes: None,
-                                            retry_not_store_ok: false,
-                                        },
-                                        &refresh_input,
-                                    );
-                                    if !apply_assignment_auxiliary_action(
-                                        topic,
-                                        attempt,
-                                        deadline,
-                                        refresh_action,
-                                        &refresh_input,
-                                    )
-                                    .await
-                                    {
-                                        self.topic_client_rebalance.insert(topic.clone(), topic.clone());
-                                        return false;
-                                    }
+                            let refresh = client_instance
+                                .refresh_topic_route_info_once(topic, deadline)
+                                .await
+                                .and_then(|route| route.ok_or(RetryInput::RouteUnavailable));
+                            if let Err(refresh_input) = refresh {
+                                let refresh_action = RetryPolicy::decide(retry_context(), &refresh_input);
+                                if !apply_assignment_auxiliary_action(
+                                    topic,
+                                    attempt,
+                                    deadline,
+                                    refresh_action,
+                                    &refresh_input,
+                                )
+                                .await
+                                {
+                                    self.topic_client_rebalance.insert(topic.clone(), topic.clone());
+                                    return false;
                                 }
                             }
                         }

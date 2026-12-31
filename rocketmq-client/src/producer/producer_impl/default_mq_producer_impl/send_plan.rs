@@ -15,6 +15,7 @@
 use bytes::Bytes;
 use cheetah_string::CheetahText;
 use rocketmq_protocol::code::request_code::RequestCode;
+use rocketmq_protocol::code::response_code::ResponseCode;
 
 use super::*;
 
@@ -23,6 +24,7 @@ pub(crate) struct SendPlan {
     pub(crate) body: Bytes,
     pub(crate) request_code: RequestCode,
     pub(crate) result_namespace: Option<CheetahString>,
+    pub(crate) vip_channel_enabled: bool,
     topic: CheetahString,
     flag: i32,
     pub(super) sys_flag: i32,
@@ -100,6 +102,13 @@ impl DefaultMQProducerImpl {
                 }
                 for member in &batch.messages {
                     Validators::check_message(member, config)?;
+                    // A batch has one request code and cannot dispatch a member to the broker's reply processor.
+                    if member.property(MessageConst::PROPERTY_MESSAGE_TYPE) == Some(mix_all::REPLY_MESSAGE_FLAG) {
+                        return Err(mq_client_err!(
+                            ResponseCode::MessageIllegal,
+                            "Reply messages must be sent individually"
+                        ));
+                    }
                 }
                 Ok(())
             }
@@ -191,6 +200,8 @@ impl DefaultMQProducerImpl {
             body,
             request_code,
             topic: message.topic().clone(),
+            // The client retains its startup settings while the producer can change its VIP channel.
+            vip_channel_enabled: runtime.client_config.vip_channel_enabled,
             // A shared client may belong to a different producer. Keep this send's namespace across retries.
             result_namespace: namespace
                 .filter(|ns| !ns.is_empty())

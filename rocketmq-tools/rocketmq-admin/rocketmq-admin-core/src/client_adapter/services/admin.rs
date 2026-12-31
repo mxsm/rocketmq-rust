@@ -127,6 +127,18 @@ impl AdminBuilder {
     }
 }
 
+pub(super) fn admin_builder_with_credentials(
+    builder: AdminBuilder,
+    credentials: Option<AdminCredentials>,
+    client_runtime: Arc<ClientRuntime>,
+) -> AdminBuilder {
+    let builder = builder.client_runtime(client_runtime);
+    match credentials {
+        Some(credentials) => builder.credentials(credentials),
+        None => builder,
+    }
+}
+
 /// Private bridge for command services that still call SDK operations.
 ///
 /// The wrapper keeps the SDK handle inaccessible to external consumers while

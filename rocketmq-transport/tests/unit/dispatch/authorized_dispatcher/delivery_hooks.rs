@@ -181,11 +181,11 @@ async fn file_region_crosses_hooks_and_metric_projection_without_entering_the_ob
     let command = request(false);
     let (session, original) = harness.request_session(&command);
 
-    let outcome = dispatcher
+    let file_reply_submission = dispatcher
         .dispatch(&harness.authorized, session, harness.context(None), command, 256, None)
         .await
         .expect("dispatch file response");
-    assert!(matches!(outcome, DispatchSubmissionResult::Accepted));
+    assert!(matches!(file_reply_submission, DispatchSubmissionResult::Accepted));
     writer_barrier.wait_reached().await;
 
     assert_eq!(

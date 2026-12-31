@@ -32,7 +32,7 @@ use super::types::NamesrvConfigUpdateResult;
 use super::types::WritePermRequest;
 use super::types::WritePermResult;
 use super::types::WritePermResultEntry;
-use crate::client_adapter::services::admin::AdminBuilder;
+use crate::client_adapter::services::admin::admin_builder_with_credentials;
 
 /// NameServer operations service
 pub struct NameServerService;
@@ -402,18 +402,6 @@ impl NameServerService {
             .map_err(|error| {
                 crate::client_adapter::services::errors::admin_operation_failed_by("wipe_write_perm_of_broker", error)
             })
-    }
-}
-
-fn admin_builder_with_credentials(
-    builder: AdminBuilder,
-    credentials: Option<crate::core::security::AdminCredentials>,
-    client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
-) -> AdminBuilder {
-    let builder = builder.client_runtime(client_runtime);
-    match credentials {
-        Some(hook) => builder.credentials(hook),
-        None => builder,
     }
 }
 

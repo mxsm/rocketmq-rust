@@ -63,7 +63,7 @@ use super::types::CommitLogReadAheadResult;
 use super::types::CommitLogReadAheadSection;
 use super::types::ResetMasterFlushOffsetRequest;
 use super::types::SwitchTimerEngineRequest;
-use crate::client_adapter::services::admin::AdminBuilder;
+use crate::client_adapter::services::admin::admin_builder_with_credentials;
 use crate::client_adapter::services::admin::ServiceAdminSession;
 use crate::client_adapter::services::cluster::endpoint_key;
 use crate::client_adapter::services::errors;
@@ -1533,18 +1533,6 @@ async fn rollback_applied_updates(
 
 fn join_cheetah_strings(values: &[CheetahString]) -> String {
     values.iter().map(|value| value.as_str()).collect::<Vec<_>>().join(", ")
-}
-
-fn admin_builder_with_credentials(
-    builder: AdminBuilder,
-    credentials: Option<crate::core::security::AdminCredentials>,
-    client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
-) -> AdminBuilder {
-    let builder = builder.client_runtime(client_runtime);
-    match credentials {
-        Some(hook) => builder.credentials(hook),
-        None => builder,
-    }
 }
 
 #[cfg(test)]

@@ -208,6 +208,7 @@ Broker 运行时信息显示队列的当前状态，以及本次启动以来的�
 | 运行时信息键 | `event` | 含义 |
 | --- | --- | --- |
 | `tieredDispatchReady` | | 有队列阻塞时为 `false`。 |
+| `tieredObjectUnboundQueues` | | 主题缺少绑定、因此不会复制到对象存储的队列数。 |
 | `tieredBlockedQueues` | | 需要人工处理的队列数。 |
 | `tieredBackoffQueues` | | 等待下次重试的队列数。 |
 | `tieredDegradedQueues` | | 分层数据中有空洞的队列数。 |

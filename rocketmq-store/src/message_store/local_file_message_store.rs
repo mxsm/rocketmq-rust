@@ -1151,6 +1151,16 @@ impl MessageStoreEngine for LocalFileMessageStore {
     fn get_runtime_info(&self) -> HashMap<String, String> {
         // First get the base runtime info from the store stats service
         let mut result = self.store_stats_service.get_runtime_info();
+        #[cfg(feature = "tiered-s3")]
+        if let Some(value) = self
+            .tiered_store
+            .as_ref()
+            .and_then(|tier| tier.object_snapshot())
+            .and_then(|snapshot| serde_json::to_string(&snapshot).ok())
+        {
+            result.insert("tieredObjectStorageMetricsV1".to_owned(), value);
+        }
+
         if let Some(value) = self
             .store_progress
             .sample(self)
@@ -1628,6 +1638,12 @@ impl MessageStoreEngine for LocalFileMessageStore {
             result.insert("tieredStoreConfigured".to_string(), "true".to_string());
             let (ready, queues) = tiered_store.dispatch_status();
             result.insert("tieredDispatchReady".to_string(), ready.to_string());
+            if let Some(status) = tiered_store.object_status() {
+                result.insert(
+                    "tieredObjectUnboundQueues".to_string(),
+                    status.unbound_queues().to_string(),
+                );
+            }
             result.insert("tieredBlockedQueues".to_string(), queues.blocked.to_string());
             result.insert("tieredBackoffQueues".to_string(), queues.backoff.to_string());
             result.insert("tieredDegradedQueues".to_string(), queues.degraded.to_string());

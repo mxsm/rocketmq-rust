@@ -42,7 +42,9 @@ pub struct NotificationRequestHeader {
     #[header(required)]
     pub born_time: i64,
 
-    /// Indicates if the message is ordered; defaults to false.
+    /// Requests an ordered consumption check for this notification. Defaults to `false`.
+    /// When `order` is `true` and `attempt_id` is present, the broker checks whether
+    /// the queue is blocked before looking for available messages.
     #[serde(default)]
     #[header(default, default_semantic = "literal:false")]
     pub order: bool,

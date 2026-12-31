@@ -243,8 +243,8 @@ fn executor_with_limits(
     (runtime, controller, executor)
 }
 
-fn is_submitted(outcome: &DeferredResumeSubmissionResult) -> bool {
-    matches!(outcome, DeferredResumeSubmissionResult::Submitted(_))
+fn is_submitted(resume_submission_result: &DeferredResumeSubmissionResult) -> bool {
+    matches!(resume_submission_result, DeferredResumeSubmissionResult::Submitted(_))
 }
 
 #[test]
@@ -549,7 +549,7 @@ async fn processor_rejection_runs_inside_the_owned_task_and_releases_all_capacit
 }
 
 #[tokio::test]
-async fn operation_close_at_spawn_returns_the_exact_cell_and_source_free_cancelled_outcome() {
+async fn close_before_spawn_returns_original_cell_and_resume_finishes_cancelled() {
     let (_runtime, controller, executor) =
         executor_with_limits("deferred-resume-spawn-reject", AdmissionLimits::default());
     executor.close_resume_operation_before_spawn_for_test();

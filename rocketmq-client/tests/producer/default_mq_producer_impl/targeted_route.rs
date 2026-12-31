@@ -33,10 +33,10 @@ struct TargetedRouteFixture {
 
 impl TargetedRouteFixture {
     async fn start() -> Self {
-        Self::start_with_hook(None).await
+        Self::start_with_hook(None, false).await
     }
 
-    async fn start_with_hook(hook: Option<Arc<dyn SendMessageHook>>) -> Self {
+    async fn start_with_hook(hook: Option<Arc<dyn SendMessageHook>>, vip_channel_enabled: bool) -> Self {
         let server_runtime = RuntimeContext::from_current("targeted-producer-route-test");
         let processor = Arc::new(ProducerRoutePreparationProcessor::default());
         let server = SessionTransportServer::bind(
@@ -57,7 +57,7 @@ impl TargetedRouteFixture {
 
         let runtime = test_runtime();
         let config = ClientConfig {
-            vip_channel_enabled: false,
+            vip_channel_enabled,
             ..ClientConfig::default()
         };
         let instance = MQClientInstance::new_arc(
@@ -150,6 +150,42 @@ impl TargetedRouteFixture {
             .assert_no_task_leak()
             .unwrap();
     }
+}
+
+#[tokio::test]
+async fn explicit_batch_rejects_a_reply_member_but_single_reply_still_uses_the_reply_command() {
+    use rocketmq_protocol::code::request_code::RequestCode;
+
+    let fixture = TargetedRouteFixture::start().await;
+    let producer = fixture.namespaced_producer("reply-batch");
+    let mut request = Message::default();
+    request
+        .put_property(MessageConst::PROPERTY_CLUSTER, "ClusterA")
+        .unwrap();
+    let reply = crate::MessageUtil::create_reply_message(&request, b"answer").unwrap();
+    let queue = MessageQueue::from_parts(reply.topic().clone(), "broker-a", 2);
+    let ordinary = Message::builder()
+        .topic(reply.topic().clone())
+        .body_slice(b"ordinary")
+        .build_unchecked();
+    fixture.accept_send(2);
+    let error = producer
+        .send_batch_to_queue(vec![ordinary, reply.clone()], queue.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        client_exception(&error).response_code(),
+        ResponseCode::MessageIllegal.to_i32()
+    );
+    producer.send_to_queue(reply, queue).await.unwrap().unwrap();
+    let processor = fixture.processor.clone();
+    fixture.shutdown().await;
+    let requests = processor.send_requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(matches!(
+        RequestCode::from(requests[0].code()),
+        RequestCode::SendReplyMessage | RequestCode::SendReplyMessageV2
+    ));
 }
 
 #[tokio::test]
@@ -322,6 +358,93 @@ async fn query_message_distinguishes_broker_failures_from_a_miss() {
 }
 
 #[tokio::test]
+async fn query_message_returns_a_matching_result_when_another_broker_fails() {
+    use rocketmq_model::message::{StoredMessage, SystemKey};
+    use rocketmq_protocol::message::frame::encode_frame;
+    use rocketmq_protocol::protocol::header::query_message_response_header::QueryMessageResponseHeader;
+    use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+    use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
+    use rocketmq_protocol::protocol::RemotingSerializable;
+
+    let fixture = TargetedRouteFixture::start().await;
+    let mut producer = fixture.namespaced_producer("query-result-group");
+    let processor = &fixture.processor;
+    // Both brokers use the same loopback server, which replies in query order.
+    let addrs = HashMap::from([(mix_all::MASTER_ID, fixture.server.local_addr().to_string().into())]);
+    let route = TopicRouteData {
+        broker_datas: ["broker-a", "broker-b"]
+            .map(|name| BrokerData::new("cluster-a".into(), name.into(), addrs.clone(), None))
+            .into(),
+        ..Default::default()
+    };
+    let mut body = bytes::BytesMut::new();
+    let mut message = StoredMessage {
+        topic: "tenant%Orders".into(),
+        body: Some(bytes::Bytes::from_static(b"query-body")),
+        ..Default::default()
+    };
+    message.properties.set(SystemKey::Keys, "key").unwrap();
+    encode_frame(&message, &mut body).unwrap();
+    let mut success = RemotingCommand::create_success_response_command_with_header(QueryMessageResponseHeader {
+        index_last_update_timestamp: 42,
+        index_last_update_phyoffset: 0,
+    })
+    .set_body(body.freeze());
+    success.try_make_custom_header_to_net().unwrap();
+
+    let route_response = RemotingCommand::create_success_response_command().set_body(route.encode().unwrap());
+    *processor.responses.lock().unwrap() = vec![route_response].into();
+    processor.primary_responses.lock().unwrap().extend([
+        RemotingCommand::create_response_command_with_code(ResponseCode::SystemError),
+        success,
+    ]);
+
+    let result = producer
+        .query_message("Orders", "key", 32, 0, 1000)
+        .await
+        .expect("a matching result from one broker wins over another broker failing");
+    assert!(processor.primary_responses.lock().unwrap().is_empty());
+    assert_eq!(result.index_last_update_timestamp(), 42);
+    assert_eq!(result.message_list().len(), 1);
+    assert_eq!(result.message_list()[0].topic().as_str(), "tenant%Orders");
+    assert_eq!(result.message_list()[0].body().unwrap().as_ref(), b"query-body");
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn query_message_route_without_a_broker_address_sends_no_query() {
+    use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+    use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
+    use rocketmq_protocol::protocol::RemotingSerializable;
+
+    let fixture = TargetedRouteFixture::start().await;
+    let mut producer = fixture.namespaced_producer("query-empty-route-group");
+    let processor = &fixture.processor;
+    let route = TopicRouteData {
+        broker_datas: vec![BrokerData::new(
+            "cluster-a".into(),
+            "broker-a".into(),
+            HashMap::new(),
+            None,
+        )],
+        ..Default::default()
+    };
+    let route_response = RemotingCommand::create_success_response_command().set_body(route.encode().unwrap());
+    *processor.responses.lock().unwrap() = vec![route_response].into();
+
+    let error = producer
+        .query_message("Orders", "key", 32, 0, 1000)
+        .await
+        .expect_err("a route without a broker address cannot return a message");
+    assert_eq!(
+        client_exception(&error).response_code(),
+        ResponseCode::NoMessage.to_i32()
+    );
+    assert_eq!(processor.primary_sends.load(Ordering::SeqCst), 0);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn view_message_uses_the_producer_namespace_for_both_lookup_paths() {
     use rocketmq_model::utils::message_utils::build_message_id_cheetah;
     use rocketmq_protocol::code::request_code::RequestCode;
@@ -381,6 +504,38 @@ async fn recall_uses_the_producer_namespace_for_routing_and_the_broker_request()
         .unwrap();
     assert_eq!(header.topic().as_str(), "tenant%Orders");
     assert_eq!(processor.topics.lock().unwrap()[0], "tenant%Orders");
+}
+
+#[tokio::test]
+async fn targeted_requests_reject_oversized_messages_before_sending() {
+    let fixture = TargetedRouteFixture::start().await;
+    let mut producer = fixture.namespaced_producer("request-size");
+    producer.set_max_message_size(4);
+    fixture
+        .instance
+        .refresh_topic_route_info_once(&"tenant%Orders".into(), RequestDeadline::from_timeout_millis(2_000))
+        .await
+        .unwrap()
+        .unwrap();
+    let message = || {
+        Message::builder()
+            .topic("Orders")
+            .body_slice(b"12345")
+            .build_unchecked()
+    };
+    let queue = MessageQueue::from_parts("Orders", "broker-a", 2);
+    let direct = producer.request_to_queue(message(), queue.clone(), 2_000).await;
+    let callback = producer
+        .request_to_queue_with_callback(message(), queue, |_, _| {}, 2_000)
+        .await;
+    assert_eq!(fixture.processor.primary_sends.load(Ordering::SeqCst), 0);
+    for error in [direct.unwrap_err(), callback.unwrap_err()] {
+        assert_eq!(
+            client_exception(&error).response_code(),
+            ResponseCode::MessageIllegal.to_i32()
+        );
+    }
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -519,7 +674,9 @@ async fn async_retry_switches_the_serialized_route_before_delivering_to_the_seco
     use rocketmq_protocol::protocol::header::message_operation_header::TopicRequestHeaderTrait;
 
     let hook = Arc::new(RetryRouteHook::default());
-    let fixture = TargetedRouteFixture::start_with_hook(Some(hook.clone())).await;
+    let fixture = TargetedRouteFixture::start_with_hook(Some(hook.clone()), true).await;
+    // The client was started with VIP enabled, but both attempts must use the producer's current setting.
+    fixture.producer.set_send_message_with_vip_channel(false);
     let second_processor = Arc::new(ProducerRoutePreparationProcessor::default());
     let second_server = SessionTransportServer::bind(
         fixture.server_runtime.service_context("second-broker"),
@@ -791,6 +948,47 @@ async fn transaction_listener_sees_the_application_topic_with_a_namespace() {
             CheetahString::from("tenant%Orders")
         ]
     );
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stopped_producer_cannot_publish_requests_through_a_shared_client() {
+    let fixture = TargetedRouteFixture::start().await;
+    let mut stopped = fixture.namespaced_producer("stopped-request-peer");
+    stopped.shutdown_for_shared_factory().await;
+    let inner = stopped.default_mq_producer_impl().unwrap();
+    assert_eq!(inner.load_state(Ordering::SeqCst), ProducerState::Stopped);
+
+    let queue = MessageQueue::from_parts("Orders", "broker-a", 2);
+    let message = || {
+        Message::builder()
+            .topic("Orders")
+            .body_slice(b"request")
+            .build_unchecked()
+    };
+
+    let direct = stopped.request_to_queue(message(), queue.clone(), 750).await;
+    let callback = stopped
+        .request_to_queue_with_callback(message(), queue, |_, _| {}, 750)
+        .await;
+
+    for error in [direct.unwrap_err(), callback.unwrap_err()] {
+        assert!(
+            client_exception(&error)
+                .error_message()
+                .unwrap_or_default()
+                .contains("producer service state not OK"),
+            "both explicit-queue request paths must report the stopped producer state"
+        );
+    }
+    // The broker must receive neither request from the stopped producer.
+    assert_eq!(fixture.processor.primary_sends.load(Ordering::SeqCst), 0);
+    assert!(fixture.processor.send_requests.lock().unwrap().is_empty());
+
+    // A live peer on the same shared client keeps publishing.
+    fixture.accept_send(2);
+    fixture.send("broker-a", 2_000).await.unwrap().unwrap();
+    assert_eq!(fixture.processor.primary_sends.load(Ordering::SeqCst), 1);
     fixture.shutdown().await;
 }
 

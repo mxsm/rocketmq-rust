@@ -22,8 +22,8 @@ use rocketmq_client_rust::{ClientRuntime, DefaultMQAdminExt, TopicAdmin as _};
 use rocketmq_error::Result;
 use rocketmq_model::common::config::TopicConfig;
 
-use super::operations::admin_builder_with_credentials;
 use super::{TopicService, UpdateTopicRequest, UpdateTopicResult};
+use crate::client_adapter::services::admin::admin_builder_with_credentials;
 use crate::client_adapter::services::preview::{current_topic, read_brokers, ConfigPlanMode};
 use crate::client_adapter::services::BrokerPreview;
 use crate::core::security::AdminCredentials;

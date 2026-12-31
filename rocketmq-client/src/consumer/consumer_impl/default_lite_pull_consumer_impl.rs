@@ -30,6 +30,7 @@ use std::sync::Weak;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::base::validators::Validators;
 use crate::ClientError;
 use crate::ClientResult;
 use arc_swap::ArcSwap;
@@ -294,16 +295,14 @@ impl MessageQueueListener for LitePullRebalanceListener {
                 biased;
                 _ = shutdown_token.cancelled() => {},
                 _ = async move {
-                    if !consumer_impl.consumer_config_snapshot().classic_pull_manual_mode {
-                        if let Err(error) = consumer_impl
-                            .update_assign_queue_and_start_pull_task(topic.as_str(), &mq_all, &mq_assigned)
-                            .await
-                        {
-                            warn!(
-                                "LitePull rebalance assignment update failed. topic={}, error={}",
-                                topic, error
-                            );
-                        }
+                    if let Err(error) = consumer_impl
+                        .update_assign_queue_and_start_pull_task(topic.as_str(), &mq_all, &mq_assigned)
+                        .await
+                    {
+                        warn!(
+                            "LitePull rebalance assignment update failed. topic={}, error={}",
+                            topic, error
+                        );
                     }
 
                     let listener = user_listener.read().ok().and_then(|listener| listener.clone());
@@ -974,9 +973,7 @@ impl DefaultLitePullConsumerImpl {
     /// Validates configuration before starting.
     fn check_config(&self) -> ClientResult<()> {
         let config = self.consumer_config_snapshot();
-        if config.consumer_group.is_empty() {
-            return Err(crate::mq_client_err!("Consumer group cannot be empty"));
-        }
+        Validators::check_group(config.consumer_group.as_str())?;
 
         if config.consumer_group == mix_all::DEFAULT_CONSUMER_GROUP {
             return Err(crate::mq_client_err!(format!(
@@ -1132,6 +1129,11 @@ impl DefaultLitePullConsumerImpl {
         mq_all: &HashSet<MessageQueue>,
         mq_divided: &HashSet<MessageQueue>,
     ) -> ClientResult<()> {
+        // Both the listener and the subscription refresh reach here. Classic Pull fetches only on request.
+        if self.consumer_config.load().classic_pull_manual_mode {
+            return Ok(());
+        }
+
         // The listener and periodic sync can overlap. Keep replacement pulls behind
         // the previous update's task shutdown and cached-batch cleanup for this topic.
         let _update = self.assignment_registry.lock_topic_update(topic).await;
@@ -1543,13 +1545,17 @@ impl DefaultLitePullConsumerImpl {
             .cloned()
             .collect();
 
+        let mut first_error = None;
         for topic in topics {
-            let new_message_queues = self.fetch_message_queues(topic.clone()).await?;
-            self.notify_topic_message_queue_change_if_needed(&topic, new_message_queues)
-                .await;
+            match self.fetch_message_queues(topic.clone()).await {
+                Ok(queues) => self.notify_topic_message_queue_change_if_needed(&topic, queues).await,
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
         }
 
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 
     /// Shuts down the lite pull consumer gracefully.
@@ -3205,8 +3211,8 @@ impl DefaultLitePullConsumerImpl {
             .component_snapshot(&self.client_instance)
             .ok_or_else(|| crate::mq_client_err!("Client instance not initialized"))?;
 
-        let broker_result = client_instance
-            .find_broker_address_in_subscribe(message_queue.broker_name(), mix_all::MASTER_ID, true)
+        let broker_addr = client_instance
+            .resolve_queue_master_address(message_queue)
             .await
             .ok_or_else(|| {
                 crate::mq_client_err!(format!("Broker address not found for: {}", message_queue.broker_name()))
@@ -3216,7 +3222,7 @@ impl DefaultLitePullConsumerImpl {
             .mq_client_api_impl
             .load_full()
             .ok_or_else(|| crate::mq_client_err!("MQClientAPIImpl not initialized"))?
-            .get_max_offset(broker_result.broker_addr.as_str(), message_queue, 3000)
+            .get_max_offset(&broker_addr, message_queue, 3000)
             .await
     }
 
@@ -3227,8 +3233,8 @@ impl DefaultLitePullConsumerImpl {
             .component_snapshot(&self.client_instance)
             .ok_or_else(|| crate::mq_client_err!("Client instance not initialized"))?;
 
-        let broker_result = client_instance
-            .find_broker_address_in_subscribe(message_queue.broker_name(), mix_all::MASTER_ID, true)
+        let broker_addr = client_instance
+            .resolve_queue_master_address(message_queue)
             .await
             .ok_or_else(|| {
                 crate::mq_client_err!(format!("Broker address not found for: {}", message_queue.broker_name()))
@@ -3238,7 +3244,7 @@ impl DefaultLitePullConsumerImpl {
             .mq_client_api_impl
             .load_full()
             .ok_or_else(|| crate::mq_client_err!("MQClientAPIImpl not initialized"))?
-            .get_min_offset(broker_result.broker_addr.as_str(), message_queue, 3000)
+            .get_min_offset(&broker_addr, message_queue, 3000)
             .await
     }
 
@@ -4044,6 +4050,31 @@ mod tests {
     }
 
     #[test]
+    fn check_config_rejects_illegal_consumer_group_like_java_lite_pull() {
+        let too_long = "g".repeat(Validators::GROUP_MAX_LENGTH + 1);
+        for (group, reason) in [
+            ("", "group is blank"),
+            ("order.consumer", "contains illegal characters"),
+            (too_long.as_str(), "longer than group max length"),
+        ] {
+            let impl_ = DefaultLitePullConsumerImpl::new(
+                crate::runtime::test_client_runtime("lite-pull-impl-test"),
+                Arc::new(ClientConfig::default()),
+                Arc::new(LitePullConsumerConfig {
+                    consumer_group: CheetahString::from(group),
+                    ..Default::default()
+                }),
+            );
+
+            let error = impl_
+                .check_config()
+                .expect_err("Java LitePull validates the group name");
+
+            assert!(client_exception(&error).to_string().contains(reason), "{error}");
+        }
+    }
+
+    #[test]
     fn check_config_rejects_consumer_suspend_timeout_below_broker_suspend_like_java() {
         let impl_ = DefaultLitePullConsumerImpl::new(
             crate::runtime::test_client_runtime("lite-pull-impl-test"),
@@ -4663,6 +4694,75 @@ mod tests {
             .expect("valid local timestamp");
         assert_eq!(offset, 7);
         assert_eq!(sent, expected.to_string());
+    }
+
+    #[tokio::test]
+    async fn queue_offset_bounds_resolve_the_broker_without_prior_queue_discovery() {
+        use rocketmq_model::common::constant::PermName;
+        use rocketmq_protocol::code::request_code::RequestCode;
+        use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
+        use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+        use rocketmq_protocol::protocol::route::route_data_view::QueueData;
+        use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
+        use rocketmq_transport::test_support::Connection;
+
+        let mq = MessageQueue::from_parts("orders", "broker-a", 0);
+        for (operation, offset) in [(RequestCode::GetMinOffset, 3), (RequestCode::GetMaxOffset, 12)] {
+            let namesrv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let broker = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let consumer = test_consumer("queue-offset-bounds");
+            let config = ClientConfig {
+                namesrv_addr: Some(namesrv.local_addr().unwrap().to_string().into()),
+                vip_channel_enabled: false,
+                ..ClientConfig::default()
+            };
+            let (client, token) = consumer.client_pool.get_or_create(config, None).unwrap().into_parts();
+            client.get_mq_client_api_impl().unwrap().start().await.unwrap();
+            *consumer.client_instance.write().unwrap() = Some(client);
+            consumer.set_service_state(ServiceState::Running);
+
+            let serve = async {
+                let route = TopicRouteData {
+                    broker_datas: vec![BrokerData::new(
+                        "cluster".into(),
+                        "broker-a".into(),
+                        HashMap::from([(mix_all::MASTER_ID, broker.local_addr().unwrap().to_string().into())]),
+                        None,
+                    )],
+                    queue_datas: vec![QueueData::new("broker-a".into(), 1, 1, PermName::PERM_READ, 0)],
+                    ..Default::default()
+                };
+                let mut connection = Connection::new(namesrv.accept().await.unwrap().0);
+                let lookup = connection.receive_command().await.unwrap().unwrap();
+                assert_eq!(lookup.code(), RequestCode::GetRouteinfoByTopic.to_i32());
+                assert_eq!(lookup.ext_field("topic"), Some("orders"));
+                let reply = RemotingCommand::create_success_response_command()
+                    .set_opaque(lookup.opaque())
+                    .set_body(route.encode_standard_json().unwrap());
+                connection.send_command(reply).await.unwrap();
+
+                let mut connection = Connection::new(broker.accept().await.unwrap().0);
+                let request = connection.receive_command().await.unwrap().unwrap();
+                assert_eq!(request.code(), operation.to_i32());
+                assert_eq!(request.ext_field("topic"), Some("orders"));
+                assert_eq!(request.ext_field("queueId"), Some("0"));
+                let mut response = RemotingCommand::create_success_response_command().set_opaque(request.opaque());
+                response.add_ext_field("offset", offset.to_string());
+                connection.send_command(response).await.unwrap();
+                Ok(())
+            };
+            let query = async {
+                if operation == RequestCode::GetMinOffset {
+                    consumer.min_offset(&mq).await
+                } else {
+                    consumer.max_offset(&mq).await
+                }
+            };
+            let result = tokio::time::timeout(Duration::from_secs(5), async { tokio::try_join!(serve, query) }).await;
+            consumer.client_pool.release(token).await;
+            let (_, actual) = result.expect("offset lookup timed out").unwrap();
+            assert_eq!(actual, offset);
+        }
     }
 
     #[tokio::test]
@@ -5582,37 +5682,45 @@ mod tests {
             crate::runtime::test_client_runtime("classic-pull-rebalance-test"),
             Arc::new(ClientConfig::default()),
             Arc::new(LitePullConsumerConfig {
-                consumer_group: CheetahString::from_static_str("classic_pull_rebalance_group"),
                 classic_pull_manual_mode: true,
+                // Start at zero without querying the broker for the queue's maximum offset.
+                consume_from_where: ConsumeFromWhere::ConsumeFromFirstOffset,
                 ..Default::default()
             }),
         ));
         impl_.bind_self();
+        impl_
+            .set_consumer_group(CheetahString::from_static_str("classic_pull_rebalance_group"))
+            .unwrap();
+        impl_.set_message_model(MessageModel::Broadcasting);
+        impl_.set_offset_store(Some(Arc::new(OffsetStore::new_test()))).unwrap();
+        impl_.set_service_state(ServiceState::Running);
 
         let calls = Arc::new(AtomicUsize::new(0));
-        {
-            let mut user_listener = impl_
-                .user_message_queue_listener
-                .write()
-                .expect("user listener lock should not be poisoned");
-            *user_listener = Some(Arc::new(CountingMessageQueueListener { calls: calls.clone() }));
-        }
-
-        let listener = LitePullRebalanceListener {
-            consumer_impl: Arc::downgrade(&impl_),
-            user_listener: impl_.user_message_queue_listener.clone(),
-            task_tracker: impl_.rebalance_listener_tasks.clone(),
-            shutdown_token: impl_.rebalance_listener_shutdown.clone(),
-        };
+        impl_.set_message_queue_listener(Some(Arc::new(CountingMessageQueueListener { calls: calls.clone() })));
         let mq = MessageQueue::from_parts("topic-a", "broker-a", 0);
-        let all = HashSet::from([mq.clone()]);
-        listener.message_queue_changed("topic-a", &all, &all);
+        let topic = mq.topic().clone();
+        impl_.register_classic_pull_subscription(&topic).await.unwrap();
+        let queues = HashSet::from([mq]);
+        impl_.update_topic_subscribe_info(topic, &queues).await;
+        impl_
+            .update_topic_subscribe_info_when_subscription_changed()
+            .await
+            .unwrap();
 
         impl_.rebalance_listener_tasks.close();
         tokio::time::timeout(Duration::from_secs(1), impl_.rebalance_listener_tasks.wait())
             .await
             .expect("classic rebalance listener task should finish before timeout");
 
+        assert_eq!(
+            impl_
+                .rebalance_impl
+                .rebalance_impl_inner
+                .get_working_message_queue("topic-a")
+                .await,
+            queues
+        );
         assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
         assert!(
             impl_.assignment().await.is_empty(),
@@ -5680,6 +5788,7 @@ mod tests {
         );
     }
 
+    #[derive(Default)]
     struct CountingTopicMessageQueueChangeListener {
         calls: Arc<AtomicUsize>,
         last_topic: Arc<StdMutex<Option<String>>>,
@@ -5693,6 +5802,47 @@ mod tests {
             self.last_queue_count
                 .store(message_queues.len(), AtomicOrdering::SeqCst);
         }
+    }
+
+    #[tokio::test]
+    async fn topic_metadata_check_notifies_other_listeners_when_one_route_is_unreadable() {
+        use rocketmq_model::common::constant::PermName;
+        use rocketmq_protocol::protocol::route::route_data_view::QueueData;
+        use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
+
+        let consumer = test_consumer("lite-pull-topic-metadata");
+        let client = test_instance("lite-pull-topic-metadata");
+        *consumer.client_instance.write().unwrap() = Some(client.clone());
+        consumer.set_service_state(ServiceState::Running);
+        let listener = Arc::new(CountingTopicMessageQueueChangeListener::default());
+        let route = |queues, perm| TopicRouteData {
+            queue_datas: vec![QueueData::new("broker-a".into(), queues, queues, perm, 0)],
+            ..Default::default()
+        };
+        for topic in ["orders", "payments"] {
+            client
+                .topic_route_table
+                .insert(topic.into(), route(1, PermName::PERM_READ));
+            consumer
+                .register_topic_message_queue_change_listener(topic, listener.clone())
+                .await
+                .unwrap();
+        }
+
+        // Swap the failing topic so the test covers both traversal orders.
+        for (unreadable, changed) in [("orders", "payments"), ("payments", "orders")] {
+            client
+                .topic_route_table
+                .insert(unreadable.into(), route(1, PermName::PERM_WRITE));
+            client
+                .topic_route_table
+                .insert(changed.into(), route(2, PermName::PERM_READ));
+
+            assert!(consumer.fetch_topic_message_queues_and_compare().await.is_err());
+            assert_eq!(listener.last_topic.lock().unwrap().as_deref(), Some(changed));
+            assert_eq!(listener.last_queue_count.load(AtomicOrdering::SeqCst), 2);
+        }
+        assert_eq!(listener.calls.load(AtomicOrdering::SeqCst), 2);
     }
 
     #[tokio::test]

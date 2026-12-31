@@ -57,6 +57,11 @@ use crate::store_error::StoreError;
 use crate::store_error::StoreOperation;
 
 pub(crate) mod local_queue_source;
+#[cfg(any(test, feature = "tiered-s3"))]
+mod object_batch;
+mod object_mirror;
+#[cfg(feature = "tiered-s3")]
+mod object_reads;
 
 pub(crate) struct RoutedRead {
     pub(crate) result: GetMessageResult,
@@ -91,7 +96,9 @@ pub(crate) fn route_tiered_read(
     let local_max = local.max_offset();
     let committed = tiered.max_offset();
     let mut skipped_gap = false;
-    let mut result = if offset >= committed && offset >= local_min {
+    // The local CQ may be empty or only partially rebuilt. Only use its
+    // overflow correction when it reaches at least the committed tiered end.
+    let mut result = if offset >= committed && offset >= local_min && local_max >= committed {
         local
     } else if offset >= committed && offset < local_min && local_min < local_max {
         local.set_status(Some(GetMessageStatus::OffsetTooSmall));
@@ -113,9 +120,68 @@ pub(crate) fn route_tiered_read(
     RoutedRead { result, skipped_gap }
 }
 
+// Java CommitLogInputStream changes only PHYSICALOFFSET. Check all other
+// bytes and validate both frames before ignoring those eight bytes. Arbitrary
+// POSIX records and short or malformed frames still require exact equality.
+fn same_query_message(local: &[u8], remote: &[u8], object_topic: bool) -> bool {
+    use rocketmq_tieredstore::codec::JavaV1Codec;
+
+    local == remote
+        || (object_topic
+            && local.len() == remote.len()
+            && local.len() >= 36
+            && local[..28] == remote[..28]
+            && local[36..] == remote[36..]
+            && JavaV1Codec.validate_frame_without_copy(local).is_ok()
+            && JavaV1Codec.validate_frame_without_copy(remote).is_ok())
+}
+
+/// Preserve local index metadata for a mixed result. The decorator has
+/// already turned permitted object read fallbacks into Ok(None).
+pub(crate) fn merge_tiered_query(
+    local: &mut QueryMessageResult,
+    fetched: Result<Option<QueryMessageResult>, StoreError>,
+    limit: usize,
+    object_topic: bool,
+) -> Result<(), StoreError> {
+    let remote = match fetched {
+        Ok(Some(remote)) => remote,
+        Ok(None) => return Ok(()),
+        // Keep the existing best-effort behavior on POSIX-only topics.
+        Err(_) if !object_topic && !local.message_maped_list.is_empty() => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if local.message_maped_list.is_empty() {
+        *local = remote;
+        return Ok(());
+    }
+    for record in remote.message_maped_list {
+        if local.message_maped_list.len() >= limit {
+            break;
+        }
+        let Ok(frame) = record.try_get_buffer() else { continue };
+        if !local.message_maped_list.iter().any(|hit| {
+            hit.try_get_buffer()
+                .is_ok_and(|bytes| same_query_message(bytes, frame, object_topic))
+        }) {
+            local.add_message(record);
+        }
+    }
+    Ok(())
+}
+
 /// The last safe *physical* frontier. Even when every sampled queue had
 /// caught up, the next append can share the last segment of that sample.
 pub(crate) struct PullWalPin {
+    #[cfg(feature = "tiered-s3")]
+    reader: std::sync::OnceLock<object_reads::ObjectReads>,
+    mirror: std::sync::OnceLock<rocketmq_tieredstore::object_store::mirror::MirrorStatus>,
+    #[cfg(feature = "tiered-s3")]
+    backend: std::sync::OnceLock<
+        rocketmq_tieredstore::object_store::metadata::ObjectMetadataStore<
+            rocketmq_tieredstore::object_store::backend::s3::S3Backend,
+        >,
+    >,
     frontier: AtomicU64,
     segment_size: u64,
     log: CommitLogReadHandle,
@@ -137,6 +203,11 @@ impl PullWalPin {
         group: TaskGroup,
     ) -> Self {
         Self {
+            mirror: std::sync::OnceLock::new(),
+            #[cfg(feature = "tiered-s3")]
+            backend: std::sync::OnceLock::new(),
+            #[cfg(feature = "tiered-s3")]
+            reader: std::sync::OnceLock::new(),
             frontier: AtomicU64::new(u64::MAX),
             segment_size,
             log,
@@ -177,10 +248,18 @@ impl PullWalPin {
             .iter()
             .flat_map(|(topic, queues)| queues.keys().map(move |&id| (topic.clone(), id)))
             .collect();
+        if let Some(mirror) = self.mirror.get() {
+            mirror.observe_inventory(keys.iter().map(|(topic, id)| (topic.as_str(), *id)));
+        }
         for key in keys {
             let (name, id) = &key;
             let topic = name.as_str();
             let id = *id;
+            if let Some(mirror) = self.mirror.get() {
+                if let Some(offset) = mirror.protected_offset(self.source.as_ref(), topic, id) {
+                    safe = safe.min(offset as i64);
+                }
+            }
             if pull.watermarks().state(topic, id).is_none() {
                 continue;
             }
@@ -338,6 +417,7 @@ impl TieredStoreDecorator {
     }
 
     pub async fn start(&self) -> Result<(), StoreError> {
+        self.start_object_mirror().await?;
         self.store.start().await?;
         if let (Some(pin), Some(pull)) = (&self.pin, self.store.pull_dispatcher()) {
             pin.start(pull.clone()).await?;
@@ -364,6 +444,9 @@ impl TieredStoreDecorator {
 
     pub(crate) fn request_topic_deletion(&self, topic: &str, unused: bool) {
         if !unused || !self.topic_filter().should_skip(topic) {
+            if let Some(status) = self.object_status() {
+                status.retire(topic);
+            }
             self.store.request_topic_deletion(topic);
         }
     }
@@ -410,7 +493,7 @@ impl TieredStoreDecorator {
     /// Only the forced disk watermark may release tiered retention. Other
     /// owners (including timers) keep their own independent pins.
     pub(crate) fn cleanup_pin(&self, forced: bool) -> Option<u64> {
-        if forced {
+        if forced && self.store.config().object_storage.is_none() {
             warn!("forced CommitLog cleanup may leave gaps in tiered data");
             None
         } else {
@@ -449,13 +532,30 @@ impl TieredStoreDecorator {
     pub(crate) fn dispatch_status(&self) -> (bool, QueueSummary) {
         self.store.pull_dispatcher().map_or_else(Default::default, |pull| {
             let summary = pull.watermarks().summary();
-            (summary.blocked == 0, summary)
+            let ready = self.store.config().object_storage.is_none() || self.object_status().is_some_and(|s| s.ready());
+            (ready && summary.blocked == 0, summary)
         })
     }
 
     /// Returns whether read routing depends on whether local data is in the page cache.
     pub fn reads_by_local_page_cache_residency(&self) -> bool {
         self.store.config().storage_level == rocketmq_tieredstore::TieredStorageLevel::NotInMem
+    }
+
+    // A recovering Broker can have a nonempty local CQ behind the remote
+    // end. Avoid probing a known caught-up queue on every idle long poll.
+    pub(crate) fn may_have_object_suffix(&self, topic: &str, id: i32, local_end: i64) -> bool {
+        self.store
+            .config()
+            .object_storage
+            .as_ref()
+            .and_then(|config| config.topics.get(topic))
+            .is_some_and(|binding| id >= 0 && (id as u32) < binding.queues)
+            && self.permits_read(topic)
+            && self
+                .object_status()
+                .and_then(|s| s.progress(topic, id))
+                .is_none_or(|progress| progress.next > local_end.max(0) as u64)
     }
 
     pub fn should_try_get_message(&self, status: GetMessageStatus, local_residency: TieredLocalResidency) -> bool {
@@ -478,10 +578,32 @@ impl TieredStoreDecorator {
     }
 
     pub(crate) fn consume_queue_min_offset(&self, topic: &str, queue_id: i32) -> Option<i64> {
+        if !self.permits_read(topic) {
+            return None;
+        }
+        #[cfg(feature = "tiered-s3")]
+        if let Some(remote) = self.object_minimum(topic, queue_id) {
+            return Some(
+                self.store
+                    .consume_queue_min_offset(topic, queue_id)
+                    .map_or(remote, |local| local.min(remote)),
+            );
+        }
         self.store.consume_queue_min_offset(topic, queue_id)
     }
 
     pub(crate) fn earliest_message_timestamp(&self, topic: &str, queue_id: i32) -> Option<i64> {
+        if !self.permits_read(topic) {
+            return None;
+        }
+        #[cfg(feature = "tiered-s3")]
+        if let Some(remote) = self.object_earliest(topic, queue_id) {
+            return Some(
+                self.store
+                    .earliest_message_timestamp(topic, queue_id)
+                    .map_or(remote, |local| local.min(remote)),
+            );
+        }
         self.store.earliest_message_timestamp(topic, queue_id)
     }
 
@@ -510,14 +632,25 @@ impl TieredStoreDecorator {
         message_filter: Option<ArcMessageFilter>,
         local_available: bool,
     ) -> Result<Option<GetMessageResult>, StoreError> {
+        if !self.permits_read(topic) {
+            return Ok(None);
+        }
         let metrics = self.store.metrics();
         metrics.record_get_message_fallback(topic.as_str(), group.as_str());
-        match self
-            .store
-            .fetcher()
-            .get_message_for_group(group.as_str(), topic.to_string(), queue_id, offset, max_msg_nums)
+        let fetcher = self.store.fetcher();
+        let posix = || fetcher.get_message_for_group(group.as_str(), topic.to_string(), queue_id, offset, max_msg_nums);
+        #[cfg(feature = "tiered-s3")]
+        let (fetched, local_available) = match self
+            .object_messages(topic.as_str(), queue_id, offset, max_msg_nums)
             .await
         {
+            Ok(Some(batch)) => (Ok(batch), local_available),
+            Ok(None) => (posix().await, local_available),
+            Err(error) => (Err(error), self.allow_local_on_object_failure(local_available)),
+        };
+        #[cfg(not(feature = "tiered-s3"))]
+        let fetched = posix().await;
+        match fetched {
             Ok(fetched) => {
                 let result = Self::to_store_get_message_result(fetched, offset, max_total_msg_size, message_filter);
                 if result.status() == Some(GetMessageStatus::Found) {
@@ -550,18 +683,31 @@ impl TieredStoreDecorator {
         end_timestamp: i64,
         local_available: bool,
     ) -> Result<Option<QueryMessageResult>, StoreError> {
-        match self
-            .store
-            .fetcher()
-            .query_message(
+        if !self.permits_read(topic) {
+            return Ok(None);
+        }
+        let fetcher = self.store.fetcher();
+        let posix = || {
+            fetcher.query_message(
                 topic.to_string(),
                 key.to_string(),
                 max_num,
                 begin_timestamp,
                 end_timestamp,
             )
+        };
+        #[cfg(feature = "tiered-s3")]
+        let (fetched, local_available) = match self
+            .object_query(topic.as_str(), key.as_str(), max_num, begin_timestamp, end_timestamp)
             .await
         {
+            Ok(Some(batch)) => (Ok(batch), local_available),
+            Ok(None) => (posix().await, local_available),
+            Err(error) => (Err(error), self.allow_local_on_object_failure(local_available)),
+        };
+        #[cfg(not(feature = "tiered-s3"))]
+        let fetched = posix().await;
+        match fetched {
             Ok(fetched) if !fetched.values.is_empty() => {
                 Ok(Some(Self::to_store_query_message_result(fetched, end_timestamp)))
             }
@@ -589,6 +735,16 @@ impl TieredStoreDecorator {
         timestamp: i64,
         boundary_type: BoundaryType,
     ) -> Result<Option<i64>, StoreError> {
+        if !self.permits_read(topic) {
+            return Ok(None);
+        }
+        #[cfg(feature = "tiered-s3")]
+        if let Some(value) = self
+            .object_offset_by_time(topic.as_str(), queue_id, timestamp, boundary_type)
+            .await?
+        {
+            return Ok(Some(value));
+        }
         self.store
             .fetcher()
             .get_offset_by_time_with_boundary(topic.to_string(), queue_id, timestamp, boundary_type)
@@ -602,6 +758,16 @@ impl TieredStoreDecorator {
         queue_id: i32,
         consume_queue_offset: i64,
     ) -> Result<i64, StoreError> {
+        if !self.permits_read(topic) {
+            return Ok(-1);
+        }
+        #[cfg(feature = "tiered-s3")]
+        if let Some(value) = self
+            .object_timestamp(topic.as_str(), queue_id, consume_queue_offset)
+            .await?
+        {
+            return Ok(value);
+        }
         self.store
             .fetcher()
             .get_message_timestamp(topic.to_string(), queue_id, consume_queue_offset)
@@ -815,6 +981,56 @@ mod tests {
     use rocketmq_tieredstore::TieredStoreConfig;
 
     use super::*;
+
+    fn query_hits(frames: impl IntoIterator<Item = Bytes>) -> QueryMessageResult {
+        let mut hits = QueryMessageResult::default();
+        for frame in frames {
+            hits.add_message(select_result_from_tiered_message(frame).unwrap());
+        }
+        hits
+    }
+
+    #[test]
+    fn object_query_deduplicates_relocated_java_frames_before_applying_the_limit() {
+        use rocketmq_tieredstore::codec::{JavaV1Codec, TieredRecordCodec};
+
+        let source = include_bytes!("../../rocketmq-tieredstore/tests/fixtures/java_v1/data/local.bin");
+        let original = Bytes::from_static(&source[..128]);
+        let relocated = JavaV1Codec.encode_commit_log(&original, 4_294_967_313).unwrap();
+        assert_ne!(original, relocated);
+        let mut older = original.to_vec();
+        older[20..28].copy_from_slice(&799_i64.to_be_bytes());
+        let history = JavaV1Codec.encode_commit_log(&older, 4_294_967_185).unwrap();
+        let mut local = query_hits([original.clone()]);
+        let remote = query_hits([relocated.clone(), history.clone()]);
+        merge_tiered_query(&mut local, Ok(Some(remote)), 2, true).unwrap();
+        assert_eq!(local.message_maped_list.len(), 2);
+        assert_eq!(local.message_maped_list[0].get_buffer(), original.as_ref());
+        assert_eq!(local.message_maped_list[1].get_buffer(), history.as_ref());
+        assert_eq!(local.buffer_total_size, 256);
+        assert!(!same_query_message(&original, &relocated, false));
+        assert!(!same_query_message(&original[..40], &relocated[..40], true));
+        assert!(same_query_message(b"posix", b"posix", false));
+    }
+
+    #[test]
+    fn object_query_preserves_authorized_fallback_but_propagates_fatal_errors_with_local_hits() {
+        use rocketmq_tieredstore::object_store::reader::ReadError;
+
+        let mut local = query_hits([Bytes::from_static(b"local")]);
+        merge_tiered_query(&mut local, Ok(None), 2, true).unwrap();
+        assert_eq!(local.message_maped_list.len(), 1);
+        for cause in [ReadError::Corrupt, ReadError::Timeout] {
+            let error = object_batch::read_error(cause);
+            let expected = error.descriptor();
+            let returned = merge_tiered_query(&mut local, Err(error), 2, true).unwrap_err();
+            assert_eq!(returned.descriptor(), expected);
+        }
+        let posix_error = || StoreError::new(&rocketmq_error::STORAGE_READ_FAILED, StoreOperation::Read);
+        merge_tiered_query(&mut local, Err(posix_error()), 2, false).unwrap();
+        let mut empty = QueryMessageResult::default();
+        assert!(merge_tiered_query(&mut empty, Err(posix_error()), 2, false).is_err());
+    }
 
     mod tiered_filter {
         use std::collections::HashMap;
@@ -1118,6 +1334,20 @@ mod tests {
             assert_eq!(read.result.status(), Some(Found));
             assert_eq!(read.result.next_begin_offset(), 16);
         }
+    }
+
+    #[test]
+    fn tiered_suffix_survives_a_partly_rebuilt_local_queue() {
+        use GetMessageStatus::*;
+        let local = read_result(OffsetOverflowOne, 800, 802, 802);
+        let history = read_result(Found, 800, 810, 803);
+        let hit = route_tiered_read(802, local, Some(history));
+        assert_eq!(hit.result.status(), Some(Found));
+        assert_eq!(hit.result.next_begin_offset(), 803);
+        let local = read_result(OffsetOverflowBadly, 800, 802, 802);
+        let past = read_result(OffsetOverflowBadly, 800, 810, 810);
+        let correction = route_tiered_read(820, local, Some(past));
+        assert_eq!(correction.result.next_begin_offset(), 810);
     }
 
     #[test]

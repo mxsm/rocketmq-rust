@@ -647,7 +647,7 @@ impl DefaultMQProducerImpl {
         let Some(mut broker_addr) = broker_addr else {
             return Err(RetryInput::RouteUnavailable);
         };
-        broker_addr = mix_all::broker_vip_channel(runtime.client_config.vip_channel_enabled, broker_addr.as_str());
+        broker_addr = mix_all::broker_vip_channel(plan.vip_channel_enabled, broker_addr.as_str());
 
         let namespace = runtime.client_config.resolved_namespace();
         let is_transaction_prepared = plan.sys_flag & MessageSysFlag::TRANSACTION_PREPARED_TYPE != 0;
@@ -1202,6 +1202,7 @@ impl DefaultMQProducerImpl {
         T: Send + Sync,
     {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         let begin_timestamp = Instant::now();
         self.prepare_send_request(&mut msg, timeout).await?;
         let correlation_id = Self::request_correlation_id(&msg)?;
@@ -1238,6 +1239,7 @@ impl DefaultMQProducerImpl {
         T: Send + Sync,
     {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         self.prepare_send_request(&mut msg, timeout).await?;
         let correlation_id = Self::request_correlation_id(&msg)?;
         let request_response_future = Arc::new(RequestResponseFuture::new(
@@ -1279,15 +1281,17 @@ impl DefaultMQProducerImpl {
         timeout: u64,
     ) -> crate::ClientResult<Box<StoredMessage>> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         let begin_timestamp = Instant::now();
         self.prepare_send_request(&mut msg, timeout).await?;
+        let runtime = self.runtime_snapshot();
+        Validators::check_message(&msg, runtime.producer_config.as_ref())?;
         let correlation_id = Self::request_correlation_id(&msg)?;
         let request_response_future = Arc::new(RequestResponseFuture::new(correlation_id.clone(), timeout, None));
         self.request_future_holder
             .put_request(correlation_id.to_string(), request_response_future.clone())
             .await;
 
-        let runtime = self.runtime_snapshot();
         let send_result = self
             .send_kernel_impl_with_runtime(
                 &mut Outgoing::Single(msg),
@@ -1313,7 +1317,10 @@ impl DefaultMQProducerImpl {
         timeout: u64,
     ) -> crate::ClientResult<()> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         self.prepare_send_request(&mut msg, timeout).await?;
+        let runtime = self.runtime_snapshot();
+        Validators::check_message(&msg, runtime.producer_config.as_ref())?;
         let correlation_id = Self::request_correlation_id(&msg)?;
         let request_response_future = Arc::new(RequestResponseFuture::new(
             correlation_id.clone(),
@@ -1334,7 +1341,6 @@ impl DefaultMQProducerImpl {
                 request_future_holder.fail_request(request_response_future.get_correlation_id().to_owned());
             }
         };
-        let runtime = self.runtime_snapshot();
         let send_result = self
             .send_kernel_impl_with_runtime(
                 &mut Outgoing::Single(msg),
@@ -1357,6 +1363,7 @@ impl DefaultMQProducerImpl {
         timeout: u64,
     ) -> crate::ClientResult<()> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         self.prepare_send_request(&mut msg, timeout).await?;
         let correlation_id = Self::request_correlation_id(&msg)?;
         let request_response_future = Arc::new(RequestResponseFuture::new(
@@ -1392,6 +1399,7 @@ impl DefaultMQProducerImpl {
 
     pub async fn request(&self, mut msg: Message, timeout: u64) -> crate::ClientResult<Box<StoredMessage>> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         let begin_timestamp = Instant::now();
         self.prepare_send_request(&mut msg, timeout).await?;
         let correlation_id = Self::request_correlation_id(&msg)?;
