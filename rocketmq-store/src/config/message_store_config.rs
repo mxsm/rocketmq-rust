@@ -314,6 +314,14 @@ mod defaults {
         75
     }
 
+    pub fn delete_file_batch_max() -> usize {
+        10
+    }
+
+    pub fn put_msg_index_hight_water() -> usize {
+        600_000
+    }
+
     pub fn file_reserved_time() -> usize {
         72
     }
@@ -1018,10 +1026,10 @@ pub struct MessageStoreConfig {
     #[serde(default = "defaults::file_reserved_time")]
     pub file_reserved_time: usize,
 
-    #[serde(default)]
+    #[serde(default = "defaults::delete_file_batch_max")]
     pub delete_file_batch_max: usize,
 
-    #[serde(default)]
+    #[serde(default = "defaults::put_msg_index_hight_water")]
     pub put_msg_index_hight_water: usize,
 
     #[serde(default = "defaults::max_message_size")]
@@ -1607,8 +1615,8 @@ impl Default for MessageStoreConfig {
             delete_when: "04".to_string(),
             disk_max_used_space_ratio: 75,
             file_reserved_time: 72,
-            delete_file_batch_max: 10,
-            put_msg_index_hight_water: 600000,
+            delete_file_batch_max: defaults::delete_file_batch_max(),
+            put_msg_index_hight_water: defaults::put_msg_index_hight_water(),
             max_message_size: 1024 * 1024 * 4,
             check_crc_on_recover: false,
             flush_commit_log_least_pages: 4,
@@ -2790,6 +2798,15 @@ mod tests {
         assert!(!config.all_ack_in_sync_state_set);
         assert!(config.enable_async_reput);
         assert_eq!(config.get_properties()["enableAsyncReput"], "true");
+    }
+
+    #[test]
+    fn settings_left_out_of_a_config_file_keep_their_defaults() -> Result<(), serde_json::Error> {
+        // Zero for deleteFileBatchMax would keep every expired CommitLog file.
+        let config: MessageStoreConfig = serde_json::from_str("{}")?;
+
+        assert_eq!(config, MessageStoreConfig::default());
+        Ok(())
     }
 
     #[test]
