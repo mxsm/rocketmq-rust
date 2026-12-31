@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(namesrv):** Clarify that `NameServerRuntime::wait_for_inflight_requests` can also end when its timeout elapses, that the report records the timeout and the remaining requests, and that timing out does not cancel them ([#16777](https://github.com/mxsm/rocketmq-rust/issues/16777)).
 - **refactor(transport):** Name the one-way dispatch result for a full queue in the embedded dispatcher test, so the queue limit is visible at the assertion ([#16725](https://github.com/mxsm/rocketmq-rust/issues/16725)).
 - **docs(protocol):** Clarify that `ResetOffsetBodyForC` is the reset-offset request body the broker pushes to consumers on the C++ path while the caller response uses `ResetOffsetBody` ([#16614](https://github.com/mxsm/rocketmq-rust/issues/16614)).
 - **refactor(transport):** Name the one-way dispatch result for an expired deadline in the embedded dispatcher test, so the trigger is visible at the assertion ([#16720](https://github.com/mxsm/rocketmq-rust/issues/16720)).
