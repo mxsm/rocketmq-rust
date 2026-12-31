@@ -118,8 +118,11 @@ impl<B: CloudObjectBackend> ChunkUploader<B> {
                 next.index_generation = Some(reference);
                 next.index_visible_queue_offset = end;
             }
-        } else if next.index_generation.is_some() {
-            return Err(UploadError::UnsupportedProfile);
+        } else {
+            // The watermark covers all offsets from the minimum. Without an
+            // index below it, start again when the message index is enabled.
+            next.index_generation = None;
+            next.index_visible_queue_offset = 0;
         }
         let reference = manifest.reference()?;
         writes.push((reference, Bytes::from(manifest.encode()?)));
