@@ -76,13 +76,15 @@ pub trait FileQueueLifeCycle: Swappable {
         false
     }
 
-    /// Deletes expired files based on a minimum commit log position.
+    /// Requests cleanup of queue files eligible at the minimum CommitLog position.
     ///
     /// # Arguments
     /// * `min_commit_log_pos` - The minimum commit log position to consider.
     ///
     /// # Returns
-    /// The number of files deleted.
+    /// For file-backed queues, returns the number of files removed from the queue's
+    /// namespace in legacy mode or the number of retirement tickets accepted in
+    /// managed mode. The count does not measure reclaimed disk space.
     fn delete_expired_file(&self, min_commit_log_pos: i64) -> i32;
 
     /// Computes a logical queue offset for resuming a read beyond the file
