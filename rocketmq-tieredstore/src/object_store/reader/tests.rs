@@ -373,3 +373,32 @@ async fn time_lookups_read_only_the_chunk_with_the_answer() {
     );
     assert_eq!(requests(), 4);
 }
+
+#[tokio::test(start_paused = true)]
+async fn opening_a_view_survives_a_publication_at_any_point_of_the_load() {
+    let reader = seeded(1, 1).await;
+    let second = RequestContext::new(Instant::now() + Duration::from_secs(120), 8, 2);
+    let current = reader.store.load(&second, queue()).await.unwrap().unwrap();
+    let owner = WriterSession::acquire(&reader.store, &second, WriterId::fresh(), current.checkpoint())
+        .await
+        .unwrap();
+    let mut uploader = ChunkUploader::open(&second, owner, "Orders", ChunkConfig::default())
+        .await
+        .unwrap();
+    reader.store.backend().set_latency(Duration::from_millis(20));
+    // Move the publication over the whole load in steps of half a request.
+    for step in 1..=40_u64 {
+        uploader.append(&second, &frame(step), 0).await.unwrap();
+        let ctx = ctx();
+        let (view, published) = tokio::join!(
+            async {
+                tokio::time::sleep(Duration::from_millis(10 * step)).await;
+                reader.open(&ctx, queue(), "Orders").await
+            },
+            uploader.flush(&second),
+        );
+        published.unwrap();
+        let visible = view.unwrap().unwrap().publication().checkpoint().visible_queue_offset;
+        assert!((step..=step + 1).contains(&visible));
+    }
+}

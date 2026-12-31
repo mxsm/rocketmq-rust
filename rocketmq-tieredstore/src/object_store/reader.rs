@@ -47,6 +47,9 @@ use cache::Cache;
 /// snapshot. Opening a view and all requests using it share this limit.
 pub const MAX_READER_LIFETIME: Duration = Duration::from_secs(300);
 
+/// Loads of CURRENT before a reader gives up. The request deadline also applies.
+const CURRENT_ATTEMPTS: u32 = 16;
+
 /// Separate budgets keep long payloads from evicting all locating metadata.
 #[derive(Clone, Copy, Debug)]
 pub struct ReadCacheLimits {
@@ -222,10 +225,22 @@ impl<B: CloudObjectBackend> ObjectReader<B> {
         Ok(())
     }
 
+    /// The writer can replace CURRENT while its old value is being loaded. That
+    /// is normal on a busy queue, so load the new value instead of failing.
+    async fn current(&self, ctx: &RequestContext, queue: QueueId) -> Result<Option<Publication>, ReadError> {
+        let mut attempt = 1;
+        loop {
+            match self.try_current(ctx, queue).await {
+                Err(ReadError::Metadata(MetadataError::Conflict)) if attempt < CURRENT_ATTEMPTS => attempt += 1,
+                result => return result,
+            }
+        }
+    }
+
     // A version can select a verified checkpoint. It is never a checksum.
     // HEAD is mandatory even on hot queues and always runs inside a new
     // reader lease. Neither the cache nor a suspended flight holds a lease.
-    async fn current(&self, ctx: &RequestContext, queue: QueueId) -> Result<Option<Publication>, ReadError> {
+    async fn try_current(&self, ctx: &RequestContext, queue: QueueId) -> Result<Option<Publication>, ReadError> {
         queue.validate().map_err(|_| ReadError::InvalidRange)?;
         let key = queue.current_key();
         let ctx = RequestContext {
