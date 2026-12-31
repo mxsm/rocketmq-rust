@@ -48,9 +48,11 @@ impl TieredStoreDecorator {
     #[cfg(feature = "tiered-s3")]
     pub(super) async fn start_object_mirror(&self) -> Result<(), StoreError> {
         use rocketmq_tieredstore::object_store::backend::RequestContext;
-        use rocketmq_tieredstore::object_store::mirror::ObjectMirror;
+        use rocketmq_tieredstore::object_store::fencing::WriterIdentity;
+        use rocketmq_tieredstore::object_store::mirror::{MirrorError, ObjectMirror};
         use rocketmq_tieredstore::object_store::upload::ChunkConfig;
         use rocketmq_tieredstore::object_store::Digest;
+        use std::collections::BTreeMap;
         use std::sync::Arc;
         use std::time::Duration;
 
@@ -66,7 +68,7 @@ impl TieredStoreDecorator {
             .ok_or_else(invalid)?
             .build()
             .map_err(|e| invalid().with_source(e))?;
-        let mut mirror = ObjectMirror::new(
+        let mirror = ObjectMirror::new(
             backend,
             &identity.cluster_name,
             &identity.broker_name,
@@ -98,6 +100,17 @@ impl TieredStoreDecorator {
                 tracing::error!(check = ?error.check, reason = ?error.cause, "tiered S3 startup check failed");
                 invalid().with_source(error)
             })?;
+        let writers = self
+            .store
+            .config()
+            .store_path_root_dir
+            .join("config")
+            .join("tieredObjectWriters.json");
+        let writer = WriterIdentity::open(&writers).await.map_err(|error| {
+            tracing::error!(%error, file = "config/tieredObjectWriters.json", "tiered object writer IDs are not usable");
+            invalid().with_source(error)
+        })?;
+        let mut mirror = mirror.with_writer(writer);
         pin.backend
             .set(mirror.metadata_store().clone())
             .map_err(|_| invalid())?;
@@ -110,12 +123,15 @@ impl TieredStoreDecorator {
                 ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 let mut operation = 0_u64;
                 let mut next_sample = tokio::time::Instant::now();
+                let mut reported = BTreeMap::new();
+                let mut next_report = next_sample;
                 loop {
                     ticker.tick().await;
                     let Some(term) = pull.master_term() else {
                         continue;
                     };
                     let work = async {
+                        let mut failed = BTreeMap::new();
                         for slot in 0..mirror.queue_count() {
                             operation = operation.wrapping_add(1);
                             let mut ctx = RequestContext::new(
@@ -127,8 +143,27 @@ impl TieredStoreDecorator {
                             let now = rocketmq_runtime::common::time_utils::current_millis();
                             // The status is sampled by the readiness and retention paths.
                             // An unavailable queue cannot prevent the other queues from advancing.
-                            let _outcome = mirror.pump(&ctx, source.as_ref(), slot, now).await;
+                            if let Err(error) = mirror.pump(&ctx, source.as_ref(), slot, now).await {
+                                *failed.entry(error).or_insert(0_usize) += 1;
+                            }
                             tokio::task::yield_now().await;
+                        }
+                        // Report changes only, and not every one if queues fail now and then.
+                        let round = tokio::time::Instant::now();
+                        if !term.is_cancelled() && round >= next_report && !failed.keys().eq(reported.keys()) {
+                            next_report = round + Duration::from_secs(10);
+                            if failed.is_empty() {
+                                tracing::info!("tiered object copy continues for all queues");
+                            } else {
+                                tracing::warn!(queues = ?failed, "tiered object copy is interrupted");
+                            }
+                            if failed.contains_key(&MirrorError::Fenced) {
+                                tracing::warn!(
+                                    writer_epoch = epoch,
+                                    "another writer owns tiered queues, a takeover needs a higher writerEpoch"
+                                );
+                            }
+                            reported = failed;
                         }
                         if tokio::time::Instant::now() >= next_sample {
                             mirror.sample_metrics(source.as_ref());

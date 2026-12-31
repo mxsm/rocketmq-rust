@@ -136,6 +136,26 @@ async fn restart_reconciles_from_remote_and_rejects_the_superseded_term() {
     assert_eq!(second.pump(&request(2), &local, 2, 3).await, Err(MirrorError::Fenced));
 }
 
+#[tokio::test]
+async fn a_restart_with_the_same_epoch_continues_the_copy_and_releases_the_log() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("writers.json");
+    let backend = MemoryObjectBackend::default();
+    for start in 0..3 {
+        let writer = WriterIdentity::open(&file).await.unwrap();
+        let mut mirror = mirror(backend.clone(), 1).with_writer(writer);
+        // The record becomes durable, and thus uploadable, after the first start.
+        let local = Local(if start == 0 { 7_000_127 } else { 7_000_128 });
+        for slot in 0..3 {
+            mirror.pump(&request(1), &local, slot, 0).await.unwrap();
+        }
+        let status = mirror.status();
+        assert!(status.ready());
+        assert_eq!(status.progress("Orders", 2).unwrap().next, 800 + u64::from(start > 0));
+        assert_eq!(status.protected_offset(&local, "Orders", 2).is_some(), start == 0);
+    }
+}
+
 #[test]
 fn archive_rules_and_source_identity_fail_closed() {
     let mut c = config(1);

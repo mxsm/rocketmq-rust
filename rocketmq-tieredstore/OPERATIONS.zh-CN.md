@@ -43,7 +43,7 @@ Broker 不会访问对象存储。
 
 | 配置项 | 含义 |
 | --- | --- |
-| `writerEpoch` | 控制器或运维授权的正整数任期。新进程接管或切主时递增，不能仅凭超时接管。 |
+| `writerEpoch` | 控制器或运维授权的正整数任期。由另一个 Broker 或空盘接管时递增，同一个 Broker 重启时保持不变。不能仅凭超时接管。 |
 | `sourceEpoch` | 本地日志世代。正常切主保持不变，截断重写日志后先验证并切换数据源。 |
 | `policyEpoch` | 策略版本。调整范围或回填起点时递增。扩大读取范围前核实此前仅归档的数据。 |
 | `topics` | 主题名映射到 `topicId` 和 `queues`。缺少绑定的选中队列会阻止清理本地日志。 |
@@ -84,6 +84,12 @@ cargo run --locked -p rocketmq-tieredstore --features tiered-s3 \
 ```
 
 Broker 运行时信息通过 `tieredObjectStorageMetricsV1` 返回汇总指标。
+队列停止复制时 Broker 会记录警告日志，全部恢复后再记录一条日志。
+
+每次启动都会生成新的写入者 ID，并追加到存储目录下的
+`config/tieredObjectWriters.json`。只有该文件包含上一个写入者的 ID，Broker 才能
+延续原任期。如果两个 Broker 使用同一存储目录的副本，只有一方能够发布，另一方会被
+隔离。文件丢失后需将 `writerEpoch` 递增一次。
 
 写入者失去所有权、校验失败、长时间没有成功发布且积压增长、持续限流或重试、
 孤儿对象超过上限以及本地磁盘余量不足时需告警。观察各操作的请求与失败数、
