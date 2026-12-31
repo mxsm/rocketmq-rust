@@ -473,6 +473,38 @@ async fn a_long_backlog_leaves_credit_for_the_other_queues() {
     assert!(mirror.status().progress("Orders", 0).unwrap().next > 0);
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_default_orphan_scan_never_blocks_uploads_or_readiness() {
+    let backend = MemoryObjectBackend::default();
+    let source = Growing::new(2);
+    let chunk = ChunkConfig {
+        target_size: 1,
+        index_enabled: false,
+        ..ChunkConfig::default()
+    };
+    let mut mirror = growing_mirror(backend.clone(), 2, chunk);
+    round(&mut mirror, &source, 0).await;
+    source.append(0, 300);
+    while mirror.status().progress("Orders", 0).unwrap().next < 300 {
+        round(&mut mirror, &source, 0).await;
+    }
+    backend.set_latency(Duration::from_millis(20));
+    tokio::time::advance(Duration::from_secs(3_600)).await;
+    let mut sent = 0;
+    while mirror.cleanup_report("Orders", 0).is_none() {
+        source.append(1, 1);
+        sent += 1;
+        let started = Instant::now();
+        round(&mut mirror, &source, 0).await;
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert!(mirror.status().ready());
+        assert_eq!(mirror.status().progress("Orders", 1).unwrap().next, sent);
+        tokio::time::advance(Duration::from_millis(250)).await;
+        assert!(sent < 1_000, "the scan never finished");
+    }
+    assert!(sent > 10);
+}
+
 #[cfg(feature = "tiered-s3")]
 #[tokio::test]
 async fn inventory_gauge_tracks_unpublished_local_messages_and_expiry_without_network_io() {

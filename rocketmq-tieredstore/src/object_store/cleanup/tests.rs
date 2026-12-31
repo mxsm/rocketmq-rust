@@ -264,6 +264,10 @@ async fn sweep_stops_on_threshold_spikes_and_failed_inventory() {
     assert!(worker.sweep(&ctx(1), &mut owner, &gc(), &[]).await.unwrap().stopped);
     for config in [GcConfig { max_objects: 4, ..gc() }, GcConfig { max_bytes: 1, ..gc() }] {
         assert!(worker.sweep(&ctx(1), &mut owner, &config, &[]).await.unwrap().stopped);
+        // The limits also hold for the first scan, which has no baseline.
+        let mut fresh = CleanupWorker::default();
+        let report = fresh.sweep(&ctx(1), &mut owner, &config, &[]).await.unwrap();
+        assert!(report.stopped && report.candidates <= 5, "{report:?}");
     }
     store.backend().head(&ctx(1), &first).await.unwrap();
 }
@@ -546,4 +550,90 @@ async fn a_long_expired_prefix_is_withdrawn_in_steps_within_the_request_budget()
     }
     assert!(steps > 1);
     store.rebuild(&turn(), &[seed(9).queue]).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_orphan_scan_of_a_long_history_continues_over_several_turns() {
+    let (store, mut owner) = setup(300).await;
+    let key = orphan(&store, 900).await;
+    store.backend().set_latency(Duration::from_millis(20));
+    let config = CleanupConfig {
+        interval_ms: 1_000,
+        orphan: gc(),
+        ..CleanupConfig::default()
+    };
+    let turn = Duration::from_millis(500);
+    let mut schedule = CleanupSchedule::default();
+    let mut unfinished = 0;
+    let begin = Instant::now();
+    while store.backend().head(&ctx(1), &key).await.is_ok() {
+        let started = Instant::now();
+        let ctx = RequestContext::new(started + Duration::from_secs(10), 1, 1);
+        schedule
+            .tick_for(&ctx, &mut owner, 0, &config, false, turn)
+            .await
+            .unwrap();
+        if schedule.scanning() {
+            unfinished += 1;
+            assert!(started.elapsed() < 3 * turn, "one turn took {:?}", started.elapsed());
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(begin.elapsed() < 3 * MAX_READER_LIFETIME, "the orphan is still there");
+    }
+    assert!(unfinished > 10);
+    let live = store.load(&ctx(1), seed(9).queue).await.unwrap().unwrap();
+    assert_eq!(live.checkpoint().visible_queue_offset, 300);
+    store.rebuild(&ctx(1), &[seed(9).queue]).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_publication_between_two_scan_turns_keeps_its_new_objects() {
+    let (store, owner) = setup(40).await;
+    store.backend().set_latency(Duration::from_millis(20));
+    let config = ChunkConfig {
+        target_size: 128,
+        ..ChunkConfig::default()
+    };
+    let mut uploader = ChunkUploader::open(&ctx(1), owner, "Orders", config).await.unwrap();
+    let mut worker = CleanupWorker::default();
+    let mut next = 40;
+    // The scan sees objects that become live only after they were listed.
+    let report = loop {
+        let report = worker
+            .sweep_for(&ctx(1), uploader.session_mut(), &gc(), &[], Duration::from_millis(100))
+            .await
+            .unwrap();
+        if !report.incomplete {
+            break report;
+        }
+        uploader.append(&ctx(1), &frame(next), 77).await.unwrap();
+        next += 1;
+        assert!(next < 200, "publications must not outrun the scan");
+    };
+    assert!(next > 42);
+    // Only replaced checkpoints and directory pages have lost their references.
+    let census = worker.unreferenced.as_ref().unwrap();
+    assert_eq!(census.keys().count(), report.candidates);
+    for key in census.keys() {
+        assert!(!key.contains("/commitlog/") && !key.contains("/manifests/"), "{key}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scan_turn_ends_before_the_request_deadline_on_a_slow_store() {
+    let (store, mut owner) = setup(40).await;
+    store.backend().set_latency(Duration::from_millis(700));
+    let mut worker = CleanupWorker::default();
+    for turn in 1.. {
+        let ctx = RequestContext::new(Instant::now() + Duration::from_secs(10), 1, 1);
+        let report = worker
+            .sweep_for(&ctx, &mut owner, &gc(), &[], Duration::from_millis(500))
+            .await
+            .unwrap();
+        if !report.incomplete {
+            assert!(turn > 1);
+            break;
+        }
+        assert!(turn < 200);
+    }
 }
