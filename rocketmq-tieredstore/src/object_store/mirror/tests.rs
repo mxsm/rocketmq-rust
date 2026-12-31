@@ -505,6 +505,96 @@ async fn the_default_orphan_scan_never_blocks_uploads_or_readiness() {
     assert!(sent > 10);
 }
 
+#[tokio::test(start_paused = true)]
+async fn enabling_the_message_index_later_covers_the_chunks_without_one() {
+    let backend = MemoryObjectBackend::default();
+    let source = Growing::new(1);
+    let queue = QueueId::new("east", "broker-a", 9, 0).unwrap();
+    let mut watermarks = Vec::new();
+    // Off, on, then off again while older local records are still missing.
+    for (epoch, index_enabled) in [(1, false), (2, true), (3, false), (4, true)] {
+        let mut config = config(epoch);
+        config.policy_epoch = epoch;
+        config.topics.get_mut("Orders").unwrap().queues = 1;
+        // The first two terms skip the oldest records, the third requests them.
+        config.backfill = if epoch < 3 {
+            Backfill::None
+        } else {
+            Backfill::LocalRetained
+        };
+        let chunk = ChunkConfig {
+            target_size: 1,
+            index_enabled,
+            ..ChunkConfig::default()
+        };
+        if epoch == 1 {
+            source.append(0, 5);
+        }
+        let mut mirror = ObjectMirror::new(backend.clone(), "east", "broker-a", config, chunk).unwrap();
+        mirror.pump(&request(epoch), &source, 0, 0).await.unwrap();
+        for _ in 0..40 {
+            // The queue publishes in every round, and once every index fails.
+            source.append(0, 1);
+            mirror.pump(&request(epoch), &source, 0, 0).await.unwrap();
+            assert!(mirror.status().ready());
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        let first = mirror.status().progress("Orders", 0).unwrap().first;
+        assert_eq!(first, if epoch < 3 { 5 } else { 0 });
+        let cache = mirror.store.rebuild(&request(epoch), &[queue]).await.unwrap();
+        let cp = cache.get(queue).unwrap().checkpoint();
+        watermarks.push(cp.visible_queue_offset - cp.index_visible_queue_offset);
+    }
+    assert_eq!(watermarks[1], 0);
+    assert_eq!(watermarks[3], 0);
+    assert!(watermarks[0] > 0 && watermarks[2] > 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_index_never_delays_the_records() {
+    let backend = MemoryObjectBackend::default();
+    let source = Growing::new(1);
+    let mut chunk = ChunkConfig {
+        target_size: 1,
+        index_enabled: false,
+        ..ChunkConfig::default()
+    };
+    let mut mirror = growing_mirror(backend.clone(), 1, chunk);
+    round(&mut mirror, &source, 0).await;
+    source.append(0, 1);
+    round(&mut mirror, &source, 0).await;
+    // The next term starts with the message index.
+    chunk.index_enabled = true;
+    let mut config = config(2);
+    config.topics.get_mut("Orders").unwrap().queues = 1;
+    let mut mirror = ObjectMirror::new(backend.clone(), "east", "broker-a", config, chunk).unwrap();
+    let queue = QueueId::new("east", "broker-a", 9, 0).unwrap();
+    for sent in 2..=10 {
+        source.append(0, 1);
+        // Reading back the published chunk fails.
+        let cache = mirror.store.rebuild(&request(2), &[queue]).await.unwrap();
+        let manifests = mirror
+            .store
+            .manifests(&request(2), cache.get(queue).unwrap())
+            .await
+            .unwrap();
+        let key = manifests[0].chunks[0].commit_log.key(queue, 1);
+        backend.inject_for_key(Operation::GetRange, &key, Fault::TimeoutBefore);
+        mirror.pump(&request(2), &source, 0, 0).await.unwrap();
+        assert!(mirror.status().ready());
+        assert_eq!(mirror.status().progress("Orders", 0).unwrap().next, sent);
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    tokio::time::advance(INDEX_RETRY).await;
+    // The remaining faults are used up by later attempts.
+    for _ in 0..12 {
+        mirror.pump(&request(2), &source, 0, 0).await.unwrap();
+        tokio::time::advance(INDEX_RETRY).await;
+    }
+    let cache = mirror.store.rebuild(&request(2), &[queue]).await.unwrap();
+    assert_eq!(cache.get(queue).unwrap().checkpoint().index_visible_queue_offset, 10);
+}
+
 #[cfg(feature = "tiered-s3")]
 #[tokio::test]
 async fn inventory_gauge_tracks_unpublished_local_messages_and_expiry_without_network_io() {

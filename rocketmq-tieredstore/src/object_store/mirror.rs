@@ -233,8 +233,11 @@ impl MirrorStatus {
 
 /// Queue entries read at once. A turn repeats this until its budget is used.
 pub(super) const COPY_WINDOW: usize = 256;
-/// Time per round for orphan scans. All queues share it with their uploads.
-const SCAN_TIME: Duration = Duration::from_millis(500);
+/// Time per round for orphan scans and missing indexes. The uploads of all
+/// queues wait for it.
+const MAINTENANCE_TIME: Duration = Duration::from_millis(500);
+/// Pause before a queue tries to add a missing index again after a failure.
+const INDEX_RETRY: Duration = Duration::from_secs(60);
 /// A scan of a long history holds the hashes of its live keys between rounds.
 const MAX_SCANS: usize = 8;
 /// Idle sessions kept open. Lanes with a partial chunk are always kept.
@@ -254,9 +257,12 @@ pub struct ObjectMirror<B> {
     /// Partial chunks held by the parked lanes, in bytes.
     buffered: usize,
     cleanup: BTreeMap<Lane, CleanupSchedule>,
-    /// Lanes with an unfinished scan, and the scan time left in this round.
+    /// Lanes with an unfinished scan.
     scans: BTreeSet<Lane>,
-    scan_time: Duration,
+    /// Lanes that wait after a failed attempt to add an index.
+    index_retry: BTreeMap<Lane, Instant>,
+    /// Maintenance time left in this round.
+    spare: Duration,
     budget: ByteBudget,
 
     refresh: BTreeMap<Lane, Instant>,
@@ -338,7 +344,8 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             buffered: 0,
             cleanup: BTreeMap::new(),
             scans: BTreeSet::new(),
-            scan_time: SCAN_TIME,
+            index_retry: BTreeMap::new(),
+            spare: MAINTENANCE_TIME,
             budget: ByteBudget::default(),
             refresh: BTreeMap::new(),
         })
@@ -421,7 +428,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         self.active.insert(lane, uploader);
     }
 
-    /// Run the maintenance that is due, within the scan time of this round.
+    /// Run the cleanup that is due, within the maintenance time of this round.
     async fn maintain(
         &mut self,
         ctx: &RequestContext,
@@ -431,7 +438,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         retired: bool,
     ) -> Result<(), MirrorError> {
         let time = if self.scans.contains(lane) || self.scans.len() < MAX_SCANS {
-            self.scan_time
+            self.spare
         } else {
             Duration::ZERO
         };
@@ -440,13 +447,46 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
         let result = schedule
             .tick_for(ctx, owner, now_ms, &self.config.cleanup, retired, time)
             .await;
-        self.scan_time = self.scan_time.saturating_sub(started.elapsed());
+        self.spare = self.spare.saturating_sub(started.elapsed());
         if schedule.scanning() {
             self.scans.insert(lane.clone());
         } else {
             self.scans.remove(lane);
         }
         result.map(|_| ()).map_err(metadata_error)
+    }
+
+    /// Index the oldest published chunks that have no index. They can come from
+    /// a period without the message index. Returns false if the uploader must be
+    /// reopened. A failure delays only the index, never the records.
+    async fn add_indexes(&mut self, ctx: &RequestContext, lane: &Lane, uploader: &mut ChunkUploader<B>) -> bool {
+        let started = Instant::now();
+        if !self.chunk.index_enabled
+            || uploader.deadline().is_some()
+            || uploader.publication().deletion().is_some()
+            || self.index_retry.get(lane).is_some_and(|due| *due > started)
+        {
+            return true;
+        }
+        self.index_retry.remove(lane);
+        let mut added = 0;
+        // Two per turn, so that a queue which publishes one chunk per turn
+        // still catches up.
+        while !self.spare.is_zero() && (added < 2 || started.elapsed() < self.spare) {
+            match uploader.index_next(ctx).await {
+                Ok(true) => added += 1,
+                Ok(false) => break,
+                Err(error) => {
+                    tracing::warn!(%error, queue_id = lane.1, "tiered index of a published chunk is delayed");
+                    self.index_retry.insert(lane.clone(), started + INDEX_RETRY);
+                    return false;
+                }
+            }
+        }
+        if added > 0 {
+            self.spare = self.spare.saturating_sub(started.elapsed());
+        }
+        true
     }
 
     async fn acquire(
@@ -564,7 +604,7 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
             .budget
             .lane(slot, self.lanes.len(), self.chunk.target_size.max(16 * 1024 * 1024))?;
         if slot == 0 {
-            self.scan_time = SCAN_TIME;
+            self.spare = MAINTENANCE_TIME;
         }
         let (lane, queue) = self.lanes[index].clone();
         if ctx.writer_epoch != self.writer_epoch() || ctx.cancellation.is_cancelled() {
@@ -824,6 +864,9 @@ impl<B: CloudObjectBackend> ObjectMirror<B> {
                 return Err(MirrorError::Fenced);
             }
             state.published.insert(lane.clone(), progress);
+        }
+        if !self.add_indexes(ctx, lane, &mut uploader).await {
+            return Ok(());
         }
         if uploader.deadline().is_some() || self.active.len() < OPEN_LANES {
             self.park(lane.clone(), uploader);
