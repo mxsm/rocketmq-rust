@@ -181,7 +181,11 @@ impl OffsetStore {
         }
     }
 
-    /// Asynchronously removes the stored offset entry for the specified queue.
+    /// Removes the queue's in-memory offset.
+    ///
+    /// The remote store also forgets the last persisted value it cached for
+    /// this queue. The local store marks its state dirty. This call does not
+    /// delete the broker offset or rewrite the local file.
     pub async fn remove_offset(&self, mq: &MessageQueue) {
         match self {
             Self::Remote(store) => store.remove_offset(mq).await,
@@ -351,7 +355,11 @@ pub(crate) trait OffsetStoreTrait {
     /// Asynchronously persists the offset for the specified queue to the underlying storage.
     async fn persist(&self, mq: &MessageQueue);
 
-    /// Asynchronously removes the stored offset entry for the specified queue.
+    /// Removes the queue's in-memory offset.
+    ///
+    /// The remote store also forgets the last persisted value it cached for
+    /// this queue. The local store marks its state dirty. This call does not
+    /// delete the broker offset or rewrite the local file.
     async fn remove_offset(&self, mq: &MessageQueue);
 
     /// Returns a snapshot of the stored offsets for queues matching `topic`.
