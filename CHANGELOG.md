@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **docs(runtime):** Clarify that a `TaskSpawner` handle can outlive owner shutdown and that later submissions fail with an error of kind `RuntimeErrorKind::Closed` ([#16837](https://github.com/mxsm/rocketmq-rust/issues/16837)).
+- **docs(client):** Clarify that `ProducerConfig::back_pressure_for_async_send_size` is the shared in-flight asynchronous send byte budget, not the per-message size limit, and document its 100 MiB default and 1 MiB minimum ([#16838](https://github.com/mxsm/rocketmq-rust/issues/16838)).
 - **docs(client):** Describe when `SubscriptionControl::unsubscribe` clears Lite Pull assignments: the initialized default Lite Pull consumer cancels pull work for the topic, removes its queue assignments and discards queued batches for dropped queues before returning, without waiting for a rebalance ([#16799](https://github.com/mxsm/rocketmq-rust/issues/16799)).
 - **docs(observability):** Clarify that `StatisticsItem` updates its counters, invocation count and timestamp before passing all supplied deltas to `Interceptor::inc`, and that modifying the vector does not affect the recorded increments ([#16823](https://github.com/mxsm/rocketmq-rust/issues/16823)).
 - **docs(controller):** Cover first-time broker ID assignment and OpenRaft reuse rules in `Controller::apply_broker_id`: a new set must request ID `1`, an existing set accepts an unused nonnegative ID, and reusing an assigned ID requires a matching `register_check_code` ([#16802](https://github.com/mxsm/rocketmq-rust/issues/16802)).
@@ -281,6 +282,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(admin-cli):** Exclude messages at or after the requested end time from the last batch printed by `printMsg` and `printMsgByQueue`, including tag counts ([#16810](https://github.com/mxsm/rocketmq-rust/issues/16810)).
 - **fix(admin-cli):** Continue `printMsgByQueue` after a filtered batch so later matches are printed and counted ([#16548](https://github.com/mxsm/rocketmq-rust/issues/16548)).
 - **fix(admin-cli):** Read a `consumeMessage` begin or end timestamp without milliseconds (`yyyy-MM-dd#HH:mm:ss`) in the local time zone, like the form with milliseconds, instead of UTC ([#16018](https://github.com/mxsm/rocketmq-rust/issues/16018)).
+- **fix(client):** Exclude messages stored outside the requested time range from Admin key, tag and unique ID query results ([#16839](https://github.com/mxsm/rocketmq-rust/issues/16839)).
 - **fix(client):** Filter admin key, unique ID and tag query results by topic and the requested field when Broker index entries collide ([#16754](https://github.com/mxsm/rocketmq-rust/issues/16754)).
 - **fix(client):** Report the first broker error when every broker queried by the admin key or unique key lookup fails ([#16584](https://github.com/mxsm/rocketmq-rust/issues/16584)).
 - **fix(client):** Return the first broker error when every attempted message query fails instead of reporting that no messages matched ([#16501](https://github.com/mxsm/rocketmq-rust/issues/16501)).
