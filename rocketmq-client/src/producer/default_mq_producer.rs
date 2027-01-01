@@ -168,8 +168,11 @@ pub struct ProducerConfig {
     ///
     /// The limit defaults to 1,024. Asynchronous backpressure is disabled by default.
     back_pressure_for_async_send_num: u32,
-    /// on BackpressureForAsyncMode, limit maximum message size of on-going sending async messages
-    /// default is 100M
+    /// Shared byte budget for in-flight asynchronous sends when backpressure is enabled.
+    /// Each admitted send holds its size permits until the task finishes, reducing the budget
+    /// available to other sends. This is separate from the per-message size limit.
+    ///
+    /// The budget defaults to 100 MiB. The setter clamps values below 1 MiB to 1 MiB.
     back_pressure_for_async_send_size: u32,
     rpc_hook: Option<Arc<dyn RPCHook>>,
     compress_level: i32,
