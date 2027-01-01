@@ -33,6 +33,7 @@ use rocketmq_runtime::BudgetLimit;
 use rocketmq_runtime::BudgetedQueue;
 use rocketmq_runtime::FullPolicy;
 use rocketmq_runtime::QueueEnqueueStatus;
+use rocketmq_runtime::QueuePushRejection;
 use rocketmq_runtime::RateLimit;
 use rocketmq_runtime::ResourceBudget;
 use rocketmq_runtime::ScheduledTaskSnapshot;
@@ -113,6 +114,21 @@ pub struct LocalFileOffsetStore {
     persist_handle: Mutex<PersistTaskHandle>,
 }
 
+fn close_and_drain_persist_commands(commands: &BudgetedQueue<PersistCommand>) {
+    commands.close();
+    while commands.try_pop().is_some() {}
+}
+
+// Pass the sole receiver into the future so even a rejected spawn or an abort
+// before the first poll releases queued replies and their budget reservations.
+struct PersistCommandReceiver(BudgetedQueue<PersistCommand>);
+
+impl Drop for PersistCommandReceiver {
+    fn drop(&mut self) {
+        close_and_drain_persist_commands(&self.0);
+    }
+}
+
 enum PersistTaskHandle {
     Tokio {
         command_handle: ClientTrackedTaskHandle,
@@ -153,12 +169,14 @@ impl PersistTaskHandle {
 
                 let command = PersistCommand::Shutdown;
                 let _ = persist_commands.try_push_control(command, std::mem::size_of::<PersistCommand>());
+                persist_commands.close();
                 let remaining = timeout.checked_sub(started_at.elapsed()).unwrap_or(Duration::ZERO);
-                Self::shutdown_command_task(command_handle, remaining).await && healthy
+                let command_healthy = Self::shutdown_command_task(command_handle, remaining).await;
+                close_and_drain_persist_commands(persist_commands);
+                command_healthy && healthy
             }
             Self::NotStarted => {
-                let command = PersistCommand::Shutdown;
-                let _ = persist_commands.try_push_control(command, std::mem::size_of::<PersistCommand>());
+                close_and_drain_persist_commands(persist_commands);
                 true
             }
         }
@@ -339,20 +357,13 @@ impl LocalFileOffsetStore {
         persist_interval: Duration,
     ) -> PersistTaskHandle {
         let persist_lock = Arc::new(TokioMutex::new(()));
-        let command_offset_table = offset_table.clone();
-        let command_dirty_flag = dirty_flag.clone();
-        let command_store_path = store_path.clone();
-        let command_persist_lock = persist_lock.clone();
-        let task = async move {
-            Self::background_persist_task(
-                command_offset_table,
-                command_dirty_flag,
-                command_store_path,
-                persist_commands,
-                command_persist_lock,
-            )
-            .await;
-        };
+        let task = Self::background_persist_task(
+            offset_table.clone(),
+            dirty_flag.clone(),
+            store_path.clone(),
+            PersistCommandReceiver(persist_commands),
+            persist_lock.clone(),
+        );
 
         let command_handle = match spawn_client_tracked_task_with_context(
             service_context,
@@ -492,9 +503,10 @@ impl LocalFileOffsetStore {
         offset_table: Arc<DashMap<MessageQueue, ControllableOffset>>,
         dirty_flag: Arc<AtomicBool>,
         store_path: String,
-        commands: BudgetedQueue<PersistCommand>,
+        receiver: PersistCommandReceiver,
         persist_lock: Arc<TokioMutex<()>>,
     ) {
+        let commands = &receiver.0;
         while let Some(command) = commands.recv_budgeted().await {
             let (cmd, _permit, _) = command.into_parts();
             match cmd {
@@ -519,15 +531,17 @@ impl LocalFileOffsetStore {
                     }
                 }
                 PersistCommand::Shutdown => {
-                    // Final persist before shutdown
-                    if dirty_flag.load(Ordering::Acquire) {
-                        let _guard = persist_lock.lock().await;
-                        if let Err(e) = Self::do_persist(&offset_table, &store_path, None).await {
-                            error!("Final persist on shutdown failed: {}", e);
-                        }
-                    }
+                    commands.close();
                     break;
                 }
+            }
+        }
+
+        // Final persist before shutdown (covers both explicit Shutdown and queue closure).
+        if dirty_flag.load(Ordering::Acquire) {
+            let _guard = persist_lock.lock().await;
+            if let Err(e) = Self::do_persist(&offset_table, &store_path, None).await {
+                error!("Final persist on shutdown failed: {}", e);
             }
         }
     }
@@ -608,6 +622,13 @@ impl LocalFileOffsetStore {
             | QueueEnqueueStatus::DroppedStale { .. } => Self::await_persist_result(receiver, operation).await,
             QueueEnqueueStatus::Rejected { item, rejection } => {
                 drop(item);
+                if matches!(rejection, QueuePushRejection::Closed) {
+                    warn!(
+                        operation,
+                        "local offset persist queue is closed; skipping persistence request"
+                    );
+                    return;
+                }
                 warn!(
                     operation,
                     ?rejection,
@@ -772,8 +793,13 @@ impl Drop for LocalFileOffsetStore {
         let _ = self
             .persist_commands
             .try_push_control(command, std::mem::size_of::<PersistCommand>());
+        self.persist_commands.close();
         let handle = std::mem::replace(self.persist_handle.get_mut(), PersistTaskHandle::NotStarted);
-        handle.shutdown_now();
+        if matches!(handle, PersistTaskHandle::NotStarted) {
+            close_and_drain_persist_commands(&self.persist_commands);
+        } else {
+            handle.shutdown_now();
+        }
         // Note: We can't await the command worker in Drop (it's not async).
         // The worker receives Shutdown and performs the final persist best-effort.
     }
@@ -1209,5 +1235,169 @@ mod tests {
         assert_eq!(probe.task_count_after_shutdown, 0, "{probe:?}");
         assert_eq!(probe.scheduled_overlaps, 0, "{probe:?}");
         assert_eq!(probe.scheduled_failures, 0, "{probe:?}");
+    }
+
+    #[tokio::test]
+    async fn persist_and_persist_all_finish_promptly_after_shutdown() {
+        let client_id = format!("local-offset-store-late-persist-test-{}", std::process::id());
+        let group = CheetahString::from(format!("local_offset_store_late_persist_group_{}", std::process::id()));
+        let runtime = test_runtime();
+        let client_instance = test_client_instance(client_id);
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join("offsets.json").to_string_lossy().into_owned();
+        let offset_table = Arc::new(DashMap::<MessageQueue, ControllableOffset>::new());
+        let dirty_flag = Arc::new(AtomicBool::new(false));
+        let persist_commands = LocalFileOffsetStore::build_persist_command_queue().expect("persist command queue");
+        let persist_handle = LocalFileOffsetStore::spawn_background_persist_task(
+            &runtime.component("late-persist"),
+            offset_table.clone(),
+            dirty_flag.clone(),
+            store_path.clone(),
+            persist_commands.clone(),
+        );
+        let store = LocalFileOffsetStore {
+            client_instance,
+            group_name: group,
+            store_path: CheetahString::from(store_path.clone()),
+            offset_table,
+            dirty_flag,
+            persist_commands,
+            persist_handle: Mutex::new(persist_handle),
+        };
+        let mq = MessageQueue::from_parts("late-persist-topic", "broker-a", 0);
+        let queues = std::collections::HashSet::from([mq.clone()]);
+
+        store.update_offset(&mq, 55, false).await;
+        assert!(store.shutdown().await);
+        assert!(store.persist_commands.is_closed());
+
+        let (persist_finished, persist_all_finished) = tokio::join!(
+            async {
+                tokio::time::timeout(std::time::Duration::from_secs(1), store.persist(&mq))
+                    .await
+                    .is_ok()
+            },
+            async {
+                tokio::time::timeout(std::time::Duration::from_secs(1), store.persist_all(&queues))
+                    .await
+                    .is_ok()
+            }
+        );
+        assert_eq!((persist_finished, persist_all_finished), (true, true));
+
+        let content = tokio::fs::read(&store_path).await.unwrap();
+        let persisted = OffsetSerialize::decode(&content).expect("shutdown should flush dirty offsets");
+        let mq_key = mq.serialize_json().expect("message queue should serialize");
+        assert_eq!(persisted.offset_table.get(&mq_key).copied(), Some(55));
+    }
+
+    #[test]
+    fn dropping_unpolled_persist_worker_closes_and_drains_commands() {
+        let commands = LocalFileOffsetStore::build_persist_command_queue().expect("persist command queue");
+        let worker = LocalFileOffsetStore::background_persist_task(
+            Arc::new(DashMap::new()),
+            Arc::new(AtomicBool::new(false)),
+            String::new(),
+            super::PersistCommandReceiver(commands.clone()),
+            Arc::new(tokio::sync::Mutex::new(())),
+        );
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let command = super::PersistCommand::PersistAll(Some(tx));
+        let bytes = command.retained_bytes();
+        assert!(matches!(
+            commands.try_push_data(command, bytes),
+            rocketmq_runtime::QueueEnqueueStatus::Enqueued
+        ));
+        assert_eq!(commands.snapshot().reserved_count, 1);
+
+        drop(worker);
+
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        let snapshot = commands.snapshot();
+        assert!(snapshot.closed);
+        assert_eq!(snapshot.depth, 0);
+        assert_eq!(snapshot.reserved_count, 0);
+        assert_eq!(snapshot.retained_bytes, 0);
+        assert!(matches!(
+            commands.try_push_data(super::PersistCommand::PersistAll(None), bytes),
+            rocketmq_runtime::QueueEnqueueStatus::Rejected {
+                rejection: rocketmq_runtime::QueuePushRejection::Closed,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn background_persist_task_closes_and_drains_commands_queued_behind_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join("offsets.json").to_string_lossy().into_owned();
+        let offset_table = Arc::new(DashMap::<MessageQueue, ControllableOffset>::new());
+        let dirty_flag = Arc::new(AtomicBool::new(false));
+        let persist_commands = LocalFileOffsetStore::build_persist_command_queue().expect("persist command queue");
+        let persist_lock = Arc::new(tokio::sync::Mutex::new(()));
+
+        let shutdown_cmd = super::PersistCommand::Shutdown;
+        let shutdown_bytes = shutdown_cmd.retained_bytes();
+        assert!(matches!(
+            persist_commands.try_push_control(shutdown_cmd, shutdown_bytes),
+            rocketmq_runtime::QueueEnqueueStatus::Enqueued
+        ));
+
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let trailing_cmd = super::PersistCommand::PersistAll(Some(tx));
+        let trailing_bytes = trailing_cmd.retained_bytes();
+        assert!(matches!(
+            persist_commands.try_push_data(trailing_cmd, trailing_bytes),
+            rocketmq_runtime::QueueEnqueueStatus::Enqueued
+        ));
+
+        LocalFileOffsetStore::background_persist_task(
+            offset_table,
+            dirty_flag,
+            store_path,
+            super::PersistCommandReceiver(persist_commands.clone()),
+            persist_lock,
+        )
+        .await;
+
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        assert!(persist_commands.is_closed());
+        let snapshot = persist_commands.snapshot();
+        assert_eq!(snapshot.depth, 0);
+        assert_eq!(snapshot.reserved_count, 0);
+        assert_eq!(snapshot.retained_bytes, 0);
+    }
+
+    #[tokio::test]
+    async fn startup_spawn_rejection_closes_persist_command_queue() {
+        let runtime = test_runtime();
+        let service_context = runtime.component("closed-startup-persist");
+        let report = service_context
+            .task_group()
+            .shutdown(std::time::Duration::from_secs(1))
+            .await;
+        assert!(report.is_healthy(), "{}", report.to_json());
+
+        let client_instance = test_client_instance("local-offset-store-rejected-startup");
+        let store = LocalFileOffsetStore::try_new(
+            service_context,
+            client_instance,
+            CheetahString::from_static_str("local_offset_store_rejected_startup_group"),
+        )
+        .expect("store construction should succeed even when worker spawn is rejected");
+
+        assert!(store.persist_commands.is_closed());
+        let mq = MessageQueue::from_parts("rejected-startup-topic", "broker-a", 0);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), store.persist(&mq))
+                .await
+                .is_ok()
+        );
     }
 }
