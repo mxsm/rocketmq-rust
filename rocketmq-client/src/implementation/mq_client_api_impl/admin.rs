@@ -4585,15 +4585,15 @@ pub(crate) fn admin_message_matches_query(
 }
 
 impl MQClientAPIImpl {
-    #[cfg(feature = "admin-read")]
+    #[cfg(any(feature = "admin-read", feature = "admin-mutation"))]
     async fn invoke_admin_request(
         &self,
         operation: &'static str,
-        address: &str,
+        address: impl Into<CheetahString>,
         request: RemotingCommand,
         timeout_millis: u64,
     ) -> ClientResult<RemotingCommand> {
-        let address = CheetahString::from_slice(address);
+        let address = address.into();
         let outcome = self
             .remoting_client
             .invoke_request(Some(&address), request, timeout_millis)

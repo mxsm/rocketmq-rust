@@ -223,13 +223,14 @@ fn subscription_group_config_patch_result_from_response(
 }
 
 impl MQClientAPIImpl {
-    #[cfg(feature = "admin-read")]
-    pub(crate) async fn get_topic_config_with_version(
+    #[cfg(any(feature = "admin-read", feature = "admin-mutation"))]
+    pub(super) async fn request_versioned_topic_config(
         &self,
+        operation: &'static str,
         addr: &CheetahString,
         topic: CheetahString,
         timeout_millis: u64,
-    ) -> ClientResult<TopicConfigVersioned> {
+    ) -> ClientResult<RemotingCommand> {
         let request = self.create_request_command(
             RequestCode::GetTopicConfig,
             GetTopicConfigRequestHeader {
@@ -238,26 +239,20 @@ impl MQClientAPIImpl {
             },
         );
         let broker_addr = mix_all::broker_vip_channel(self.client_config.vip_channel_enabled, addr.as_str());
-        let outcome = self
-            .remoting_client
-            .invoke_request(Some(&broker_addr), request, timeout_millis)
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "get_topic_config_with_version",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "get_topic_config_with_version",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        self.invoke_admin_request(operation, broker_addr, request, timeout_millis)
+            .await
+    }
+
+    #[cfg(feature = "admin-read")]
+    pub(crate) async fn get_topic_config_with_version(
+        &self,
+        addr: &CheetahString,
+        topic: CheetahString,
+        timeout_millis: u64,
+    ) -> ClientResult<TopicConfigVersioned> {
+        let response = self
+            .request_versioned_topic_config("get_topic_config_with_version", addr, topic, timeout_millis)
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             return topic_config_versioned_from_response(&response);
         }
@@ -274,34 +269,14 @@ impl MQClientAPIImpl {
         topic: CheetahString,
         timeout_millis: u64,
     ) -> ClientResult<MutationTopicConfigVersioned> {
-        let request = self.create_request_command(
-            RequestCode::GetTopicConfig,
-            GetTopicConfigRequestHeader {
+        let response = self
+            .request_versioned_topic_config(
+                "get_topic_config_with_version_for_mutation",
+                addr,
                 topic,
-                topic_request_header: None,
-            },
-        );
-        let broker_addr = mix_all::broker_vip_channel(self.client_config.vip_channel_enabled, addr.as_str());
-        let outcome = self
-            .remoting_client
-            .invoke_request(Some(&broker_addr), request, timeout_millis)
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "get_topic_config_with_version_for_mutation",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "get_topic_config_with_version_for_mutation",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+                timeout_millis,
+            )
+            .await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             return mutation_topic_config_versioned_from_response(&response);
         }
