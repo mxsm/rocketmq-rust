@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store):** Clarify that `MappedFileQueue::try_delete_last_mapped_file` returns `true` for an empty queue, an accepted managed retirement or a successful legacy removal, and that acceptance alone does not mean the file is gone ([#16853](https://github.com/mxsm/rocketmq-rust/issues/16853)).
 - **docs(runtime):** Clarify that a `TaskSpawner` handle can outlive owner shutdown and that later submissions fail with an error of kind `RuntimeErrorKind::Closed` ([#16837](https://github.com/mxsm/rocketmq-rust/issues/16837)).
 - **docs(client):** Clarify that `ProducerConfig::back_pressure_for_async_send_size` is the shared in-flight asynchronous send byte budget, not the per-message size limit, and document its 100 MiB default and 1 MiB minimum ([#16838](https://github.com/mxsm/rocketmq-rust/issues/16838)).
 - **docs(client):** Describe when `SubscriptionControl::unsubscribe` clears Lite Pull assignments: the initialized default Lite Pull consumer cancels pull work for the topic, removes its queue assignments and discards queued batches for dropped queues before returning, without waiting for a rebalance ([#16799](https://github.com/mxsm/rocketmq-rust/issues/16799)).
