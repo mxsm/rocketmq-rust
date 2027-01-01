@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(client):** Describe when `SubscriptionControl::unsubscribe` clears Lite Pull assignments: the initialized default Lite Pull consumer cancels pull work for the topic, removes its queue assignments and discards queued batches for dropped queues before returning, without waiting for a rebalance ([#16799](https://github.com/mxsm/rocketmq-rust/issues/16799)).
 - **docs(store):** Describe what `MessageStoreReader::select_one_message_by_offset_with_size` selects ([#16794](https://github.com/mxsm/rocketmq-rust/issues/16794)).
 - **docs(error):** Clarify that `Error::backtrace` borrows the backtrace captured at construction according to `BacktracePolicy`: `Never` always yields `None`, and `OnDemand` returns a trace only when `BacktraceStatus::Captured` was reported ([#16803](https://github.com/mxsm/rocketmq-rust/issues/16803)).
 - **docs(broker):** Describe the host and port checks in the NameServer address fallback ([#16795](https://github.com/mxsm/rocketmq-rust/issues/16795)).
