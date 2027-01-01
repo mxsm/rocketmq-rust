@@ -34,6 +34,7 @@ use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
 use rocketmq_protocol::protocol::admin::offset_wrapper::OffsetWrapper;
 use rocketmq_protocol::protocol::admin::rollback_stats::RollbackStats;
 use rocketmq_protocol::protocol::admin::topic_offset::TopicOffset;
@@ -471,11 +472,32 @@ impl DefaultMQAdminExtImpl {
                 self.remoting_timeout_millis()?,
             )
             .await?;
+
+        self.reset_legacy_queue_offsets(
+            broker_addr,
+            queue_data,
+            consumer_group,
+            topic,
+            timestamp,
+            force,
+            consume_stats,
+        )
+        .await
+    }
+
+    pub(super) async fn reset_legacy_queue_offsets(
+        &self,
+        broker_addr: CheetahString,
+        queue_data: &QueueData,
+        consumer_group: CheetahString,
+        topic: CheetahString,
+        timestamp: i64,
+        force: bool,
+        consume_stats: ConsumeStats,
+    ) -> crate::ClientResult<Vec<RollbackStats>> {
         let mut rollback_stats = Vec::new();
-        let mut has_consumed = false;
         for (queue, offset_wrapper) in &consume_stats.offset_table {
             if queue.topic() == &topic {
-                has_consumed = true;
                 rollback_stats.push(
                     self.reset_queue_offset(
                         broker_addr.clone(),
@@ -489,7 +511,8 @@ impl DefaultMQAdminExtImpl {
                 );
             }
         }
-        if !has_consumed {
+
+        if rollback_stats.is_empty() {
             let topic_status = self
                 .mq_client_api()?
                 .get_topic_stats_info(
@@ -527,7 +550,7 @@ impl DefaultMQAdminExtImpl {
         Ok(rollback_stats)
     }
 
-    pub(super) async fn reset_queue_offset(
+    async fn reset_queue_offset(
         &self,
         broker_addr: CheetahString,
         consumer_group: CheetahString,
