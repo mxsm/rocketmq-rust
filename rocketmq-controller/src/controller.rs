@@ -290,7 +290,10 @@ pub trait Controller: Send + Sync {
 
     /// Apply for a specific broker ID
     ///
-    /// Used when a broker restarts and wants to reclaim its previous ID.
+    /// A broker can request its first ID or reclaim an existing one. In
+    /// OpenRaft, the first broker in a new set must request ID `1`. In an
+    /// existing set, an unused nonnegative ID can be assigned. Reusing an
+    /// assigned ID requires a matching `register_check_code`.
     ///
     /// # Arguments
     ///
