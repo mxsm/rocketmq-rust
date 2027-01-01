@@ -38,10 +38,12 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// `true` if loaded successfully
     fn load(&mut self) -> bool;
 
-    /// Load after destroy
+    /// Runs the post-destroy hook.
     ///
     /// # Returns
-    /// `true` if loaded successfully
+    ///
+    /// The local file store always returns `true` without reading or validating
+    /// queue files. Use [`Self::load`] to load the queue directories.
     fn load_after_destroy(&self) -> bool;
 
     /// Recover from file

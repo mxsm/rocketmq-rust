@@ -24,6 +24,8 @@ use rocketmq_client_rust::MQAdminMessageReadExt;
 use rocketmq_client_rust::MQAdminReadExt;
 use rocketmq_error::Error as CanonicalError;
 use rocketmq_model::common::mix_all;
+use rocketmq_model::topic::DLQ_GROUP_TOPIC_PREFIX;
+use rocketmq_model::topic::RETRY_GROUP_TOPIC_PREFIX;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
 use rocketmq_protocol::protocol::body::producer_connection::ProducerConnection;
@@ -45,11 +47,94 @@ use crate::core::query::AdminQueryFailureCode;
 use crate::core::query::AdminQueryResult;
 use crate::core::query::AdminQuerySource;
 use crate::core::query::AdminSourceFailure;
+use crate::core::topic::ListTopicsRequest;
+use crate::core::topic::ListTopicsResult;
+use crate::core::topic::TopicSummary;
 use crate::core::AdminError;
 use crate::core::AdminResult;
 
 type BrokerTarget = (String, CheetahString);
 type BrokerTargetResolution = (Vec<BrokerTarget>, Vec<AdminSourceFailure>);
+
+pub(crate) async fn list_topics(
+    admin: &DefaultMQAdminExt,
+    request: &ListTopicsRequest,
+) -> AdminResult<ListTopicsResult> {
+    let topic_list = admin
+        .fetch_all_topic_list()
+        .await
+        .map_err(|source| promote_to_admin_error("fetch_all_topic_list", source))?;
+
+    let Some(cluster_name) = request.cluster.as_deref() else {
+        return Ok(ListTopicsResult {
+            topics: topic_list
+                .topic_list
+                .into_iter()
+                .map(|topic| TopicSummary {
+                    topic: topic.to_string(),
+                    cluster: None,
+                    consumer_group: None,
+                })
+                .collect(),
+        });
+    };
+
+    let cluster_info = admin
+        .examine_broker_cluster_info()
+        .await
+        .map_err(|source| promote_to_admin_error("examine_broker_cluster_info", source))?;
+    let cluster_brokers = cluster_info
+        .cluster_addr_table
+        .as_ref()
+        .and_then(|table| table.get(cluster_name))
+        .cloned()
+        .unwrap_or_default();
+
+    let mut topics = Vec::new();
+    for topic in topic_list.topic_list {
+        if topic.starts_with(RETRY_GROUP_TOPIC_PREFIX) || topic.starts_with(DLQ_GROUP_TOPIC_PREFIX) {
+            continue;
+        }
+        let route = admin
+            .examine_topic_route_info(topic.clone())
+            .await
+            .map_err(|source| promote_to_admin_error("examine_topic_route_info", source))?;
+        let Some(route) = route else {
+            continue;
+        };
+        if !route
+            .broker_datas
+            .iter()
+            .any(|broker| cluster_brokers.contains(broker.broker_name()))
+        {
+            continue;
+        }
+
+        let group_list = admin
+            .query_topic_consume_by_who(topic.clone())
+            .await
+            .map_err(|source| promote_to_admin_error("query_topic_consume_by_who", source))?;
+        if group_list.get_group_list().is_empty() {
+            topics.push(TopicSummary {
+                topic: topic.to_string(),
+                cluster: Some(cluster_name.to_string()),
+                consumer_group: None,
+            });
+        } else {
+            topics.extend(group_list.get_group_list().iter().map(|group| TopicSummary {
+                topic: topic.to_string(),
+                cluster: Some(cluster_name.to_string()),
+                consumer_group: Some(group.to_string()),
+            }));
+        }
+    }
+    topics.sort_by(|left, right| {
+        left.topic
+            .cmp(&right.topic)
+            .then(left.consumer_group.cmp(&right.consumer_group))
+    });
+    Ok(ListTopicsResult { topics })
+}
 
 pub(crate) async fn query_topic_producer_connections(
     admin: &DefaultMQAdminExt,
