@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(broker):** Describe the host and port checks in the NameServer address fallback ([#16795](https://github.com/mxsm/rocketmq-rust/issues/16795)).
 - **docs(transport):** Describe the optional outbound sender held by `ChannelInner::outbound_queue_tx` ([#16687](https://github.com/mxsm/rocketmq-rust/issues/16687)).
 - **docs(broker):** Correct the `ColdDataCgCtrService::remove_cg_cold_read_threshold` Rustdoc: it removes only the group's custom threshold and keeps its byte count, so later checks use the default group threshold and still enforce the global limit ([#16800](https://github.com/mxsm/rocketmq-rust/issues/16800)).
 - **docs(namesrv):** Clarify that `NameServerRuntime::wait_for_inflight_requests` can also end when its timeout elapses, that the report records the timeout and the remaining requests, and that timing out does not cancel them ([#16777](https://github.com/mxsm/rocketmq-rust/issues/16777)).
