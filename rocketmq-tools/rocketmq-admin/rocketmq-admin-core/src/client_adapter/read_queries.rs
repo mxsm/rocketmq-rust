@@ -23,6 +23,7 @@ use rocketmq_client_rust::DefaultMQAdminExt;
 use rocketmq_client_rust::MQAdminMessageReadExt;
 use rocketmq_client_rust::MQAdminReadExt;
 use rocketmq_error::Error as CanonicalError;
+use rocketmq_model::common::key_builder::KeyBuilder;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::topic::DLQ_GROUP_TOPIC_PREFIX;
 use rocketmq_model::topic::RETRY_GROUP_TOPIC_PREFIX;
@@ -287,6 +288,17 @@ pub(crate) async fn query_topic_config_state(
         successful_sources,
         failures,
     )
+}
+
+pub(crate) fn retry_consumer_groups(topics: impl IntoIterator<Item = CheetahString>) -> Vec<String> {
+    let mut groups = topics
+        .into_iter()
+        .filter(|topic| topic.starts_with(RETRY_GROUP_TOPIC_PREFIX))
+        .map(|topic| KeyBuilder::parse_group(topic.as_str()))
+        .collect::<Vec<_>>();
+    groups.sort();
+    groups.dedup();
+    groups
 }
 
 pub(crate) async fn query_consumer_group_config_state(

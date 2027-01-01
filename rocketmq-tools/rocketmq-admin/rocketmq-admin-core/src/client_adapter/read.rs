@@ -2132,12 +2132,7 @@ impl ConsumerQueryAdmin for ReadAdminSession {
                 .await
                 .map_err(|source| promote_to_admin_error("fetch_all_topic_list", source))?;
             let mut groups = Vec::new();
-            for retry_topic in topic_list
-                .topic_list
-                .into_iter()
-                .filter(|topic| topic.starts_with(RETRY_GROUP_TOPIC_PREFIX))
-            {
-                let group = KeyBuilder::parse_group(retry_topic.as_str());
+            for group in crate::read_queries::retry_consumer_groups(topic_list.topic_list) {
                 let mut summary = consumer::ConsumerGroupSummary {
                     group: group.clone(),
                     version: 0,
@@ -2173,7 +2168,6 @@ impl ConsumerQueryAdmin for ReadAdminSession {
                 }
                 groups.push(summary);
             }
-            groups.sort_by(|left, right| left.group.cmp(&right.group));
             Ok(consumer::ListConsumerGroupsResult { groups })
         })
     }
@@ -2195,12 +2189,7 @@ impl ConsumerQueryAdmin for ReadAdminSession {
             // an empty inventory authoritative and keeps enrichment failures
             // partial rather than converting known group rows into a total error.
             let mut successful_sources = 1usize;
-            for retry_topic in topic_list
-                .topic_list
-                .into_iter()
-                .filter(|topic| topic.starts_with(RETRY_GROUP_TOPIC_PREFIX))
-            {
-                let group = KeyBuilder::parse_group(retry_topic.as_str());
+            for group in crate::read_queries::retry_consumer_groups(topic_list.topic_list) {
                 let mut summary = default_consumer_group_summary(&group);
                 let stats = self
                     .inner
@@ -2238,7 +2227,6 @@ impl ConsumerQueryAdmin for ReadAdminSession {
                 }
                 groups.push(summary);
             }
-            groups.sort_by(|left, right| left.group.cmp(&right.group));
             AdminQueryResult::from_sources(
                 consumer::ListConsumerGroupsResult { groups },
                 successful_sources,
@@ -2723,7 +2711,7 @@ async fn consumer_group_inventory(
 ) -> AdminResult<AdminQueryResult<consumer::ConsumerGroupInventoryResult>> {
     let topics = source.fetch_retry_topics().await?;
     Ok(AdminQueryResult::complete(consumer::ConsumerGroupInventoryResult {
-        groups: retry_consumer_groups(topics),
+        groups: crate::read_queries::retry_consumer_groups(topics),
     }))
 }
 
@@ -2748,17 +2736,6 @@ async fn enrich_consumer_groups_exact(
         successful_sources,
         failures,
     )
-}
-
-fn retry_consumer_groups(topics: impl IntoIterator<Item = CheetahString>) -> Vec<String> {
-    let mut groups = topics
-        .into_iter()
-        .filter(|topic| topic.starts_with(RETRY_GROUP_TOPIC_PREFIX))
-        .map(|topic| KeyBuilder::parse_group(topic.as_str()))
-        .collect::<Vec<_>>();
-    groups.sort();
-    groups.dedup();
-    groups
 }
 
 struct ConsumerConnectionSummary {

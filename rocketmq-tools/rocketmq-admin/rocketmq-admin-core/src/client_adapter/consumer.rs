@@ -20,11 +20,9 @@ use cheetah_string::CheetahString;
 use rocketmq_client_rust::{ConsumerAdmin as _, ReadFailureCode, RouteAdmin as _, TopicAdmin as _};
 use rocketmq_error::Error as CanonicalError;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
-use rocketmq_model::common::key_builder::KeyBuilder;
 use rocketmq_model::common::message::message_enum::MessageRequestMode;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::message::MessageQueue;
-use rocketmq_model::topic::RETRY_GROUP_TOPIC_PREFIX;
 use rocketmq_protocol::common::wire_constants::MASTER_ID;
 use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
 use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
@@ -92,12 +90,7 @@ impl ConsumerAdmin for AdminSession {
                 .await
                 .map_err(|source| promote_to_admin_error("fetch_all_topic_list", source))?;
             let mut groups = Vec::new();
-            for retry_topic in topic_list
-                .topic_list
-                .into_iter()
-                .filter(|topic| topic.starts_with(RETRY_GROUP_TOPIC_PREFIX))
-            {
-                let group = KeyBuilder::parse_group(retry_topic.as_str());
+            for group in crate::read_queries::retry_consumer_groups(topic_list.topic_list) {
                 let mut summary = consumer::ConsumerGroupSummary {
                     group: group.clone(),
                     version: 0,
@@ -134,7 +127,6 @@ impl ConsumerAdmin for AdminSession {
                 }
                 groups.push(summary);
             }
-            groups.sort_by(|left, right| left.group.cmp(&right.group));
             Ok(consumer::ListConsumerGroupsResult { groups })
         })
     }
@@ -153,12 +145,7 @@ impl ConsumerAdmin for AdminSession {
             let mut groups = Vec::new();
             let mut failures = Vec::new();
             let mut successful_sources = 1usize;
-            for retry_topic in topic_list
-                .topic_list
-                .into_iter()
-                .filter(|topic| topic.starts_with(RETRY_GROUP_TOPIC_PREFIX))
-            {
-                let group = KeyBuilder::parse_group(retry_topic.as_str());
+            for group in crate::read_queries::retry_consumer_groups(topic_list.topic_list) {
                 let mut summary = default_consumer_group_summary(&group);
                 let stats = rocketmq_client_rust::MQAdminReadExt::examine_consume_stats_with_evidence(
                     &self.inner,
@@ -195,7 +182,6 @@ impl ConsumerAdmin for AdminSession {
                 }
                 groups.push(summary);
             }
-            groups.sort_by(|left, right| left.group.cmp(&right.group));
             AdminQueryResult::from_sources(
                 consumer::ListConsumerGroupsResult { groups },
                 successful_sources,
@@ -872,7 +858,7 @@ async fn consumer_group_inventory(
 ) -> AdminResult<AdminQueryResult<consumer::ConsumerGroupInventoryResult>> {
     let topics = source.fetch_retry_topics().await?;
     Ok(AdminQueryResult::complete(consumer::ConsumerGroupInventoryResult {
-        groups: retry_consumer_groups(topics),
+        groups: crate::read_queries::retry_consumer_groups(topics),
     }))
 }
 
@@ -897,17 +883,6 @@ async fn enrich_consumer_groups_exact(
         successful_sources,
         failures,
     )
-}
-
-fn retry_consumer_groups(topics: impl IntoIterator<Item = CheetahString>) -> Vec<String> {
-    let mut groups = topics
-        .into_iter()
-        .filter(|topic| topic.starts_with(RETRY_GROUP_TOPIC_PREFIX))
-        .map(|topic| KeyBuilder::parse_group(topic.as_str()))
-        .collect::<Vec<_>>();
-    groups.sort();
-    groups.dedup();
-    groups
 }
 
 struct GroupConnectionSummary {
