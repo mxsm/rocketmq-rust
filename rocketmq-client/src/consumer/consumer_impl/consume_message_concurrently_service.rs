@@ -43,6 +43,7 @@ use tracing::warn;
 use crate::base::client_config::ClientConfig;
 use crate::consumer::consumer_impl::bounded_consume_scheduler::BoundedConsumeScheduler;
 use crate::consumer::consumer_impl::bounded_consume_scheduler::ConsumeDisposition;
+use crate::consumer::consumer_impl::consume_message_service::record_concurrent_batch;
 use crate::consumer::consumer_impl::consume_message_service::ConsumeMessageServiceTrait;
 use crate::consumer::consumer_impl::default_mq_push_consumer_impl::DefaultMQPushConsumerImpl;
 use crate::consumer::consumer_impl::pop_process_queue::PopProcessQueue;
@@ -238,30 +239,13 @@ impl ConsumeMessageConcurrentlyService {
         if consume_request.msgs.is_empty() {
             return Vec::new();
         }
-        let ack_index = normalize_ack_index(status, context.ack_index, consume_request.msgs.len());
-
-        // Update per-topic/group consume throughput counters, split by ack index.
-        if let Some(impl_) = self.consumer_impl() {
-            if let Some(client_instance) = impl_.get_mq_client_factory() {
-                let mgr = client_instance.consumer_stats_manager();
-                let topic = consume_request.message_queue.topic().as_str();
-                let group = self.consumer_group.as_str();
-                let total = consume_request.msgs.len() as u64;
-                match status {
-                    ConsumeConcurrentlyStatus::ConsumeSuccess => {
-                        let ok = (ack_index + 1).max(0) as u64;
-                        mgr.inc_consume_ok_tps(group, topic, ok);
-                        if total > ok {
-                            mgr.inc_consume_failed_tps(group, topic, total - ok);
-                        }
-                    }
-                    ConsumeConcurrentlyStatus::ReconsumeLater => {
-                        mgr.inc_consume_failed_tps(group, topic, total);
-                    }
-                }
-            }
-        }
-
+        let ack_index = record_concurrent_batch(
+            self.consumer_impl().as_deref(),
+            self.consumer_group.as_str(),
+            context,
+            status,
+            consume_request.msgs.len(),
+        );
         let mut msg_back_failed = Vec::new();
         match self.consumer_config.message_model {
             MessageModel::Broadcasting => {
@@ -858,16 +842,6 @@ pub(crate) fn attach_consume_start_time(msgs: &mut [Arc<StoredMessage>], start_t
     }
 }
 
-fn normalize_ack_index(status: ConsumeConcurrentlyStatus, ack_index: i32, message_count: usize) -> i32 {
-    if message_count == 0 {
-        return -1;
-    }
-    match status {
-        ConsumeConcurrentlyStatus::ConsumeSuccess => ack_index.clamp(-1, message_count as i32 - 1),
-        ConsumeConcurrentlyStatus::ReconsumeLater => -1,
-    }
-}
-
 fn classify_concurrent_consume_return_type(
     status: Option<ConsumeConcurrentlyStatus>,
     has_exception: bool,
@@ -1053,20 +1027,6 @@ mod tests {
         let context = ConsumeConcurrentlyContext::new(message_queue());
 
         assert!(!service.send_message_back(&mut msg, &context).await);
-    }
-
-    #[test]
-    fn normalize_ack_index_clamps_public_listener_values() {
-        assert_eq!(
-            normalize_ack_index(ConsumeConcurrentlyStatus::ConsumeSuccess, -3, 2),
-            -1
-        );
-        assert_eq!(normalize_ack_index(ConsumeConcurrentlyStatus::ConsumeSuccess, 99, 2), 1);
-        assert_eq!(
-            normalize_ack_index(ConsumeConcurrentlyStatus::ReconsumeLater, 99, 2),
-            -1
-        );
-        assert_eq!(normalize_ack_index(ConsumeConcurrentlyStatus::ConsumeSuccess, 0, 0), -1);
     }
 
     #[test]
