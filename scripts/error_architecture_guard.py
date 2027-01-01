@@ -39,6 +39,8 @@ PROXY_REMOTING_BOUNDARY = ROOT / "rocketmq-proxy" / "src" / "remoting.rs"
 EXTERNAL_CFG_TEST_MODULES = frozenset(
     {
         "rocketmq-store-rocksdb/src/release_checkpoint_tests.rs",
+        "rocketmq-tieredstore/src/object_store/backend/tests.rs",
+        "rocketmq-tieredstore/src/object_store/backend/s3/tests.rs",
     }
 )
 
