@@ -43,6 +43,86 @@ pub struct LocalMessage {
     pub bytes: Bytes,
 }
 
+/// Byte range of one property value in a shared key text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalKeySpan {
+    start: usize,
+    end: usize,
+}
+
+/// Shared text holding the key values of one upload group.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalKeyText {
+    text: String,
+}
+
+impl LocalKeyText {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, value: &str) -> LocalKeySpan {
+        let start = self.text.len();
+        self.text.push_str(value);
+        LocalKeySpan {
+            start,
+            end: self.text.len(),
+        }
+    }
+
+    pub fn get(&self, span: LocalKeySpan) -> Option<&str> {
+        self.text.get(span.start..span.end)
+    }
+
+    pub fn len(&self) -> usize {
+        self.text.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capacity(&self) -> usize {
+        self.text.capacity()
+    }
+
+    /// Releases the text and its allocation.
+    pub(crate) fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    /// Rolls back to a previously saved length of this same buffer.
+    ///
+    /// `len` must come from an earlier [`Self::len`] of this buffer, so it is
+    /// always a valid UTF-8 boundary. Other values may panic or do nothing.
+    pub(crate) fn truncate(&mut self, len: usize) {
+        if len <= self.text.len() {
+            self.text.truncate(len);
+        }
+    }
+}
+
+/// Index fields of a record read into an upload group. The key values are
+/// ranges in the group's [`LocalKeyText`], not copies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalIndexMessage {
+    pub unit: LocalCqUnit,
+    pub store_timestamp: i64,
+    pub keys: Option<LocalKeySpan>,
+    pub uniq_key: Option<LocalKeySpan>,
+}
+
+impl LocalIndexMessage {
+    pub fn keys<'a>(&self, text: &'a LocalKeyText) -> Option<&'a str> {
+        self.keys.and_then(|span| text.get(span))
+    }
+
+    pub fn uniq_key<'a>(&self, text: &'a LocalKeyText) -> Option<&'a str> {
+        self.uniq_key.and_then(|span| text.get(span))
+    }
+}
+
 /// Copies records of one queue into an upload buffer.
 pub trait LocalRecordReader {
     /// Appends the record to `log` and returns its index fields with empty `bytes`. Returns None
@@ -50,6 +130,31 @@ pub trait LocalRecordReader {
     ///
     /// The caller discards whatever a missing or rejected record left in `log`.
     fn append(&mut self, unit: &LocalCqUnit, log: &mut BytesMut) -> Result<Option<LocalMessage>, StoreError>;
+
+    /// Appends the record to `log` and returns its index fields with key ranges in `keys`.
+    /// Returns None if local retention removed the record.
+    ///
+    /// Both buffers are append-only: the caller discards whatever a missing or
+    /// rejected record left in `log` and rolls `keys` back to the length it
+    /// returned before the read.
+    fn append_index(
+        &mut self,
+        unit: &LocalCqUnit,
+        log: &mut BytesMut,
+        keys: &mut LocalKeyText,
+    ) -> Result<Option<LocalIndexMessage>, StoreError> {
+        let Some(message) = self.append(unit, log)? else {
+            return Ok(None);
+        };
+        let keys_span = message.keys.as_deref().map(|value| keys.push(value));
+        let uniq_key = message.uniq_key.as_deref().map(|value| keys.push(value));
+        Ok(Some(LocalIndexMessage {
+            unit: message.unit,
+            store_timestamp: message.store_timestamp,
+            keys: keys_span,
+            uniq_key,
+        }))
+    }
 }
 
 struct SingleReads<'a, S: ?Sized>(&'a S);

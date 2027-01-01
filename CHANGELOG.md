@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **docs(store):** Describe what `MessageStoreReader::select_one_message_by_offset_with_size` selects ([#16794](https://github.com/mxsm/rocketmq-rust/issues/16794)).
+- **docs(error):** Clarify that `Error::backtrace` borrows the backtrace captured at construction according to `BacktracePolicy`: `Never` always yields `None`, and `OnDemand` returns a trace only when `BacktraceStatus::Captured` was reported ([#16803](https://github.com/mxsm/rocketmq-rust/issues/16803)).
+- **docs(broker):** Describe the host and port checks in the NameServer address fallback ([#16795](https://github.com/mxsm/rocketmq-rust/issues/16795)).
+- **docs(transport):** Describe the optional outbound sender held by `ChannelInner::outbound_queue_tx` ([#16687](https://github.com/mxsm/rocketmq-rust/issues/16687)).
+- **docs(broker):** Correct the `ColdDataCgCtrService::remove_cg_cold_read_threshold` Rustdoc: it removes only the group's custom threshold and keeps its byte count, so later checks use the default group threshold and still enforce the global limit ([#16800](https://github.com/mxsm/rocketmq-rust/issues/16800)).
 - **docs(namesrv):** Clarify that `NameServerRuntime::wait_for_inflight_requests` can also end when its timeout elapses, that the report records the timeout and the remaining requests, and that timing out does not cancel them ([#16777](https://github.com/mxsm/rocketmq-rust/issues/16777)).
 - **docs(proxy):** Clarify that `build_query_assignment_response` gives an orderly group without a Lite binding one assignment per read queue, and all other groups one assignment with ID `-1` per readable broker ([#16768](https://github.com/mxsm/rocketmq-rust/issues/16768)).
 - **docs(store):** Document that `MappedFile::commit` returns the committed byte position, not a page count, and leaves durability to `MappedFile::flush` ([#16544](https://github.com/mxsm/rocketmq-rust/issues/16544)).
