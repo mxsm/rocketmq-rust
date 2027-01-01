@@ -27,17 +27,21 @@ impl JavaStringHasher {
                 .encode_utf16()
                 .fold(hash, |h, unit| h.wrapping_mul(31).wrapping_add(i32::from(unit)));
         }
-        // Every ASCII byte is one code unit, so four of them fold in one step.
-        let (words, rest) = s.as_bytes().as_chunks::<4>();
-        let mut h = hash;
-        for &[a, b, c, d] in words {
-            let word = i32::from(a) * (31 * 31 * 31) + i32::from(b) * (31 * 31) + i32::from(c) * 31 + i32::from(d);
-            h = h.wrapping_mul(31 * 31 * 31 * 31).wrapping_add(word);
+        // Every ASCII byte is one code unit, so eight of them fold in one step.
+        const POW: [u32; 8] = [1_742_810_335, 887_503_681, 28_629_151, 923_521, 29_791, 961, 31, 1];
+        const POW8: u32 = 2_487_512_833;
+        let (words, rest) = s.as_bytes().as_chunks::<8>();
+        let mut h = hash as u32;
+        for word in words {
+            let folded = word.iter().zip(POW).fold(0u32, |sum, (&byte, power)| {
+                sum.wrapping_add(u32::from(byte).wrapping_mul(power))
+            });
+            h = h.wrapping_mul(POW8).wrapping_add(folded);
         }
         for &byte in rest {
-            h = h.wrapping_mul(31).wrapping_add(i32::from(byte));
+            h = h.wrapping_mul(31).wrapping_add(u32::from(byte));
         }
-        h
+        h as i32
     }
 }
 
