@@ -43,7 +43,8 @@ static NEXT_REGISTRATION_EPOCH: AtomicU64 = AtomicU64::new(1);
 ///
 /// Contains heartbeat timestamp and data version for a live broker.
 pub struct BrokerLiveInfo {
-    /// Last heartbeat timestamp (milliseconds since epoch)
+    /// Greatest heartbeat timestamp accepted for this broker (milliseconds since epoch).
+    /// Older heartbeat values leave this stored time unchanged.
     last_update_timestamp: AtomicU64,
     /// Monotonic generation advanced for every accepted heartbeat.
     heartbeat_generation: AtomicU64,
@@ -79,7 +80,7 @@ impl BrokerLiveInfo {
     /// Create new broker live info
     ///
     /// # Arguments
-    /// * `timestamp` - Current timestamp in milliseconds
+    /// * `timestamp` - Heartbeat time in milliseconds. Older values leave the stored time unchanged.
     /// * `data_version` - Data version
     pub fn new(timestamp: u64, data_version: DataVersion, remote_addr: SocketAddr, channel_id: CheetahString) -> Self {
         Self {
@@ -132,7 +133,7 @@ impl BrokerLiveInfo {
         current_time.saturating_sub(self.last_update_timestamp()) < self.heartbeat_timeout_millis
     }
 
-    /// Return the last accepted heartbeat timestamp.
+    /// Returns the greatest timestamp recorded for this broker registration.
     pub fn last_update_timestamp(&self) -> u64 {
         self.last_update_timestamp.load(Ordering::Acquire)
     }
@@ -157,7 +158,7 @@ impl BrokerLiveInfo {
 
     /// Atomically update the timestamp without allowing it to move backwards.
     ///
-    /// Returns the new heartbeat generation.
+    /// Advances the heartbeat generation and returns it, even when the stored timestamp does not increase.
     pub fn update_timestamp(&self, timestamp: u64) -> u64 {
         self.last_update_timestamp.fetch_max(timestamp, Ordering::AcqRel);
         self.heartbeat_generation.fetch_add(1, Ordering::AcqRel) + 1
