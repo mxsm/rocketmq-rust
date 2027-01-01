@@ -1080,9 +1080,13 @@ impl ConsumerService {
                 .fetch_all_topic_list()
                 .await
                 .map_err(crate::IntoCanonicalError::into_canonical_error)?;
+            let mut seen_groups = HashSet::new();
             for topic in topic_list.topic_list {
                 if topic.starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX) {
                     let consumer_group = KeyBuilder::parse_group(&topic);
+                    if !seen_groups.insert(consumer_group.clone()) {
+                        continue;
+                    }
                     let mut group_consume_info = GroupConsumeInfo {
                         group: consumer_group.clone(),
                         version: 0,
@@ -1184,8 +1188,12 @@ impl ConsumerService {
                         .collect::<Vec<_>>();
                     retry_topics.sort();
 
+                    let mut seen_groups = HashSet::new();
                     for retry_topic in retry_topics {
                         let consumer_group = KeyBuilder::parse_group(&retry_topic);
+                        if !seen_groups.insert(consumer_group.clone()) {
+                            continue;
+                        }
                         groups_scanned += 1;
                         if request.include_undone_msgs() {
                             match Self::query_consumer_progress_with_admin(
@@ -1528,6 +1536,51 @@ mod tests {
 
         assert_eq!(request.consumer_group().unwrap().as_str(), "GroupA");
         assert!(request.show_client_ip());
+    }
+
+    #[tokio::test]
+    async fn consumer_progress_lists_each_group_once_for_pop_retry_topics() {
+        use crate::client_adapter::{ClientRuntime, ClientRuntimeConfig, TelemetryHandle};
+        use rocketmq_protocol::code::request_code::RequestCode;
+        use rocketmq_protocol::code::response_code::ResponseCode;
+        use rocketmq_protocol::protocol::RemotingCommand;
+        use rocketmq_runtime::RuntimeContext;
+        use tokio::net::TcpListener;
+
+        let owner = RuntimeContext::from_current("retry-group-scan");
+        let runtime = ClientRuntime::try_new(
+            owner.service_context("client"),
+            ClientRuntimeConfig::default(),
+            TelemetryHandle::noop(),
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let respond = |request: &RemotingCommand| {
+            let reply = RemotingCommand::create_success_response_command();
+            match RequestCode::from(request.code()) {
+                RequestCode::GetAllTopicListFromNameserver => reply.set_body(
+                    r#"{"topicList":["Orders","%RETRY%worker","%RETRY%billing+Orders","%RETRY%worker+Orders","%RETRY%billing+Refunds"]}"#,
+                ),
+                RequestCode::GetRouteinfoByTopic => reply.set_code(ResponseCode::TopicNotExist),
+                code => panic!("unexpected request {code:?}"),
+            }
+        };
+        let request = ConsumerProgressRequest::try_new(None, None, false, None, Some(addr)).unwrap();
+        let progress =
+            ConsumerService::query_consumer_progress_by_request_with_credentials(request, None, runtime.clone());
+        let result = tokio::select! {
+            _ = crate::test_server::serve(&listener, respond) => unreachable!(),
+            result = progress => result.unwrap(),
+        };
+        assert!(runtime.shutdown().await.is_healthy());
+        let ConsumerProgressResult::All(groups) = result else {
+            panic!("expected progress for all groups");
+        };
+        assert_eq!(
+            groups.iter().map(|row| row.group.as_str()).collect::<Vec<_>>(),
+            ["worker", "billing"]
+        );
     }
 
     #[test]
