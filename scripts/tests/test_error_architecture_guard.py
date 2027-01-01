@@ -168,6 +168,29 @@ fn render_source() {
         self.assertTrue(self.guard.is_test_source_path(test_path))
         self.assertTrue(self.guard.is_test_context(test_path, 1))
 
+    def test_tiered_backend_redaction_tests_are_test_only(self):
+        backend = ROOT / "rocketmq-tieredstore" / "src" / "object_store" / "backend"
+        for module in (backend, backend / "s3"):
+            with self.subTest(module=module):
+                parent = module.with_suffix(".rs").read_text(encoding="utf-8")
+                self.assertRegex(parent, r"(?m)^#\[cfg\(test\)\]\s+mod tests;")
+                self.assertEqual([], self.guard.find_source_stringification([module / "tests.rs"]))
+
+    def test_unregistered_tiered_tests_file_still_reports_source_formatting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "rocketmq-tieredstore/src/object_store/backend/other/tests.rs"
+            path.parent.mkdir(parents=True)
+            path.write_text('let detail = format!("{error:?} {error}");\n', encoding="utf-8")
+            original_root = self.guard.ROOT
+            self.guard.ROOT = root
+            try:
+                findings = self.guard.find_source_stringification([path])
+            finally:
+                self.guard.ROOT = original_root
+
+        self.assertEqual([1], [finding.line for finding in findings])
+
     def test_does_not_skip_arbitrary_tests_suffix(self):
         source_root = ROOT / "rocketmq-store-rocksdb" / "src"
         with tempfile.TemporaryDirectory(prefix="guard-fixture-", dir=source_root) as directory:
