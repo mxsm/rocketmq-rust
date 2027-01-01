@@ -1841,10 +1841,10 @@ async fn lineage_waits_for_durable_confirmed_end_without_a_second_notification()
     dispatched(&store, 1).await;
     assert_eq!(f.reads(), 1);
     limit.store(4099, SeqCst);
-    advance(Duration::from_millis(11)).await;
+    advance(Duration::from_millis(81)).await;
     assert_eq!(store.metrics().messages_dispatch_total(), 1);
     limit.store(4100, SeqCst);
-    advance(Duration::from_millis(11)).await;
+    advance(Duration::from_millis(81)).await;
     until(|| f.reads() == 2).await;
     tokio::time::resume();
     store.shutdown().await.unwrap();
@@ -2113,7 +2113,7 @@ async fn gt2_confirmation_wait_does_not_rescan_an_ineligible_page() {
     assert_eq!((f.reads(), f.writes()), (0, 0));
     assert_eq!(f.source.units.load(SeqCst), 32, "only the initial CQ page is needed");
     limit.store(i64::MAX, SeqCst);
-    advance(Duration::from_millis(11)).await;
+    advance(Duration::from_millis(81)).await;
     tokio::time::resume();
     dispatched(&store, 64).await;
     ordered(&store, 0, 64).await;
@@ -2139,7 +2139,8 @@ async fn gt2_confirmation_wait_preserves_the_deadline_and_rechecks_local_retenti
     assert_eq!(f.source.units.load(SeqCst), 4, "do not reread the unconfirmed tail");
     f.source.min.store(2, SeqCst);
     limit.store(i64::MAX, SeqCst);
-    advance(Duration::from_millis(11)).await;
+    // The pause grows to 80 ms while the same unconfirmed head keeps failing.
+    advance(Duration::from_millis(81)).await;
     tokio::time::resume();
     dispatched(&store, 3).await;
     let gap = store.fetcher().get_message(TOPIC.into(), 0, 1, 1).await.unwrap();

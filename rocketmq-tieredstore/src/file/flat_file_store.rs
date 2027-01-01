@@ -88,6 +88,8 @@ where
     dispatch: std::sync::OnceLock<Dispatch>,
     #[cfg(test)]
     pub(crate) latency_samples: parking_lot::Mutex<Vec<(i64, u64)>>,
+    #[cfg(test)]
+    prepare_gate: parking_lot::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     index_file: IndexFileSegment<P>,
     pub(crate) index: crate::index::LocalIndex<P>,
     cleanup_metrics: parking_lot::Mutex<CleanupMetrics>,
@@ -142,6 +144,8 @@ where
             dispatch: std::sync::OnceLock::new(),
             #[cfg(test)]
             latency_samples: parking_lot::Mutex::default(),
+            #[cfg(test)]
+            prepare_gate: parking_lot::Mutex::default(),
             index_file,
             cleanup_metrics: parking_lot::Mutex::default(),
             deletions: Arc::default(),
@@ -622,23 +626,29 @@ where
         &self,
         topic: &str,
         queue_id: i32,
-        mut offset: u64,
-        messages: &[crate::dispatcher::local_source::LocalMessage],
+        offset: u64,
+        messages: &[crate::dispatcher::local_source::LocalIndexMessage],
+        keys: &crate::dispatcher::local_source::LocalKeyText,
         indexed: &mut usize,
     ) -> Result<(), StoreError> {
-        let mut entries = Vec::with_capacity(messages.len());
-        for message in messages {
-            crate::index::collect(&mut entries, topic, queue_id, offset, message);
-            offset += message.unit.size as u64;
-        }
-        if entries.is_empty() {
+        let group = crate::index::IndexGroup::new(topic, queue_id, offset, messages, keys);
+        // Key splitting and deduplication must finish before this outer lock
+        // so an expiry writer cannot block lookups behind them.
+        #[cfg(test)]
+        let records = match self.prepare_gate.lock().clone() {
+            Some(hook) => group.prepare_with(|| hook()),
+            None => group.prepare(),
+        };
+        #[cfg(not(test))]
+        let records = group.prepare();
+        if records.is_empty() {
             return Ok(());
         }
         let _shared = self
             .index_updates
             .try_read()
             .map_err(|_| crate::error::unavailable(StoreOperation::AppendDerived))?;
-        self.index.append(&entries, indexed).await
+        self.index.append_group(&group, &records, indexed).await
     }
 
     pub async fn query_index_entries(
@@ -948,6 +958,51 @@ mod tests {
         files.evict_idle_at(tokio::time::Instant::now() + idle).await;
         assert_eq!(files.flat_file_count(), 0);
         assert_eq!(files.get("A", 0).unwrap().consume_queue_min_offset(), 7);
+    }
+
+    #[cfg(feature = "serde")]
+    #[tokio::test]
+    async fn cleanup_acquires_the_index_writer_while_group_keys_are_prepared() -> Result<(), StoreError> {
+        let root = tempfile::tempdir().unwrap();
+        let config = index_config(root.path());
+        let provider = crate::PosixProvider::new(root.path().into());
+        let metadata = Arc::new(JsonMetadataStore::new(config.clone()));
+        let store = Arc::new(TieredFlatFileStore::new(config, metadata, provider));
+        let keys_text = (0..64).map(|i| format!("k-{i:02}")).collect::<Vec<_>>().join(" ");
+        let mut shared = crate::dispatcher::local_source::LocalKeyText::new();
+        let key_span = shared.push(&keys_text);
+        let messages = [crate::dispatcher::local_source::LocalIndexMessage {
+            unit: crate::dispatcher::local_source::LocalCqUnit {
+                queue_offset: 0,
+                commit_log_offset: 0,
+                size: 8,
+                tags_code: 0,
+            },
+            store_timestamp: 100,
+            keys: Some(key_span),
+            uniq_key: None,
+        }];
+        let writer_free = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hook_store = Arc::downgrade(&store);
+        let hook_result = writer_free.clone();
+        store.prepare_gate.lock().replace(Arc::new(move || {
+            if let Some(store) = hook_store.upgrade() {
+                hook_result.store(
+                    store.index_updates.try_write().is_ok(),
+                    std::sync::atomic::Ordering::SeqCst,
+                );
+            }
+        }));
+        let mut indexed = 0;
+        store
+            .append_index_group("TopicA", 0, 0, &messages, &shared, &mut indexed)
+            .await?;
+        assert_eq!(indexed, 64);
+        assert!(
+            writer_free.load(std::sync::atomic::Ordering::SeqCst),
+            "cleanup must be able to take the writer while group keys are prepared"
+        );
+        Ok(())
     }
 
     #[cfg(feature = "serde")]

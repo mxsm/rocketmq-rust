@@ -24,7 +24,20 @@ use rocketmq_store_api::{StoreError, StoreOperation};
 use tokio::time::Instant;
 
 use super::{corrupt, io};
-use crate::file::index_file_segment::codec::*;
+use crate::file::index_file_segment::codec::decode_header;
+use crate::file::index_file_segment::codec::decode_record_header;
+use crate::file::index_file_segment::codec::decode_record_payload;
+use crate::file::index_file_segment::codec::encode_header;
+use crate::file::index_file_segment::codec::encode_record_ref_into;
+use crate::file::index_file_segment::codec::item_base_position;
+use crate::file::index_file_segment::codec::java_positive_hash;
+use crate::file::index_file_segment::codec::key_hash;
+use crate::file::index_file_segment::codec::slot_position;
+use crate::file::index_file_segment::codec::topic_hash;
+use crate::file::index_file_segment::codec::IndexRecordRef;
+use crate::file::index_file_segment::codec::IndexSegmentHeader;
+use crate::file::index_file_segment::codec::HEADER_SIZE;
+use crate::file::index_file_segment::codec::ITEM_HEADER_SIZE;
 use crate::{TieredIndexEntry, TieredStoreConfig};
 
 const BLOCK_SLOTS: usize = 4096;
@@ -107,6 +120,15 @@ impl Builder {
 
     /// Stage a group once. The on-disk header advances only after the records.
     pub fn append(&mut self, path: &Path, entries: &[TieredIndexEntry]) -> Result<usize, StoreError> {
+        self.append_records(path, entries.iter().map(IndexRecordRef::from), entries.len())
+    }
+
+    pub(super) fn append_records<'a>(
+        &mut self,
+        path: &Path,
+        records: impl Iterator<Item = IndexRecordRef<'a>>,
+        capacity_hint: usize,
+    ) -> Result<usize, StoreError> {
         let mut h = self.header.clone();
         let mut earliest = self.earliest;
         if h.item_count == 0 {
@@ -121,48 +143,54 @@ impl Builder {
         if h.item_count == 0 {
             file.set_len(self.length).map_err(io)?;
         }
-        let capacity = entries.len().min((h.max_index_items - h.item_count) as usize);
+        let capacity = capacity_hint.min((h.max_index_items - h.item_count) as usize);
         let mut tail = BytesMut::with_capacity(capacity.saturating_mul(ITEM_HEADER_SIZE));
         let mut undo = Vec::with_capacity(capacity);
         // The entries of a group share their topic.
         let mut topic = ("", topic_hash(""));
-        let mut encoded = Ok(());
-        for entry in entries {
+        let mut records = records;
+        loop {
             if h.item_count == h.max_index_items || h.occupied_slot_count == h.hash_slot_count {
                 break;
             }
-            if topic.0 != entry.topic {
-                topic = (&entry.topic, topic_hash(&entry.topic));
+            let Some(record) = records.next() else {
+                break;
+            };
+            if topic.0 != record.topic {
+                topic = (record.topic, topic_hash(record.topic));
             }
-            let hash_code = key_hash(topic.1, &entry.key);
+            let hash_code = key_hash(topic.1, record.key);
             let slot = hash_code as usize % h.hash_slot_count as usize;
             let previous_offset = self.heads.replace(slot, self.length + tail.len() as u64);
             undo.push((slot, previous_offset));
             h.occupied_slot_count += u32::from(previous_offset == 0);
-            encoded = encode_record_into(
+            if let Err(error) = encode_record_ref_into(
                 StoreOperation::AppendDerived,
-                entry,
+                &record,
                 hash_code,
                 previous_offset,
                 h.begin_timestamp,
                 &mut tail,
-            );
-            if encoded.is_err() {
-                break;
+            ) {
+                // A retry must not follow a link into its own incomplete batch.
+                for (slot, previous) in undo.into_iter().rev() {
+                    self.heads.replace(slot, previous);
+                }
+                file.set_len(self.length).map_err(io)?;
+                write_at(&mut file, 0, &encode_header(&self.header)).map_err(io)?;
+                return Err(error);
             }
-            earliest = earliest.min(entry.store_timestamp);
-            h.end_timestamp = h.end_timestamp.max(entry.store_timestamp);
+            earliest = earliest.min(record.store_timestamp);
+            h.end_timestamp = h.end_timestamp.max(record.store_timestamp);
             h.item_count += 1;
         }
         let count = h.item_count - self.header.item_count;
-        if encoded.is_ok() && count == 0 {
+        if count == 0 {
             return Ok(0);
         }
-        let written = encoded.and_then(|()| {
-            write_at(&mut file, self.length, &tail)
-                .and_then(|()| write_at(&mut file, 0, &encode_header(&h)))
-                .map_err(io)
-        });
+        let written = write_at(&mut file, self.length, &tail)
+            .and_then(|()| write_at(&mut file, 0, &encode_header(&h)))
+            .map_err(io);
         if let Err(e) = written {
             // A retry must not follow a link into its own incomplete batch.
             for (slot, previous) in undo.into_iter().rev() {

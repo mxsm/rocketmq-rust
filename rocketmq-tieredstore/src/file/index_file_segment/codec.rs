@@ -165,9 +165,53 @@ pub(crate) fn encode_record(
     Ok(bytes.freeze())
 }
 
+/// One index record whose text borrows from a group instead of owning copies.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct IndexRecordRef<'a> {
+    pub topic: &'a str,
+    pub key: &'a str,
+    pub queue_id: i32,
+    pub queue_offset: i64,
+    pub commit_log_offset: u64,
+    pub message_size: usize,
+    pub store_timestamp: i64,
+}
+
+impl<'a> From<&'a TieredIndexEntry> for IndexRecordRef<'a> {
+    fn from(entry: &'a TieredIndexEntry) -> Self {
+        Self {
+            topic: &entry.topic,
+            key: &entry.key,
+            queue_id: entry.queue_id,
+            queue_offset: entry.queue_offset,
+            commit_log_offset: entry.commit_log_offset,
+            message_size: entry.message_size,
+            store_timestamp: entry.store_timestamp,
+        }
+    }
+}
+
 pub(crate) fn encode_record_into(
     operation: StoreOperation,
     entry: &TieredIndexEntry,
+    hash_code: u32,
+    previous_offset: u64,
+    segment_begin_timestamp: i64,
+    bytes: &mut BytesMut,
+) -> Result<(), StoreError> {
+    encode_record_ref_into(
+        operation,
+        &IndexRecordRef::from(entry),
+        hash_code,
+        previous_offset,
+        segment_begin_timestamp,
+        bytes,
+    )
+}
+
+pub(crate) fn encode_record_ref_into(
+    operation: StoreOperation,
+    entry: &IndexRecordRef<'_>,
     hash_code: u32,
     previous_offset: u64,
     segment_begin_timestamp: i64,
