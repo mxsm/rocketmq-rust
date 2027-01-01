@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **docs(client):** Describe when `SubscriptionControl::unsubscribe` clears Lite Pull assignments: the initialized default Lite Pull consumer cancels pull work for the topic, removes its queue assignments and discards queued batches for dropped queues before returning, without waiting for a rebalance ([#16799](https://github.com/mxsm/rocketmq-rust/issues/16799)).
+- **docs(observability):** Clarify that `StatisticsItem` updates its counters, invocation count and timestamp before passing all supplied deltas to `Interceptor::inc`, and that modifying the vector does not affect the recorded increments ([#16823](https://github.com/mxsm/rocketmq-rust/issues/16823)).
+- **docs(controller):** Cover first-time broker ID assignment and OpenRaft reuse rules in `Controller::apply_broker_id`: a new set must request ID `1`, an existing set accepts an unused nonnegative ID, and reusing an assigned ID requires a matching `register_check_code` ([#16802](https://github.com/mxsm/rocketmq-rust/issues/16802)).
 - **docs(store):** Describe what `MessageStoreReader::select_one_message_by_offset_with_size` selects ([#16794](https://github.com/mxsm/rocketmq-rust/issues/16794)).
 - **docs(error):** Clarify that `Error::backtrace` borrows the backtrace captured at construction according to `BacktracePolicy`: `Never` always yields `None`, and `OnDemand` returns a trace only when `BacktraceStatus::Captured` was reported ([#16803](https://github.com/mxsm/rocketmq-rust/issues/16803)).
 - **docs(broker):** Describe the host and port checks in the NameServer address fallback ([#16795](https://github.com/mxsm/rocketmq-rust/issues/16795)).
@@ -180,6 +182,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **docs(store-local):** Document that `MappedBuffer::read_copy` returns an owned `Bytes` copy independent of later writes and returns `None` when `range` is reversed or out of bounds ([#14172](https://github.com/mxsm/rocketmq-rust/issues/14172)).
 - **docs(protocol):** Correct the error type returned by `Compressor::decompress` from `std::io::Error` to `rocketmq_error::Error` ([#14157](https://github.com/mxsm/rocketmq-rust/issues/14157)).
 - **docs(protocol):** Correct the error type returned by `Compressor::compress` from `std::io::Error` to `rocketmq_error::Error` ([#14179](https://github.com/mxsm/rocketmq-rust/issues/14179)).
+- **deps:** Update `tailwind-merge` from 3.7.1 to 3.7.3 in the SRE UI lockfile ([#16819](https://github.com/mxsm/rocketmq-rust/issues/16819)).
 - **deps:** Update `@radix-ui/react-tooltip` from 1.4.1 to 1.4.4 in the SRE UI lockfile (`rocketmq-ai/rocketmq-sre/ui`) ([#14091](https://github.com/mxsm/rocketmq-rust/issues/14091)).
 
 - **docs(runtime):** Document that `metadata_io_error` returns an `Internal` error with the `PersistMetadata` operation and retains the supplied cause, with a runnable example that matches the kind, operation, and original I/O error ([#14158](https://github.com/mxsm/rocketmq-rust/issues/14158)).
@@ -280,6 +283,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(client):** Catch unwinding panics from Push queue listeners so the shared rebalance task can continue ([#16471](https://github.com/mxsm/rocketmq-rust/issues/16471)).
 - **fix(client):** Keep Classic Pull from starting LitePull background tasks when a subscription refresh assigns queues ([#16733](https://github.com/mxsm/rocketmq-rust/issues/16733)).
 - **fix(client):** Refresh missing broker routes when Classic Pull and LitePull consumers query minimum or maximum queue offsets ([#16706](https://github.com/mxsm/rocketmq-rust/issues/16706)).
+- **fix(client):** Give each LitePull request its full RPC timeout after it acquires a pull permit ([#16806](https://github.com/mxsm/rocketmq-rust/issues/16806)).
 - **fix(client):** Release unpolled messages held by LitePull process queues on shutdown, even when the consumer handle stays alive ([#16750](https://github.com/mxsm/rocketmq-rust/issues/16750)).
 - **fix(client):** Keep checking other LitePull topics for queue changes when one topic cannot be fetched ([#16600](https://github.com/mxsm/rocketmq-rust/issues/16600)).
 - **fix(client):** Reject invalid LitePull assignment filters before replacing the current tag expression ([#16446](https://github.com/mxsm/rocketmq-rust/issues/16446)).
