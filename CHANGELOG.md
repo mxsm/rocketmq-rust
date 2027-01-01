@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(auth):** Fix the `AuthorizationMetadataManagerImpl` example to demonstrate listing ACLs without an authentication provider, and document that the provider is required to verify user subjects ([#16822](https://github.com/mxsm/rocketmq-rust/issues/16822)).
 - **docs(store):** Describe what `MessageStoreReader::select_one_message_by_offset_with_size` selects ([#16794](https://github.com/mxsm/rocketmq-rust/issues/16794)).
 - **docs(error):** Clarify that `Error::backtrace` borrows the backtrace captured at construction according to `BacktracePolicy`: `Never` always yields `None`, and `OnDemand` returns a trace only when `BacktraceStatus::Captured` was reported ([#16803](https://github.com/mxsm/rocketmq-rust/issues/16803)).
 - **docs(broker):** Describe the host and port checks in the NameServer address fallback ([#16795](https://github.com/mxsm/rocketmq-rust/issues/16795)).

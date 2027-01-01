@@ -88,29 +88,18 @@ use crate::ProviderRegistry;
 /// # Examples
 ///
 /// ```rust,ignore
-/// use rocketmq_auth::AuthorizationMetadataManagerImpl;
-/// use rocketmq_auth::AuthConfig;
-/// use rocketmq_auth::LocalAuthorizationMetadataProvider;
+/// use rocketmq_auth::{AuthConfig, AuthorizationMetadataManagerImpl,
+///     AuthorizationMetadataProvider, LocalAuthorizationMetadataProvider};
 /// use std::sync::Arc;
 ///
-/// // Create manager with local provider
-/// let mut provider = LocalAuthorizationMetadataProvider::new();
-/// provider.initialize(AuthConfig::default(), None)?;
-///
-/// let manager = AuthorizationMetadataManagerImpl::new(Arc::new(provider), None);
-///
-/// // Create ACL for a user
-/// let acl = Acl::of("user:alice", SubjectType::User, policy);
-/// manager.create_acl(acl).await?;
-///
-/// // Query ACL
-/// let user = UserSubject::new("alice");
-/// if let Some(acl) = manager.get_acl(&user).await? {
-///     println!("ACL found: {:?}", acl);
+/// async fn list_entries() -> rocketmq_auth::AuthServiceResult<()> {
+///     let mut provider = LocalAuthorizationMetadataProvider::new();
+///     provider.initialize(AuthConfig::default(), None)?;
+///     let manager = AuthorizationMetadataManagerImpl::new(Arc::new(provider), None);
+///     let entries = manager.list_acl(None, None).await?;
+///     println!("{} ACLs", entries.len());
+///     Ok(())
 /// }
-///
-/// // Cleanup
-/// manager.shutdown().await;
 /// ```
 pub struct AuthorizationMetadataManagerImpl {
     /// Authorization metadata provider for ACL persistence.
@@ -132,7 +121,8 @@ impl AuthorizationMetadataManagerImpl {
     /// # Arguments
     ///
     /// * `authorization_provider` - Provider for ACL storage (required, must be initialized)
-    /// * `authentication_provider` - Optional provider for subject validation
+    /// * `authentication_provider` - Required to verify user subjects. Can
+    ///   be omitted when the manager only lists ACLs.
     ///
     /// # Examples
     ///
@@ -690,7 +680,7 @@ impl AuthorizationMetadataManagerImpl {
 
     /// Verify that the subject exists in the authentication system.
     ///
-    /// For USER subjects, checks with authentication provider (when available).
+    /// For user subjects, a missing authentication provider returns `AuthFailureKind::Unavailable`.
     /// For other subject types, assumes existence.
     async fn verify_subject_exists(&self, acl: &Acl) -> AuthServiceResult<()> {
         if acl.subject_type() == SubjectType::User {
