@@ -280,6 +280,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(admin-cli):** Exclude messages at or after the requested end time from the last batch printed by `printMsg` and `printMsgByQueue`, including tag counts ([#16810](https://github.com/mxsm/rocketmq-rust/issues/16810)).
 - **fix(admin-cli):** Continue `printMsgByQueue` after a filtered batch so later matches are printed and counted ([#16548](https://github.com/mxsm/rocketmq-rust/issues/16548)).
 - **fix(admin-cli):** Read a `consumeMessage` begin or end timestamp without milliseconds (`yyyy-MM-dd#HH:mm:ss`) in the local time zone, like the form with milliseconds, instead of UTC ([#16018](https://github.com/mxsm/rocketmq-rust/issues/16018)).
+- **fix(client):** Exclude messages stored outside the requested time range from Admin key, tag and unique ID query results ([#16839](https://github.com/mxsm/rocketmq-rust/issues/16839)).
 - **fix(client):** Filter admin key, unique ID and tag query results by topic and the requested field when Broker index entries collide ([#16754](https://github.com/mxsm/rocketmq-rust/issues/16754)).
 - **fix(client):** Report the first broker error when every broker queried by the admin key or unique key lookup fails ([#16584](https://github.com/mxsm/rocketmq-rust/issues/16584)).
 - **fix(client):** Return the first broker error when every attempted message query fails instead of reporting that no messages matched ([#16501](https://github.com/mxsm/rocketmq-rust/issues/16501)).
