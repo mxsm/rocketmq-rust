@@ -121,10 +121,10 @@ impl ConsumerStatsManager {
         }
     }
 
-    /// Starts background sampling tasks.
-    ///
-    /// Spawns three background tasks that advance the sliding-window snapshots used
-    /// by [`consume_status`](Self::consume_status):
+    /// Starts three sampling tasks unless task handles already exist. Each task
+    /// samples before its first sleep. [`consume_status`](Self::consume_status)
+    /// reads the minute and hour windows. The hourly task maintains a separate
+    /// day window.
     ///
     /// - every 10 s: `cs_list_minute` (drives per-minute stats)
     /// - every 10 min: `cs_list_hour` (drives per-hour stats)
