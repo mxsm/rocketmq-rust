@@ -164,7 +164,8 @@ impl Args {
     ///
     /// # Returns
     ///
-    /// `Ok(())` if all addresses are valid, otherwise returns error
+    /// Returns `Ok(())` when each nonempty, trimmed entry parses as a socket
+    /// address or passes the host and port fallback. Empty entries are ignored.
     fn validate_namesrv_addr(&self, namesrv_addr: &str) -> Result<(), BrokerArgsError> {
         if namesrv_addr.is_empty() {
             return Ok(());
@@ -193,7 +194,8 @@ impl Args {
         Ok(())
     }
 
-    /// Check if a string is valid host:port format
+    /// Returns `true` if the input contains exactly one colon and the part
+    /// after it parses as a `u16`. The host part is unchecked and may be empty.
     fn is_valid_host_port(&self, addr: &str) -> bool {
         let parts: Vec<&str> = addr.split(':').collect();
         if parts.len() != 2 {
