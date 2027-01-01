@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **docs(namesrv):** Clarify that `NameServerRuntime::wait_for_inflight_requests` can also end when its timeout elapses, that the report records the timeout and the remaining requests, and that timing out does not cancel them ([#16777](https://github.com/mxsm/rocketmq-rust/issues/16777)).
+- **docs(proxy):** Clarify that `build_query_assignment_response` gives an orderly group without a Lite binding one assignment per read queue, and all other groups one assignment with ID `-1` per readable broker ([#16768](https://github.com/mxsm/rocketmq-rust/issues/16768)).
 - **docs(store):** Document that `MappedFile::commit` returns the committed byte position, not a page count, and leaves durability to `MappedFile::flush` ([#16544](https://github.com/mxsm/rocketmq-rust/issues/16544)).
 - **refactor(transport):** Name the one-way dispatch result for a full queue in the embedded dispatcher test, so the queue limit is visible at the assertion ([#16725](https://github.com/mxsm/rocketmq-rust/issues/16725)).
 - **docs(protocol):** Clarify that `ResetOffsetBodyForC` is the reset-offset request body the broker pushes to consumers on the C++ path while the caller response uses `ResetOffsetBody` ([#16614](https://github.com/mxsm/rocketmq-rust/issues/16614)).
