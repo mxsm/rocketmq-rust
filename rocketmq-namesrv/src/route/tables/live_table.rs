@@ -43,8 +43,7 @@ static NEXT_REGISTRATION_EPOCH: AtomicU64 = AtomicU64::new(1);
 ///
 /// Contains heartbeat timestamp and data version for a live broker.
 pub struct BrokerLiveInfo {
-    /// Greatest heartbeat timestamp accepted for this broker (milliseconds since epoch).
-    /// Older heartbeat values leave this stored time unchanged.
+    /// Last heartbeat timestamp (milliseconds since epoch)
     last_update_timestamp: AtomicU64,
     /// Monotonic generation advanced for every accepted heartbeat.
     heartbeat_generation: AtomicU64,
@@ -80,7 +79,7 @@ impl BrokerLiveInfo {
     /// Create new broker live info
     ///
     /// # Arguments
-    /// * `timestamp` - Heartbeat time in milliseconds. Older values leave the stored time unchanged.
+    /// * `timestamp` - Current timestamp in milliseconds
     /// * `data_version` - Data version
     pub fn new(timestamp: u64, data_version: DataVersion, remote_addr: SocketAddr, channel_id: CheetahString) -> Self {
         Self {
@@ -158,7 +157,7 @@ impl BrokerLiveInfo {
 
     /// Atomically update the timestamp without allowing it to move backwards.
     ///
-    /// Advances the heartbeat generation and returns it, even when the stored timestamp does not increase.
+    /// Returns the new heartbeat generation.
     pub fn update_timestamp(&self, timestamp: u64) -> u64 {
         self.last_update_timestamp.fetch_max(timestamp, Ordering::AcqRel);
         self.heartbeat_generation.fetch_add(1, Ordering::AcqRel) + 1
@@ -384,10 +383,12 @@ impl BrokerLiveTable {
     ///
     /// # Arguments
     /// * `broker_addr_info` - Broker address info
-    /// * `timestamp` - New heartbeat timestamp
+    /// * `timestamp` - Heartbeat time in milliseconds. Older values leave the stored time unchanged.
     ///
     /// # Returns
-    /// true if broker exists and was updated
+    /// Returns `false` for an unknown broker. For a registered broker, advances
+    /// the heartbeat generation and returns `true` even if the timestamp does
+    /// not increase.
     pub fn update_heartbeat(&self, broker_addr_info: &BrokerAddrInfo, timestamp: u64) -> bool {
         if let Some(entry) = self.inner.get(broker_addr_info) {
             entry.update_timestamp(timestamp);
