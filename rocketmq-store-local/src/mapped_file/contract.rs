@@ -366,11 +366,11 @@ pub trait MappedFile {
     /// Existing mmap and file owners may remain alive until their Rust owners are dropped.
     fn destroy(&self, interval_forcibly: u64) -> bool;
 
-    /// Initiates a shutdown of the store after a specified interval.
+    /// Starts closing the mapped file immediately and stops accepting new leases.
     ///
-    /// # Arguments
-    /// * `interval_forcibly` - The time interval after which the store should be forcibly shut
-    ///   down.
+    /// On subsequent calls, `DefaultMappedFile` checks whether `interval_forcibly`
+    /// milliseconds have elapsed since closing began. Reaching that threshold
+    /// does not revoke existing leases. They remain valid until released.
     fn shutdown(&self, interval_forcibly: u64);
 
     /// Releases any resources held by the store.
