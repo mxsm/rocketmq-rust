@@ -189,7 +189,11 @@ pub trait MessageStoreReader: Send + Sync + 'static {
         end: i64,
     ) -> Option<QueryMessageResult>;
 
-    /// Query messages while preserving the optional index type and continuation cursor.
+    /// Queries messages using the options supported by the backend.
+    ///
+    /// The RocksDB index receives both `index_type` and `last_key`. The local
+    /// file store ignores `last_key` and prefixes the key with `U#` or `T#` for
+    /// index types `U` and `T` respectively. Other types leave the key unchanged.
     async fn query_message_with_options(&self, request: &QueryMessageRequest) -> Option<QueryMessageResult>;
 
     /// Check if the given message is in the page cache.
