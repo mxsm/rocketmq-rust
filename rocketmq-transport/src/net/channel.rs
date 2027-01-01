@@ -483,15 +483,9 @@ type ChannelMessage = (
 ///    requests for the session owner, if present.
 pub struct ChannelInner {
     // === Message Queue ===
-    /// Sender half of the high-performance message queue channel.
-    ///
-    /// Uses `flume` instead of `tokio::mpsc` for:
-    /// - 40-60% better throughput (lock-free for most operations)
-    /// - Lower latency under contention
-    /// - Better backpressure handling
-    ///
-    /// Callers use this to enqueue commands for asynchronous sending.
-    /// The receive half is owned by the background `handle_send` task.
+    /// Optional sender for the bounded queue consumed by `handle_send`.
+    /// Queued sends clone the sender under the mutex. Closing the channel removes
+    /// the sender from this slot. Direct network sends bypass the queue.
     outbound_queue_tx: parking_lot::Mutex<Option<Sender<ChannelMessage>>>,
 
     // === I/O Transport ===
