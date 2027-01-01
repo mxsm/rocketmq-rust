@@ -320,8 +320,12 @@ impl DefaultMQAdminExtImpl {
                     had_successful_query = true;
                     if let Some(body_bytes) = body {
                         let msgs = crate::implementation::decode_stored_batch(&body_bytes, true, true)?;
+                        // The local index stores whole seconds. Check the exact store time on each candidate.
+                        let in_range = msgs
+                            .into_iter()
+                            .filter(|msg| (begin_timestamp..=end_timestamp).contains(&msg.store_timestamp()));
                         // Broker indexes return candidates. Check the requested field on each decoded message.
-                        message_list.extend(msgs.into_iter().filter(|msg| match key_type.as_str() {
+                        message_list.extend(in_range.filter(|msg| match key_type.as_str() {
                             MessageConst::INDEX_TAG_TYPE => msg.topic() == &topic && msg.tags() == Some(key.as_str()),
                             MessageConst::INDEX_UNIQUE_TYPE => admin_message_matches_query(&topic, &key, msg, true),
                             MessageConst::INDEX_KEY_TYPE => admin_message_matches_query(&topic, &key, msg, false),

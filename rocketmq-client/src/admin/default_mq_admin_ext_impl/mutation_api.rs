@@ -2526,7 +2526,7 @@ mod detailed_offset_tests {
             .unwrap_err();
         assert_eq!(error.broker_response_code(), Some(SystemError.to_i32()));
 
-        let query = || admin.query_message_by_unique_key(None, "orders".into(), "id".into(), 32, 0, 1000);
+        let query = || admin.query_message_by_unique_key(None, "orders".into(), "id".into(), 32, 1000, 1500);
         respond(RemotingCommand::create_response_command_with_code(QueryNotFound));
         assert!(query().await.unwrap().message_list().is_empty());
 
@@ -2538,10 +2538,18 @@ mod detailed_offset_tests {
         // Ordinary keys can share an index entry with a unique ID or a tag.
         let mut keyed = message.clone();
         keyed.properties.set(SystemKey::Keys, "other U#id T#paid").unwrap();
+        keyed.meta.store_timestamp = 1000;
+        message.meta.store_timestamp = 1500;
         message.meta.commit_log_offset = 128;
         message.properties.set(SystemKey::UniqueClientMsgId, "id").unwrap();
         message.properties.set(SystemKey::Tags, "paid").unwrap();
         let mut body = bytes::BytesMut::new();
+        encode_frame(&keyed, &mut body).unwrap();
+        encode_frame(&message, &mut body).unwrap();
+        keyed.meta.commit_log_offset = 256;
+        keyed.meta.store_timestamp = 999;
+        message.meta.commit_log_offset = 384;
+        message.meta.store_timestamp = 1501;
         encode_frame(&keyed, &mut body).unwrap();
         encode_frame(&message, &mut body).unwrap();
         let mut found = RemotingCommand::create_success_response_command_with_header(QueryMessageResponseHeader {
@@ -2562,7 +2570,7 @@ mod detailed_offset_tests {
         for (kind, key, expected_offset) in [("K", "T#paid", 0), ("T", "paid", 128), ("U", "id", 128)] {
             respond(found.clone());
             let result = admin
-                .query_message_by_key(None, "orders".into(), key.into(), 32, 0, 1000, kind.into(), None)
+                .query_message_by_key(None, "orders".into(), key.into(), 32, 1000, 1500, kind.into(), None)
                 .await
                 .unwrap();
             assert_eq!(result.message_list().len(), 1);
