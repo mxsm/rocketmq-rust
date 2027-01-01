@@ -25,8 +25,10 @@ use crate::task_group::TaskKind;
 
 /// Narrow capability for spawning work owned by an existing [`TaskGroup`].
 ///
-/// Cloning this value shares lifecycle authority; it cannot create a runtime
-/// root, expose a raw Tokio handle, detach work, or outlive owner shutdown.
+/// Clones share the same task group. A handle can outlive owner shutdown,
+/// but new submissions then fail with [`RuntimeErrorKind::Closed`](crate::RuntimeErrorKind::Closed).
+/// The handle cannot create a runtime root, expose a raw Tokio handle,
+/// or detach work.
 #[derive(Debug, Clone)]
 pub struct TaskSpawner {
     task_group: TaskGroup,
