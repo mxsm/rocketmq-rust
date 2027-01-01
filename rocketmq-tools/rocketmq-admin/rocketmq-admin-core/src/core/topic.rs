@@ -378,11 +378,15 @@ pub struct UpsertTopicRequest {
     pub message_type: Option<String>,
 }
 
-/// An atomic admin-owned Topic update sequence for canonical broker targets.
+/// A validated request to update a topic on multiple canonical broker targets.
 ///
-/// The batch owns the complete broker-local update and global `ORDER_TOPIC_CONFIG`
-/// reconciliation sequence. Its fields are deliberately private so that callers cannot skip
-/// validation or create a partial operation through deserialization.
+/// Each broker target records its own result; a failure on one broker does not roll back
+/// successful updates on other brokers. The client adapter attempts global `ORDER_TOPIC_CONFIG`
+/// reconciliation only when at least one broker update succeeds, recording any reconciliation
+/// failure separately in the report.
+///
+/// Its fields are deliberately private so that callers cannot skip validation or construct an
+/// unvalidated request through deserialization.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopicBatchUpsertRequest {
     topic: String,
