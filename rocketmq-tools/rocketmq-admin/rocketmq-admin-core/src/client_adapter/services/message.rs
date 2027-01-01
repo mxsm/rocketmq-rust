@@ -27,6 +27,7 @@ use bytes::Bytes;
 use cheetah_string::CheetahString;
 use futures::stream;
 use futures::StreamExt;
+use rocketmq_client_rust::PullResult;
 use rocketmq_client_rust::PullStatus;
 use rocketmq_client_rust::TraceDataEncoder;
 use rocketmq_client_rust::{ConsumerAdmin as _, OffsetAdmin as _, TopicAdmin as _};
@@ -1661,6 +1662,19 @@ impl MessageService {
         Ok(min_offset..max_offset)
     }
 
+    fn print_batch(result: &PullResult, end_timestamp: Option<u64>) -> Option<&[StoredMessage]> {
+        let messages = result.msg_found_list()?;
+        let Some(end) = end_timestamp else {
+            return Some(messages);
+        };
+        // A filtered pull can cross the end offset. Use store time because logical queues may return physical offsets.
+        let count = messages
+            .iter()
+            .take_while(|message| message.store_timestamp() < end as i64)
+            .count();
+        (count > 0).then_some(&messages[..count])
+    }
+
     pub async fn print_messages_by_request_with_credentials<F>(
         request: PrintMessagesRequest,
         credentials: Option<crate::core::security::AdminCredentials>,
@@ -1727,7 +1741,7 @@ impl MessageService {
                         offset = result.next_begin_offset() as i64;
                         match *result.pull_status() {
                             PullStatus::Found => {
-                                if let Some(messages) = result.msg_found_list() {
+                                if let Some(messages) = Self::print_batch(&result, request.end_timestamp) {
                                     sink(MessagePullEvent::Messages {
                                         mq: mq.clone(),
                                         messages: messages.to_vec(),
@@ -1819,7 +1833,7 @@ impl MessageService {
                     offset = result.next_begin_offset() as i64;
                     match *result.pull_status() {
                         PullStatus::Found => {
-                            if let Some(messages) = result.msg_found_list() {
+                            if let Some(messages) = Self::print_batch(&result, request.end_timestamp) {
                                 if request.calculate_by_tag {
                                     for message in messages {
                                         if let Some(tag) = message.tags() {
@@ -2124,6 +2138,15 @@ mod tests {
 
     #[tokio::test]
     async fn print_queue_continues_past_a_filtered_batch_and_stops_without_progress() {
+        check_print_queue(None, &[0, 32, 36], &[32, 34, 35]).await;
+    }
+
+    #[tokio::test]
+    async fn print_queue_applies_the_end_timestamp_to_messages_and_tag_counts_in_the_last_batch() {
+        check_print_queue(Some(1000), &[0, 32], &[32]).await;
+    }
+
+    async fn check_print_queue(end_timestamp: Option<u64>, expected_pulls: &[i64], expected_messages: &[i64]) {
         use crate::client_adapter::{ClientRuntime, ClientRuntimeConfig, TelemetryHandle};
         use rocketmq_model::message::SystemKey;
         use rocketmq_protocol::code::request_code::RequestCode;
@@ -2155,6 +2178,9 @@ mod tests {
                     reply.add_ext_field("offset", "0");
                 }
                 RequestCode::GetMaxOffset => {
+                    reply.add_ext_field("offset", "37");
+                }
+                RequestCode::SearchOffsetByTimestamp => {
                     reply.add_ext_field("offset", "34");
                 }
                 RequestCode::PullMessage => {
@@ -2164,9 +2190,9 @@ mod tests {
                     assert!(pulls.len() <= 3);
                     reply
                         .add_ext_field("minOffset", "0")
-                        .add_ext_field("maxOffset", "34")
+                        .add_ext_field("maxOffset", "37")
                         .add_ext_field("suggestWhichBrokerId", "0")
-                        .add_ext_field("nextBeginOffset", if offset == 0 { "32" } else { "33" });
+                        .add_ext_field("nextBeginOffset", if offset == 0 { "32" } else { "36" });
                     if offset != 32 {
                         return reply.set_code(ResponseCode::PullRetryImmediately);
                     }
@@ -2175,17 +2201,21 @@ mod tests {
                         body: Some(Bytes::from_static(b"order")),
                         ..Default::default()
                     };
-                    message.meta.queue_offset = offset;
                     message.properties.set(SystemKey::Tags, "Paid").unwrap();
                     let mut body = bytes::BytesMut::new();
-                    rocketmq_protocol::message::frame::encode_frame(&message, &mut body).unwrap();
+                    // Offset 33 was filtered out. A limit on the message count cannot enforce the end offset.
+                    for (queue_offset, timestamp) in [(32, 990), (34, 1000), (35, 1010)] {
+                        message.meta.queue_offset = queue_offset;
+                        message.meta.store_timestamp = timestamp;
+                        rocketmq_protocol::message::frame::encode_frame(&message, &mut body).unwrap();
+                    }
                     return reply.set_body(body.freeze());
                 }
                 code => panic!("unexpected request {code:?}"),
             }
             reply
         };
-        let request = PrintMessagesByQueueRequest::try_new("Orders", "a", 0, "Paid", None, None, true, true)
+        let request = PrintMessagesByQueueRequest::try_new("Orders", "a", 0, "Paid", None, end_timestamp, true, true)
             .unwrap()
             .with_optional_namesrv_addr(Some(addr));
         let mut admin = request
@@ -2213,9 +2243,9 @@ mod tests {
             result = print => result.unwrap(),
         }
         admin.shutdown().await;
-        assert_eq!(pulls, [0, 32, 33]);
-        assert_eq!(printed, [32]);
-        assert_eq!(counts, [("Paid".to_string(), 1)]);
+        assert_eq!(pulls, expected_pulls);
+        assert_eq!(printed, expected_messages);
+        assert_eq!(counts, [("Paid".to_string(), expected_messages.len() as i64)]);
         assert!(runtime.shutdown().await.is_healthy());
     }
 

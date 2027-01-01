@@ -271,6 +271,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **docs(namesrv):** Clarify the deadline and durability behavior of `KVConfigManager::delete_kv_config`, including missing keys and timeouts after submission ([#15993](https://github.com/mxsm/rocketmq-rust/issues/15993)).
 
 - **fix(admin-cli):** Report errors when `consumerStatus` or `consumer` cannot fetch runtime information for the requested client ID ([#16729](https://github.com/mxsm/rocketmq-rust/issues/16729)).
+- **fix(admin-cli):** Exclude messages at or after the requested end time from the last batch printed by `printMsg` and `printMsgByQueue`, including tag counts ([#16810](https://github.com/mxsm/rocketmq-rust/issues/16810)).
 - **fix(admin-cli):** Continue `printMsgByQueue` after a filtered batch so later matches are printed and counted ([#16548](https://github.com/mxsm/rocketmq-rust/issues/16548)).
 - **fix(admin-cli):** Read a `consumeMessage` begin or end timestamp without milliseconds (`yyyy-MM-dd#HH:mm:ss`) in the local time zone, like the form with milliseconds, instead of UTC ([#16018](https://github.com/mxsm/rocketmq-rust/issues/16018)).
 - **fix(client):** Filter admin key, unique ID and tag query results by topic and the requested field when Broker index entries collide ([#16754](https://github.com/mxsm/rocketmq-rust/issues/16754)).
