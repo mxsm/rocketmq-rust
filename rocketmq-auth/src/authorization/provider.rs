@@ -138,16 +138,29 @@ pub trait AuthorizationProvider: Send + Sync {
     ///
     /// # Examples
     ///
-    /// ```rust,ignore
-    /// let context = DefaultAuthorizationContext::new(
-    ///     subject,
-    ///     resource,
-    ///     vec![Action::Pub],
-    ///     source_ip
-    /// );
-    /// match provider.authorize(&context).await? {
-    ///     AuthorizationDecision::Allow => proceed(),
-    ///     AuthorizationDecision::Deny(reason) => reject(reason),
+    /// ```rust,no_run
+    /// use rocketmq_auth::{
+    ///     AuthServiceResult, AuthorizationDecision, AuthorizationProvider,
+    ///     DefaultAuthorizationContext, PolicyResource, SubjectType,
+    /// };
+    /// use rocketmq_security_api::Action;
+    ///
+    /// async fn check_publish(
+    ///     provider: &impl AuthorizationProvider,
+    /// ) -> AuthServiceResult<AuthorizationDecision> {
+    ///     let context = DefaultAuthorizationContext::of(
+    ///         "User:alice",
+    ///         SubjectType::User,
+    ///         PolicyResource::of_topic("orders"),
+    ///         Action::Pub,
+    ///         "192.0.2.1",
+    ///     );
+    ///     let decision = provider.authorize(&context).await?;
+    ///     match decision {
+    ///         AuthorizationDecision::Allow => println!("Publishing allowed"),
+    ///         AuthorizationDecision::Deny(reason) => println!("Publishing denied: {reason:?}"),
+    ///     }
+    ///     Ok(decision)
     /// }
     /// ```
     async fn authorize(&self, context: &DefaultAuthorizationContext) -> AuthServiceResult<AuthorizationDecision>;
