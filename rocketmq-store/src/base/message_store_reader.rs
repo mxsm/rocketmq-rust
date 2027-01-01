@@ -149,7 +149,11 @@ pub trait MessageStoreReader: Send + Sync + 'static {
     /// Get one message from the specified commit log offset.
     fn select_one_message_by_offset(&self, commit_log_offset: i64) -> Option<SelectMappedBufferResult>;
 
-    /// Get one message from the specified commit log offset and message size.
+    /// Selects `msg_size` bytes starting at `commit_log_offset`.
+    ///
+    /// The local file store can return part of a record, such as its four-byte
+    /// length prefix. Use [`Self::look_stored_message_by_offset_with_size`]
+    /// to read and validate a complete stored message.
     fn select_one_message_by_offset_with_size(
         &self,
         commit_log_offset: i64,
