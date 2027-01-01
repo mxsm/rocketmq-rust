@@ -41,7 +41,6 @@ use rocketmq_protocol::protocol::body::kv_table::KVTable;
 use rocketmq_protocol::protocol::body::producer_table_info::ProducerTableInfo;
 use rocketmq_protocol::protocol::heartbeat::consume_type::ConsumeType;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
-use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
 
 use crate::core::broker::project_broker_diagnostics;
 use crate::core::broker::project_broker_log_filter_state;
@@ -111,13 +110,11 @@ use crate::core::topic::GetTopicRouteRequest;
 use crate::core::topic::ListTopicsRequest;
 use crate::core::topic::ListTopicsResult;
 use crate::core::topic::QueryTopicConfigCasRequest;
-use crate::core::topic::TopicBroker;
 use crate::core::topic::TopicConfigCasState;
 use crate::core::topic::TopicInventoryAdmin;
 use crate::core::topic::TopicInventoryRequest;
 use crate::core::topic::TopicInventoryResult;
 use crate::core::topic::TopicQueryAdmin;
-use crate::core::topic::TopicQueue;
 use crate::core::topic::TopicRoute;
 use crate::core::topic_observation::QueryTopicConfigRequest;
 use crate::core::topic_observation::QueryTopicConfigResult;
@@ -1915,11 +1912,7 @@ impl TopicQueryAdmin for ReadAdminSession {
     fn get_topic_route<'a>(&'a mut self, request: &'a GetTopicRouteRequest) -> AdminFuture<'a, Option<TopicRoute>> {
         Box::pin(async move {
             self.ensure_open()?;
-            self.inner
-                .examine_topic_route_info(CheetahString::from(request.topic.as_str()))
-                .await
-                .map(|route| route.map(map_topic_route))
-                .map_err(|source| promote_to_admin_error("examine_topic_route_info", source))
+            crate::read_queries::get_topic_route(&self.inner, request).await
         })
     }
 
@@ -2381,38 +2374,6 @@ impl ConsumerQueryAdmin for ReadAdminSession {
             ))
         })
     }
-}
-
-fn map_topic_route(route: TopicRouteData) -> TopicRoute {
-    let mut brokers = route
-        .broker_datas
-        .iter()
-        .map(|broker| TopicBroker {
-            cluster: broker.cluster().to_string(),
-            broker_name: broker.broker_name().to_string(),
-            broker_addrs: broker
-                .broker_addrs()
-                .iter()
-                .map(|(broker_id, address)| (*broker_id, address.to_string()))
-                .collect::<BTreeMap<_, _>>(),
-            zone_name: broker.zone_name().map(ToString::to_string),
-            enable_acting_master: broker.enable_acting_master(),
-        })
-        .collect::<Vec<_>>();
-    brokers.sort_by(|left, right| left.broker_name.cmp(&right.broker_name));
-    let mut queues = route
-        .queue_datas
-        .iter()
-        .map(|queue| TopicQueue {
-            broker_name: queue.broker_name().to_string(),
-            read_queue_nums: queue.read_queue_nums(),
-            write_queue_nums: queue.write_queue_nums(),
-            perm: queue.perm(),
-            topic_sys_flag: queue.topic_sys_flag(),
-        })
-        .collect::<Vec<_>>();
-    queues.sort_by(|left, right| left.broker_name.cmp(&right.broker_name));
-    TopicRoute { brokers, queues }
 }
 
 async fn cluster_broker_targets(admin: &DefaultMQAdminExt, cluster: &str) -> AdminResult<Vec<(String, CheetahString)>> {

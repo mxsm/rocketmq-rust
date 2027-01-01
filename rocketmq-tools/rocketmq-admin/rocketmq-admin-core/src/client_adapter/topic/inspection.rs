@@ -157,13 +157,7 @@ impl TopicInspectionAdmin for AdminSession {
     fn inspect_topic_route<'a>(&'a self, request: &'a GetTopicRouteRequest) -> AdminFuture<'a, Option<TopicRoute>> {
         Box::pin(async move {
             self.ensure_open()?;
-            rocketmq_client_rust::MQAdminReadExt::examine_topic_route_info(
-                &self.inner,
-                CheetahString::from(request.topic.as_str()),
-            )
-            .await
-            .map(|route| route.map(map_topic_route))
-            .map_err(|source| promote_to_admin_error("examine_topic_route_info", source))
+            crate::read_queries::get_topic_route(&self.inner, request).await
         })
     }
 

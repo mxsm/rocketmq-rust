@@ -40,7 +40,6 @@ use crate::core::topic::ListTopicsRequest;
 use crate::core::topic::ListTopicsResult;
 use crate::core::topic::ResetTopicConsumerOffsetRequest;
 use crate::core::topic::TopicAdmin;
-use crate::core::topic::TopicBroker;
 use crate::core::topic::TopicCatalog;
 use crate::core::topic::TopicCatalogItem;
 use crate::core::topic::TopicCatalogRequest;
@@ -52,7 +51,6 @@ use crate::core::topic::TopicCurrentStats;
 use crate::core::topic::TopicCurrentStatsFailure;
 use crate::core::topic::TopicCurrentStatsItem;
 use crate::core::topic::TopicMutationSummary;
-use crate::core::topic::TopicQueue;
 use crate::core::topic::TopicQueueOffset;
 use crate::core::topic::TopicRoute;
 use crate::core::topic::TopicSendRequest;
@@ -104,12 +102,7 @@ impl TopicAdmin for AdminSession {
     fn get_topic_route<'a>(&'a mut self, request: &'a GetTopicRouteRequest) -> AdminFuture<'a, Option<TopicRoute>> {
         Box::pin(async move {
             self.ensure_open()?;
-            let route = self
-                .inner
-                .examine_topic_route_info(CheetahString::from(request.topic.as_str()))
-                .await
-                .map_err(|source| promote_to_admin_error("examine_topic_route_info", source))?;
-            Ok(route.map(map_topic_route))
+            crate::read_queries::get_topic_route(&self.inner, request).await
         })
     }
 
