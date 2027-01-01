@@ -23,10 +23,23 @@ use crate::field::SecretPresenceField;
 use crate::field::TextField;
 use crate::field::U64Field;
 
-/// The redacted constant.
+/// Placeholder shown by [`Sensitive`] when formatted with [`Display`](fmt::Display).
 pub const REDACTED: &str = "<redacted>";
 
-/// Wrapper for values that must never be formatted directly.
+/// Wraps a value so that [`Display`](fmt::Display) and [`Debug`](fmt::Debug) redact it.
+///
+/// Redaction applies only to the wrapper. Avoid logging the value returned
+/// by [`Self::expose_secret`] or [`Self::into_inner`].
+///
+/// ```
+/// use rocketmq_error::{Sensitive, REDACTED};
+///
+/// let token = Sensitive::new(String::from("example"));
+/// assert_eq!(token.to_string(), REDACTED);
+/// assert!(!format!("{token:?}").contains("example"));
+/// assert_eq!(token.expose_secret(), "example");
+/// assert_eq!(token.into_inner(), "example");
+/// ```
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Sensitive<T> {
     inner: T,
@@ -40,13 +53,13 @@ impl<T> Sensitive<T> {
     }
 
     #[inline]
-    /// Returns the expose secret.
+    /// Borrows the original value without redaction.
     pub const fn expose_secret(&self) -> &T {
         &self.inner
     }
 
     #[inline]
-    /// Converts this value into inner.
+    /// Consumes the wrapper and returns the original value without redaction.
     pub fn into_inner(self) -> T {
         self.inner
     }
