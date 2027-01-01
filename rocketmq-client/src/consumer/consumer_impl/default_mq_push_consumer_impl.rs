@@ -1568,14 +1568,18 @@ impl DefaultMQPushConsumerImpl {
         mut pop_result: PopResult,
         message_queue: &MessageQueue,
         subscription_data: &SubscriptionData,
-    ) -> PopResult {
+    ) -> (PopResult, Vec<StoredMessage>) {
+        let mut filtered = Vec::new();
         if let Some(record) = pop_result.undecodable.take() {
             self.dead_letter_undecodable(&record, message_queue).await;
         }
         if pop_result.pop_status == PopStatus::Found {
             let mut messages = pop_result.msg_found_list.take().unwrap_or_default();
             if !subscription_data.tags_set.is_empty() && !subscription_data.class_filter_mode {
-                messages.retain(|msg| msg.tags().is_some_and(|tag| subscription_data.tags_set.contains(tag)));
+                // The broker checks tag codes. Preserve each rejected message's original receipt.
+                filtered.extend(messages.extract_if(.., |msg| {
+                    msg.tags().is_none_or(|tag| !subscription_data.tags_set.contains(tag))
+                }));
             }
             let filter_message_hooks = self.component_snapshot(&self.filter_message_hook_list);
             if !filter_message_hooks.is_empty() {
@@ -1603,7 +1607,17 @@ impl DefaultMQPushConsumerImpl {
             }
             pop_result.msg_found_list = Some(final_msg_list);
         }
-        pop_result
+        (pop_result, filtered)
+    }
+
+    pub(crate) async fn ack_filtered_pop_messages(&self, filtered: Vec<StoredMessage>) {
+        if filtered.is_empty() {
+            return;
+        }
+        // A POP batch contains at most 32 messages. Keep all ACKs in the callback's lifetime
+        // without accumulating one network timeout per discarded receipt.
+        let config = self.consumer_config_snapshot();
+        futures::future::join_all(filtered.iter().map(|msg| self.ack_async(msg, config.consumer_group()))).await;
     }
 
     /// Moves a POP record that the client could not decode to the dead-letter queue, then
@@ -2475,6 +2489,7 @@ mod tests {
     use crate::consumer::listener::consume_concurrently_context::ConsumeConcurrentlyContext;
     use crate::consumer::listener::consume_concurrently_status::ConsumeConcurrentlyStatus;
     use crate::consumer::listener::message_listener_concurrently::MessageListenerConcurrently;
+    use crate::consumer::pop_callback::PopCallback;
 
     fn test_runtime() -> Arc<ClientRuntime> {
         crate::runtime::test_client_runtime("default-push-consumer-impl-test")
@@ -2507,7 +2522,7 @@ mod tests {
             tags_set: ["green".into(), "blue".into()].into(),
             ..Default::default()
         };
-        let result = new_unstarted_impl()
+        let (result, filtered) = new_unstarted_impl()
             .process_pop_result(
                 PopResult {
                     msg_found_list: Some(messages),
@@ -2519,6 +2534,10 @@ mod tests {
             )
             .await;
 
+        assert_eq!(
+            filtered.iter().map(StoredMessage::queue_offset).collect::<Vec<_>>(),
+            [1, 2]
+        );
         let messages = result.msg_found_list.unwrap();
         assert_eq!(
             messages.iter().map(StoredMessage::queue_offset).collect::<Vec<_>>(),
@@ -2544,7 +2563,7 @@ mod tests {
             ..Default::default()
         };
 
-        let result = new_unstarted_impl()
+        let (result, filtered) = new_unstarted_impl()
             .process_pop_result(
                 pop_result,
                 &MessageQueue::from_parts("TopicA", "broker-a", 0),
@@ -2552,6 +2571,7 @@ mod tests {
             )
             .await;
 
+        assert!(filtered.is_empty());
         assert!(response.is_unique(), "a held message must not pin the whole response");
         let messages = result.msg_found_list.expect("found messages");
         assert_eq!(messages[0].body.as_deref(), Some(b"body".as_slice()));
@@ -2564,6 +2584,7 @@ mod tests {
     struct RecordingBrokerProcessor {
         reply_to_send_back: ResponseCode,
         requests: std::sync::Mutex<Vec<(i32, HashMap<CheetahString, CheetahString>)>>,
+        wait_for_delivery: Option<Arc<tokio::sync::Notify>>,
     }
 
     impl SessionProcessor for RecordingBrokerProcessor {
@@ -2583,22 +2604,94 @@ mod tests {
                     .lock()
                     .expect("request log")
                     .push((request.code(), request.ext_fields().cloned().unwrap_or_default()));
+                if request.code() == RequestCode::AckMessage.to_i32() {
+                    if let Some(delivered) = &self.wait_for_delivery {
+                        delivered.notified().await;
+                    }
+                }
                 Ok(RemotingCommand::create_response_command_with_code(code).set_opaque(request.opaque()))
             })
         }
     }
 
-    /// Hands the push consumer a POP result whose last record could not be decoded, against a
-    /// loopback Broker that answers a send-back with `reply_to_send_back`, and returns the
-    /// requests that Broker received with the decodable messages the consumer kept.
+    fn popped(queue_offset: i64) -> StoredMessage {
+        let mut message = StoredMessage {
+            topic: CheetahString::from_static_str("TopicA"),
+            meta: rocketmq_model::message::StoreMeta {
+                queue_id: 1,
+                queue_offset,
+                commit_log_offset: 1_000 + queue_offset,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let receipt = ExtraInfoUtil::build_extra_info_with_offset_cheetah(
+            5,
+            current_millis() as i64,
+            60_000,
+            0,
+            "TopicA",
+            "broker-a",
+            1,
+            queue_offset,
+        );
+        message
+            .properties
+            .set(MessageConst::PROPERTY_POP_CK, receipt.as_str())
+            .expect("receipt property");
+        message
+    }
+
     async fn process_pop_result_with_an_undecodable_record(
         reply_to_send_back: ResponseCode,
+    ) -> (Vec<(i32, HashMap<CheetahString, CheetahString>)>, Vec<i64>) {
+        let mut decoded = popped(5);
+        decoded.body = Some(Bytes::from_static(b"body"));
+        let pop_result = PopResult {
+            msg_found_list: Some(vec![decoded]),
+            pop_status: PopStatus::Found,
+            undecodable: Some(popped(6)),
+            ..Default::default()
+        };
+
+        process_pop_result_against_broker(pop_result, &SubscriptionData::default(), reply_to_send_back).await
+    }
+
+    async fn process_pop_result_against_broker(
+        pop_result: PopResult,
+        subscription: &SubscriptionData,
+        reply_to_send_back: ResponseCode,
+    ) -> (Vec<(i32, HashMap<CheetahString, CheetahString>)>, Vec<i64>) {
+        with_recording_broker(reply_to_send_back, None, async move |consumer| {
+            let (result, filtered) = consumer
+                .process_pop_result(
+                    pop_result,
+                    &MessageQueue::from_parts("TopicA", "broker-a", 1),
+                    subscription,
+                )
+                .await;
+            consumer.ack_filtered_pop_messages(filtered).await;
+            result
+                .msg_found_list
+                .unwrap_or_default()
+                .iter()
+                .map(StoredMessage::queue_offset)
+                .collect()
+        })
+        .await
+    }
+
+    async fn with_recording_broker(
+        reply_to_send_back: ResponseCode,
+        wait_for_delivery: Option<Arc<tokio::sync::Notify>>,
+        run: impl AsyncFnOnce(Arc<DefaultMQPushConsumerImpl>) -> Vec<i64>,
     ) -> (Vec<(i32, HashMap<CheetahString, CheetahString>)>, Vec<i64>) {
         let processor = Arc::new(RecordingBrokerProcessor {
             reply_to_send_back,
             requests: std::sync::Mutex::new(Vec::new()),
+            wait_for_delivery,
         });
-        let server_runtime = RuntimeContext::from_current("pop-dead-letter-test");
+        let server_runtime = RuntimeContext::from_current("pop-result-test");
         let server = SessionTransportServer::bind(
             server_runtime.service_context("broker"),
             SessionTransportServerConfig::loopback(),
@@ -2616,7 +2709,7 @@ mod tests {
         let instance = MQClientInstance::new_arc(
             client_config.clone(),
             0,
-            "pop-dead-letter-client",
+            "pop-result-client",
             None,
             client_runtime.component("instance"),
             client_runtime.telemetry_handle().clone(),
@@ -2639,55 +2732,7 @@ mod tests {
         );
         consumer.set_mq_client_factory(instance.clone());
 
-        let popped = |queue_offset: i64| {
-            let mut message = StoredMessage {
-                topic: CheetahString::from_static_str("TopicA"),
-                meta: rocketmq_model::message::StoreMeta {
-                    queue_id: 1,
-                    queue_offset,
-                    commit_log_offset: 1_000 + queue_offset,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let receipt = ExtraInfoUtil::build_extra_info_with_offset_cheetah(
-                5,
-                1_000,
-                60_000,
-                0,
-                "TopicA",
-                "broker-a",
-                1,
-                queue_offset,
-            );
-            message
-                .properties
-                .set(MessageConst::PROPERTY_POP_CK, receipt.as_str())
-                .expect("receipt property");
-            message
-        };
-        let mut decoded = popped(5);
-        decoded.body = Some(Bytes::from_static(b"body"));
-        let pop_result = PopResult {
-            msg_found_list: Some(vec![decoded]),
-            pop_status: PopStatus::Found,
-            undecodable: Some(popped(6)),
-            ..Default::default()
-        };
-
-        let result = consumer
-            .process_pop_result(
-                pop_result,
-                &MessageQueue::from_parts("TopicA", "broker-a", 1),
-                &SubscriptionData::default(),
-            )
-            .await;
-        let kept = result
-            .msg_found_list
-            .unwrap_or_default()
-            .iter()
-            .map(|message| message.meta.queue_offset)
-            .collect();
+        let kept = run(consumer).await;
         let requests = std::mem::take(&mut *processor.requests.lock().expect("request log"));
 
         instance.shutdown().await;
@@ -2707,6 +2752,121 @@ mod tests {
             .assert_no_task_leak()
             .expect("broker runtime tasks drained");
         (requests, kept)
+    }
+
+    #[tokio::test]
+    async fn pop_listener_does_not_wait_for_a_discarded_ack() {
+        // The broker withholds the filtered ACK response until the listener receives the match.
+        let delivered = Arc::new(tokio::sync::Notify::new());
+        let (requests, offsets) =
+            with_recording_broker(ResponseCode::Success, Some(delivered.clone()), async move |consumer| {
+                let offsets = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let received = offsets.clone();
+                let service = Arc::new(ConsumeMessagePopConcurrentlyService::new(
+                    consumer.service_context.component("pop-filter-delivery"),
+                    consumer.telemetry_handle().clone(),
+                    consumer.client_metrics().clone(),
+                    consumer.client_config_snapshot(),
+                    consumer.consumer_config_snapshot(),
+                    "PopGroup".into(),
+                    Arc::new(move |msgs: &[&StoredMessage], _: &ConsumeConcurrentlyContext| {
+                        received
+                            .lock()
+                            .unwrap()
+                            .extend(msgs.iter().map(|msg| msg.queue_offset()));
+                        delivered.notify_one();
+                        Ok(ConsumeConcurrentlyStatus::ConsumeSuccess)
+                    }),
+                    Some(Arc::downgrade(&consumer)),
+                ));
+                let service = Arc::new(ConsumeMessagePopServiceGeneral::new(Some(service), None));
+                consumer.set_component(&consumer.consume_message_pop_service, Some(service.clone()));
+                service.start();
+                let mq = MessageQueue::from_parts("TopicA", "broker-a", 1);
+                let mut callback = DefaultPopCallback {
+                    push_consumer_impl: consumer,
+                    message_queue_inner: Some(mq.clone()),
+                    subscription_data: Some(
+                        FilterAPI::build_subscription_data(&"TopicA".into(), &"Aa".into()).unwrap(),
+                    ),
+                    pop_request: Some(PopRequest::new(
+                        "TopicA".into(),
+                        "PopGroup".into(),
+                        mq,
+                        PopProcessQueue::new(),
+                        0,
+                    )),
+                };
+                let mut matched = popped(5);
+                matched.properties.set(MessageConst::PROPERTY_TAGS, "Aa").unwrap();
+                let result = PopResult {
+                    msg_found_list: Some(vec![matched, popped(6)]),
+                    pop_status: PopStatus::Found,
+                    ..Default::default()
+                };
+                let completion =
+                    tokio::time::timeout(Duration::from_millis(ASYNC_TIMEOUT - 500), callback.on_success(result)).await;
+                service.shutdown(1_000).await;
+                completion.expect("the listener must run before the filtered ACK times out");
+                let mut offsets = offsets.lock().unwrap();
+                std::mem::take(&mut *offsets)
+            })
+            .await;
+        assert_eq!(offsets, [5]);
+        let discarded: Vec<_> = requests
+            .iter()
+            .filter(|(code, _)| *code == RequestCode::AckMessage.to_i32())
+            .map(|(_, header)| header["offset"].as_str())
+            .collect();
+        assert_eq!(discarded, ["6"]);
+    }
+
+    #[tokio::test]
+    async fn pop_tag_filter_acknowledges_only_discarded_receipts() {
+        // "Aa" and "BB" have the same broker tag code. Only the client checks the full tag.
+        let subscription = FilterAPI::build_subscription_data(&"TopicA".into(), &"Aa".into()).unwrap();
+        let messages: Vec<_> = [Some("Aa"), Some("BB"), None, Some("Aa")]
+            .into_iter()
+            .enumerate()
+            .map(|(index, tag)| {
+                let mut message = popped(5 + index as i64);
+                if let Some(tag) = tag {
+                    message.properties.set(MessageConst::PROPERTY_TAGS, tag).unwrap();
+                }
+                message
+            })
+            .collect();
+        let original_receipts: HashMap<_, _> = messages
+            .iter()
+            .map(|msg| {
+                (
+                    msg.queue_offset(),
+                    msg.property(MessageConst::PROPERTY_POP_CK).unwrap().to_owned(),
+                )
+            })
+            .collect();
+        let result = PopResult {
+            msg_found_list: Some(messages),
+            pop_status: PopStatus::Found,
+            ..Default::default()
+        };
+        let (requests, kept) = process_pop_result_against_broker(result, &subscription, ResponseCode::Success).await;
+
+        assert_eq!(kept, [5, 8]);
+        let mut acknowledged = Vec::new();
+        for (code, header) in requests {
+            assert_eq!(code, RequestCode::AckMessage.to_i32());
+            assert_eq!(header["consumerGroup"].as_str(), "PopGroup");
+            assert_eq!(header["topic"].as_str(), "TopicA");
+            assert_eq!(header["queueId"].as_str(), "1");
+            let offset = header["offset"].parse::<i64>().unwrap();
+            assert_eq!(header["extraInfo"].as_str(), original_receipts[&offset]);
+            let receipt = ExtraInfoUtil::parse_ack_extra_info(&header["extraInfo"]).unwrap();
+            assert_eq!(receipt.queue_offset, offset);
+            acknowledged.push(offset);
+        }
+        acknowledged.sort_unstable();
+        assert_eq!(acknowledged, [6, 7]);
     }
 
     #[tokio::test]

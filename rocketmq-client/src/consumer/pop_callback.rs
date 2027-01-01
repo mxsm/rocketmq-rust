@@ -130,36 +130,37 @@ impl PopCallback for DefaultPopCallback {
             return;
         };
 
-        let pop_result = push_consumer_impl
+        let (pop_result, filtered) = push_consumer_impl
             .process_pop_result(pop_result, &message_queue_inner, &subscription_data)
             .await;
         match pop_result.pop_status {
             PopStatus::Found => {
-                if pop_result.msg_found_list.as_ref().is_none_or(|value| value.is_empty()) {
-                    push_consumer_impl.execute_pop_request_immediately(pop_request).await;
-                } else {
-                    let Some(consume_message_pop_service) = push_consumer_impl.consume_message_pop_service() else {
-                        warn!(
-                            "pop callback found messages but ConsumeMessagePopService is not initialized, mq={}",
-                            message_queue_inner
-                        );
-                        let delay = push_consumer_impl.pull_time_delay_mills_when_exception;
-                        push_consumer_impl.execute_pop_request_later(pop_request, delay);
-                        return;
-                    };
+                let messages = pop_result.msg_found_list.unwrap_or_default();
+                let delay = if messages.is_empty() {
+                    0
+                } else if let Some(consume_message_pop_service) = push_consumer_impl.consume_message_pop_service() {
                     consume_message_pop_service
                         .submit_pop_consume_request(
-                            pop_result.msg_found_list.unwrap_or_default(),
+                            messages,
                             pop_request.get_pop_process_queue(),
                             pop_request.get_message_queue(),
                         )
                         .await;
-                    let pull_interval = push_consumer_impl.consumer_config_snapshot().pull_interval;
-                    if pull_interval > 0 {
-                        push_consumer_impl.execute_pop_request_later(pop_request, pull_interval);
-                    } else {
-                        push_consumer_impl.execute_pop_request_immediately(pop_request).await;
-                    }
+                    push_consumer_impl.consumer_config_snapshot().pull_interval
+                } else {
+                    warn!(
+                        "pop callback found messages but ConsumeMessagePopService is not initialized, mq={}",
+                        message_queue_inner
+                    );
+                    push_consumer_impl.pull_time_delay_mills_when_exception
+                };
+
+                // Let the listener use the remaining invisibility window while filtered ACKs are pending.
+                push_consumer_impl.ack_filtered_pop_messages(filtered).await;
+                if delay > 0 {
+                    push_consumer_impl.execute_pop_request_later(pop_request, delay);
+                } else {
+                    push_consumer_impl.execute_pop_request_immediately(pop_request).await;
                 }
             }
             PopStatus::NoNewMsg | PopStatus::PollingNotFound => {
