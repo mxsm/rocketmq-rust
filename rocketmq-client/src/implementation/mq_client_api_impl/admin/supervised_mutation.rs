@@ -114,34 +114,9 @@ impl MQClientAPIImpl {
         topic: CheetahString,
         timeout_millis: u64,
     ) -> ClientResult<MutationTopicConfigState> {
-        let request = self.create_request_command(
-            RequestCode::GetTopicConfig,
-            GetTopicConfigRequestHeader {
-                topic,
-                topic_request_header: None,
-            },
-        );
-        let broker_addr = mix_all::broker_vip_channel(self.client_config.vip_channel_enabled, addr.as_str());
-        let outcome = self
-            .remoting_client
-            .invoke_request(Some(&broker_addr), request, timeout_millis)
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(admin_request_error(
-                    "get_topic_config_state_for_mutation",
-                    RetryInput::Rejected(rejection),
-                ));
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(admin_request_error(
-                    "get_topic_config_state_for_mutation",
-                    RetryInput::Contract(contract),
-                ));
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self
+            .request_versioned_topic_config("get_topic_config_state_for_mutation", addr, topic, timeout_millis)
+            .await?;
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => {
                 let state = mutation_topic_config_versioned_from_response(&response)?;
