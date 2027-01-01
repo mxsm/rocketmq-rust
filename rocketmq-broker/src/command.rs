@@ -59,7 +59,7 @@ pub enum ConfigFileFormat {
 ///
 /// Supports the same command line options as the Java implementation:
 /// - `-c, --configFile`: Broker configuration file (TOML or Java properties)
-/// - `-p, --printConfigItem`: Print all config items and exit
+/// - `-p, --printConfigItem`: Print broker and message store configuration and exit
 /// - `-m, --printImportantConfig`: Print important config items and exit
 /// - `-n, --namesrvAddr`: Name server address list (optional)
 #[derive(Parser, Debug)]
@@ -93,19 +93,10 @@ pub struct Args {
     #[arg(long = "conversion-report", value_name = "FILE")]
     pub conversion_report: Option<PathBuf>,
 
-    /// Print all configuration items and exit
+    /// Print broker and message store configuration and exit
     ///
-    /// Prints all broker configuration properties including:
-    ///
-    /// - Broker configuration
-    ///
-    /// - Netty server configuration
-    ///
-    /// - Netty client configuration
-    ///
-    /// - Message store configuration
-    ///
-    /// - Authentication configuration
+    /// Lists the properties exposed by `BrokerConfig` and `MessageStoreConfig`.
+    /// Builds with the `tieredstore` feature also print tiered storage details.
     #[arg(short = 'p', long = "printConfigItem", conflicts_with = "print_important_config")]
     pub print_config_item: bool,
 
