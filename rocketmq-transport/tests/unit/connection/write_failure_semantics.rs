@@ -528,7 +528,7 @@ async fn actual_dropped_queued_completion_before_start_maps_to_typed_not_started
     );
     let send = tokio::spawn(async move {
         let mut connection = connection;
-        let outcome = connection
+        let send_result_after_queued_write_drop = connection
             .send_payload_inner(
                 OutboundPayload::Contiguous(Bytes::from_static(b"dropped-before-start")),
                 AdmissionClass::Data,
@@ -540,12 +540,12 @@ async fn actual_dropped_queued_completion_before_start_maps_to_typed_not_started
                 "dropped-before-start-target".into(),
             )
             .await;
-        (connection, outcome)
+        (connection, send_result_after_queued_write_drop)
     });
 
     receivers.drop_next_write_for_test().await;
-    let (connection, outcome) = send.await.expect("queued send task");
-    let response = outcome
+    let (connection, send_result_after_queued_write_drop) = send.await.expect("queued send task");
+    let response = send_result_after_queued_write_drop
         .expect_err("dropped completion must fail the waiting caller")
         .into_response();
     assert_operational_failure(response, WriteProgress::NotStarted, "transport");

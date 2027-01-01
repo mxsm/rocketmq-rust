@@ -100,11 +100,7 @@ use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
 #[cfg(feature = "admin-full")]
 use rocketmq_protocol::protocol::admin::consume_stats_list::ConsumeStatsList;
 #[cfg(feature = "admin-full")]
-use rocketmq_protocol::protocol::admin::offset_wrapper::OffsetWrapper;
-#[cfg(feature = "admin-full")]
 use rocketmq_protocol::protocol::admin::rollback_stats::RollbackStats;
-#[cfg(feature = "admin-full")]
-use rocketmq_protocol::protocol::admin::topic_offset::TopicOffset;
 #[cfg(feature = "admin-full")]
 use rocketmq_protocol::protocol::admin::topic_stats_table::TopicStatsTable;
 #[cfg(feature = "admin-full")]

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **docs(namesrv):** Clarify that `NameServerRuntime::wait_for_inflight_requests` can also end when its timeout elapses, that the report records the timeout and the remaining requests, and that timing out does not cancel them ([#16777](https://github.com/mxsm/rocketmq-rust/issues/16777)).
+- **docs(store):** Document that `MappedFile::commit` returns the committed byte position, not a page count, and leaves durability to `MappedFile::flush` ([#16544](https://github.com/mxsm/rocketmq-rust/issues/16544)).
 - **refactor(transport):** Name the one-way dispatch result for a full queue in the embedded dispatcher test, so the queue limit is visible at the assertion ([#16725](https://github.com/mxsm/rocketmq-rust/issues/16725)).
 - **docs(protocol):** Clarify that `ResetOffsetBodyForC` is the reset-offset request body the broker pushes to consumers on the C++ path while the caller response uses `ResetOffsetBody` ([#16614](https://github.com/mxsm/rocketmq-rust/issues/16614)).
 - **refactor(transport):** Name the one-way dispatch result for an expired deadline in the embedded dispatcher test, so the trigger is visible at the assertion ([#16720](https://github.com/mxsm/rocketmq-rust/issues/16720)).
@@ -266,11 +267,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(admin-cli):** Report errors when `consumerStatus` or `consumer` cannot fetch runtime information for the requested client ID ([#16729](https://github.com/mxsm/rocketmq-rust/issues/16729)).
 - **fix(admin-cli):** Continue `printMsgByQueue` after a filtered batch so later matches are printed and counted ([#16548](https://github.com/mxsm/rocketmq-rust/issues/16548)).
 - **fix(admin-cli):** Read a `consumeMessage` begin or end timestamp without milliseconds (`yyyy-MM-dd#HH:mm:ss`) in the local time zone, like the form with milliseconds, instead of UTC ([#16018](https://github.com/mxsm/rocketmq-rust/issues/16018)).
+- **fix(client):** Filter admin key, unique ID and tag query results by topic and the requested field when Broker index entries collide ([#16754](https://github.com/mxsm/rocketmq-rust/issues/16754)).
 - **fix(client):** Report the first broker error when every broker queried by the admin key or unique key lookup fails ([#16584](https://github.com/mxsm/rocketmq-rust/issues/16584)).
 - **fix(client):** Return the first broker error when every attempted message query fails instead of reporting that no messages matched ([#16501](https://github.com/mxsm/rocketmq-rust/issues/16501)).
 - **fix(client):** Catch unwinding panics from Push queue listeners so the shared rebalance task can continue ([#16471](https://github.com/mxsm/rocketmq-rust/issues/16471)).
 - **fix(client):** Keep Classic Pull from starting LitePull background tasks when a subscription refresh assigns queues ([#16733](https://github.com/mxsm/rocketmq-rust/issues/16733)).
 - **fix(client):** Refresh missing broker routes when Classic Pull and LitePull consumers query minimum or maximum queue offsets ([#16706](https://github.com/mxsm/rocketmq-rust/issues/16706)).
+- **fix(client):** Release unpolled messages held by LitePull process queues on shutdown, even when the consumer handle stays alive ([#16750](https://github.com/mxsm/rocketmq-rust/issues/16750)).
 - **fix(client):** Keep checking other LitePull topics for queue changes when one topic cannot be fetched ([#16600](https://github.com/mxsm/rocketmq-rust/issues/16600)).
 - **fix(client):** Reject invalid LitePull assignment filters before replacing the current tag expression ([#16446](https://github.com/mxsm/rocketmq-rust/issues/16446)).
 - **fix(client):** Retry a failed LitePull offset lookup before choosing a starting position for a queue without a stored offset ([#16080](https://github.com/mxsm/rocketmq-rust/issues/16080)).

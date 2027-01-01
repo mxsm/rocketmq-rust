@@ -79,10 +79,9 @@ pub trait HAConnection: Sync {
     /// for the replica's acknowledged offset.
     fn get_transfer_from_where(&self) -> i64;
 
-    /// Get the latest offset acknowledged by the slave
+    /// Returns the CommitLog offset in the replica's most recent acknowledgment.
     ///
-    /// # Returns
-    /// The latest offset confirmed by the slave
+    /// `DefaultHAConnection` returns `-1` until the replica sends its first offset report.
     fn get_slave_ack_offset(&self) -> i64;
 
     /// Get the unique identifier for the HA connection.

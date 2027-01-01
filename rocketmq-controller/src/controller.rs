@@ -424,14 +424,16 @@ pub trait Controller: Send + Sync {
 
     /// Get controller metadata
     ///
-    /// Returns information about the controller cluster itself, including:
-    /// - Leader node address
-    /// - Cluster topology
-    /// - Raft/DLedger status
+    /// The OpenRaft controller reads peer endpoints from configuration and
+    /// reports local Raft metrics when available.
     ///
     /// # Returns
     ///
-    /// RemotingCommand with controller metadata
+    /// Without a running node, the response header omits the leader ID, leader
+    /// address, leader flag, and log indices. With a running node, local Raft
+    /// metrics supply the leader ID and log indices when available. If the leader
+    /// ID is known, the flag indicates whether the local node is the leader. The
+    /// leader address also requires a matching configured endpoint.
     ///
     /// # Note
     ///
