@@ -14,39 +14,6 @@
 
 use super::*;
 
-pub(super) fn map_topic_route(route: TopicRouteData) -> TopicRoute {
-    let mut brokers = route
-        .broker_datas
-        .iter()
-        .map(|broker| TopicBroker {
-            cluster: broker.cluster().to_string(),
-            broker_name: broker.broker_name().to_string(),
-            broker_addrs: broker
-                .broker_addrs()
-                .iter()
-                .map(|(broker_id, address)| (*broker_id, address.to_string()))
-                .collect::<BTreeMap<_, _>>(),
-            zone_name: broker.zone_name().map(ToString::to_string),
-            enable_acting_master: broker.enable_acting_master(),
-        })
-        .collect::<Vec<_>>();
-    brokers.sort_by(|left, right| left.broker_name.cmp(&right.broker_name));
-
-    let mut queues = route
-        .queue_datas
-        .iter()
-        .map(|queue| TopicQueue {
-            broker_name: queue.broker_name().to_string(),
-            read_queue_nums: queue.read_queue_nums(),
-            write_queue_nums: queue.write_queue_nums(),
-            perm: queue.perm(),
-            topic_sys_flag: queue.topic_sys_flag(),
-        })
-        .collect::<Vec<_>>();
-    queues.sort_by(|left, right| left.broker_name.cmp(&right.broker_name));
-    TopicRoute { brokers, queues }
-}
-
 pub(super) async fn require_topic_route(
     admin: &rocketmq_client_rust::DefaultMQAdminExt,
     topic: &str,
