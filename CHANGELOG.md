@@ -179,6 +179,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **docs(store-local):** Document that `MappedBuffer::read_copy` returns an owned `Bytes` copy independent of later writes and returns `None` when `range` is reversed or out of bounds ([#14172](https://github.com/mxsm/rocketmq-rust/issues/14172)).
 - **docs(protocol):** Correct the error type returned by `Compressor::decompress` from `std::io::Error` to `rocketmq_error::Error` ([#14157](https://github.com/mxsm/rocketmq-rust/issues/14157)).
 - **docs(protocol):** Correct the error type returned by `Compressor::compress` from `std::io::Error` to `rocketmq_error::Error` ([#14179](https://github.com/mxsm/rocketmq-rust/issues/14179)).
+- **deps:** Update `tailwind-merge` from 3.7.1 to 3.7.3 in the SRE UI lockfile ([#16819](https://github.com/mxsm/rocketmq-rust/issues/16819)).
 - **deps:** Update `@radix-ui/react-tooltip` from 1.4.1 to 1.4.4 in the SRE UI lockfile (`rocketmq-ai/rocketmq-sre/ui`) ([#14091](https://github.com/mxsm/rocketmq-rust/issues/14091)).
 
 - **docs(runtime):** Document that `metadata_io_error` returns an `Internal` error with the `PersistMetadata` operation and retains the supplied cause, with a runnable example that matches the kind, operation, and original I/O error ([#14158](https://github.com/mxsm/rocketmq-rust/issues/14158)).
