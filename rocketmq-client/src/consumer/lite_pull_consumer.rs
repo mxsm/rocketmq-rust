@@ -125,8 +125,9 @@ pub trait SubscriptionControl: Send + Sync {
 
     /// Removes the subscription for the specified topic.
     ///
-    /// Messages for this topic will no longer be fetched after the next rebalance cycle.
-    /// This function does not block the calling thread.
+    /// The initialized default Lite Pull consumer cancels pull work for the
+    /// topic, removes its queue assignments and discards queued batches for
+    /// dropped queues before returning. Cleanup does not wait for a rebalance.
     ///
     /// # Arguments
     ///

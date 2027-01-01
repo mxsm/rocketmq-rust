@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(client):** Describe when `SubscriptionControl::unsubscribe` clears Lite Pull assignments: the initialized default Lite Pull consumer cancels pull work for the topic, removes its queue assignments and discards queued batches for dropped queues before returning, without waiting for a rebalance ([#16799](https://github.com/mxsm/rocketmq-rust/issues/16799)).
 - **docs(observability):** Clarify that `StatisticsItem` updates its counters, invocation count and timestamp before passing all supplied deltas to `Interceptor::inc`, and that modifying the vector does not affect the recorded increments ([#16823](https://github.com/mxsm/rocketmq-rust/issues/16823)).
 - **docs(controller):** Cover first-time broker ID assignment and OpenRaft reuse rules in `Controller::apply_broker_id`: a new set must request ID `1`, an existing set accepts an unused nonnegative ID, and reusing an assigned ID requires a matching `register_check_code` ([#16802](https://github.com/mxsm/rocketmq-rust/issues/16802)).
 - **docs(store):** Describe what `MessageStoreReader::select_one_message_by_offset_with_size` selects ([#16794](https://github.com/mxsm/rocketmq-rust/issues/16794)).
