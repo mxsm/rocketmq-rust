@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(observability):** Clarify that `StatisticsItem` updates its counters, invocation count and timestamp before passing all supplied deltas to `Interceptor::inc`, and that modifying the vector does not affect the recorded increments ([#16823](https://github.com/mxsm/rocketmq-rust/issues/16823)).
 - **docs(controller):** Cover first-time broker ID assignment and OpenRaft reuse rules in `Controller::apply_broker_id`: a new set must request ID `1`, an existing set accepts an unused nonnegative ID, and reusing an assigned ID requires a matching `register_check_code` ([#16802](https://github.com/mxsm/rocketmq-rust/issues/16802)).
 - **docs(store):** Describe what `MessageStoreReader::select_one_message_by_offset_with_size` selects ([#16794](https://github.com/mxsm/rocketmq-rust/issues/16794)).
 - **docs(error):** Clarify that `Error::backtrace` borrows the backtrace captured at construction according to `BacktracePolicy`: `Never` always yields `None`, and `OnDemand` returns a trace only when `BacktraceStatus::Captured` was reported ([#16803](https://github.com/mxsm/rocketmq-rust/issues/16803)).
