@@ -30,6 +30,7 @@ use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mix_all::get_dlq_topic;
 use rocketmq_model::common::mix_all::get_retry_topic;
+use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::body::consumer_running_info::ConsumerRunningInfo;
 use rocketmq_protocol::protocol::heartbeat::consume_type::ConsumeType;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
@@ -43,6 +44,7 @@ use serde::Serialize;
 use crate::client_adapter::services::admin::admin_builder_with_credentials;
 use crate::client_adapter::services::admin::AdminBuilder;
 use crate::client_adapter::services::broker::BrokerTarget;
+use crate::client_adapter::services::errors;
 use crate::client_adapter::services::resolver::BrokerAddressResolver;
 use crate::client_adapter::services::stable_error_code;
 use crate::client_adapter::services::stable_error_message;
@@ -715,6 +717,11 @@ impl ConsumerService {
         Ok(result)
     }
 
+    /// Return available configurations, skipping brokers that do not host the group.
+    ///
+    /// # Errors
+    /// Returns startup and discovery errors, or a broker read error when no
+    /// configuration was returned and at least one lookup failed.
     pub async fn query_consumer_config_by_request_with_credentials(
         request: ConsumerConfigQueryRequest,
         credentials: Option<crate::core::security::AdminCredentials>,
@@ -742,23 +749,36 @@ impl ConsumerService {
         let cluster_addr_table = cluster_info.cluster_addr_table.unwrap_or_default();
 
         let mut selected = 0;
+        let mut lookup_failed = false;
         for (broker_name, broker_data) in &broker_addr_table {
             let Some(broker_address) = broker_data.select_broker_addr() else {
                 continue;
             };
             selected += 1;
-            if let Ok(config) = admin
+            match admin
                 .examine_subscription_group_config(broker_address, request.group_name().clone())
                 .await
             {
-                entries.push(ConsumerConfigEntry {
+                Ok(config) => entries.push(ConsumerConfigEntry {
                     cluster_name: get_cluster_name(broker_name, &cluster_addr_table).unwrap_or_default(),
                     broker_name: broker_name.to_string(),
                     subscription_group_config: config,
-                });
+                }),
+                Err(error) => {
+                    if errors::mutation_response_code(&error) != Some(ResponseCode::SubscriptionGroupNotExist) {
+                        lookup_failed = true;
+                    }
+                }
             }
         }
         crate::client_adapter::security::record_aggregate_size(selected);
+        if entries.is_empty() && lookup_failed {
+            // A single broker's denial cannot establish that the entire signed query was denied.
+            return Err(errors::broker_operation_failed(
+                "getConsumerConfig",
+                "incomplete broker reads",
+            ));
+        }
         entries.sort_by(|left, right| {
             left.cluster_name
                 .cmp(&right.cluster_name)
@@ -1504,6 +1524,59 @@ mod tests {
     fn consumer_config_query_request_trims_group() {
         let request = ConsumerConfigQueryRequest::try_new(" GroupA ").unwrap();
         assert_eq!(request.group_name().as_str(), "GroupA");
+    }
+
+    #[tokio::test]
+    async fn consumer_config_distinguishes_missing_group_from_broker_failure() {
+        use crate::client_adapter::{ClientRuntime, ClientRuntimeConfig, TelemetryHandle};
+        use rocketmq_protocol::code::request_code::RequestCode;
+        use rocketmq_protocol::code::response_code::ResponseCode;
+        use rocketmq_protocol::protocol::RemotingCommand;
+        use rocketmq_runtime::RuntimeContext;
+        use tokio::net::TcpListener;
+
+        let owner = RuntimeContext::from_current("consumer-config");
+        let runtime = ClientRuntime::try_new(
+            owner.service_context("client"),
+            ClientRuntimeConfig::default(),
+            TelemetryHandle::noop(),
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let respond = |request: &RemotingCommand| {
+            let reply = RemotingCommand::create_success_response_command();
+            match RequestCode::from(request.code()) {
+                RequestCode::GetBrokerClusterInfo => reply.set_body(serde_json::json!({
+                    "brokerAddrTable": {"a": {
+                        "brokerName": "a", "cluster": "east", "brokerAddrs": {"0": addr}, "enableActingMaster": false
+                    }},
+                    "clusterAddrTable": {"east": ["a"]}
+                }).to_string()),
+                RequestCode::GetSubscriptionGroupConfig => reply.set_code(match request.ext_field("group") {
+                    Some("missing") => ResponseCode::SubscriptionGroupNotExist,
+                    Some("orders") => ResponseCode::SystemError,
+                    group => panic!("unexpected group {group:?}"),
+                }),
+                code => panic!("unexpected request {code:?}"),
+            }
+        };
+        let query = |group: &str| {
+            let request = ConsumerConfigQueryRequest::try_new(group)
+                .unwrap()
+                .with_optional_namesrv_addr(Some(addr.clone()));
+            ConsumerService::query_consumer_config_by_request_with_credentials(request, None, runtime.clone())
+        };
+        let (missing, failed) = tokio::select! {
+            _ = crate::test_server::serve(&listener, respond) => unreachable!(),
+            result = async { (query("missing").await, query("orders").await) } => result,
+        };
+        assert!(runtime.shutdown().await.is_healthy());
+        assert!(missing.unwrap().entries.is_empty());
+        assert_eq!(
+            failed.unwrap_err().code(),
+            rocketmq_error::BROKER_OPERATION_FAILED.code()
+        );
     }
 
     #[test]
