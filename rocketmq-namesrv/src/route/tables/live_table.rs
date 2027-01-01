@@ -132,7 +132,7 @@ impl BrokerLiveInfo {
         current_time.saturating_sub(self.last_update_timestamp()) < self.heartbeat_timeout_millis
     }
 
-    /// Return the last accepted heartbeat timestamp.
+    /// Returns the greatest timestamp recorded for this broker registration.
     pub fn last_update_timestamp(&self) -> u64 {
         self.last_update_timestamp.load(Ordering::Acquire)
     }
@@ -383,10 +383,12 @@ impl BrokerLiveTable {
     ///
     /// # Arguments
     /// * `broker_addr_info` - Broker address info
-    /// * `timestamp` - New heartbeat timestamp
+    /// * `timestamp` - Heartbeat time in milliseconds. Older values leave the stored time unchanged.
     ///
     /// # Returns
-    /// true if broker exists and was updated
+    /// Returns `false` for an unknown broker. For a registered broker, advances
+    /// the heartbeat generation and returns `true` even if the timestamp does
+    /// not increase.
     pub fn update_heartbeat(&self, broker_addr_info: &BrokerAddrInfo, timestamp: u64) -> bool {
         if let Some(entry) = self.inner.get(broker_addr_info) {
             entry.update_timestamp(timestamp);
