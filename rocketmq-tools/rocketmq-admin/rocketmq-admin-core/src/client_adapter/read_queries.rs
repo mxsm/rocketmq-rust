@@ -32,6 +32,10 @@ use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
 use rocketmq_protocol::protocol::body::producer_connection::ProducerConnection;
 use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
 
+use crate::core::broker::BrokerRuntimeTargetStatus;
+use crate::core::broker::ProbeBrokerRuntimeRequest;
+use crate::core::broker::ProbeBrokerRuntimeResult;
+use crate::core::broker::ProbeBrokerRuntimeTargetRequest;
 use crate::core::client_connection::ClientConnectionObservation;
 use crate::core::client_connection::QueryTopicProducerConnectionsRequest;
 use crate::core::client_connection::QueryTopicProducerConnectionsResult;
@@ -60,6 +64,125 @@ use crate::core::AdminResult;
 
 type BrokerTarget = (String, CheetahString);
 type BrokerTargetResolution = (Vec<BrokerTarget>, Vec<AdminSourceFailure>);
+
+struct ClusterProbeTargets {
+    attempted: usize,
+    targets: Vec<BrokerTarget>,
+    failures: Vec<AdminSourceFailure>,
+}
+
+pub(crate) async fn probe_broker_runtime(
+    admin: &DefaultMQAdminExt,
+    cluster_info: &ClusterInfo,
+    request: &ProbeBrokerRuntimeRequest,
+) -> AdminResult<AdminQueryResult<ProbeBrokerRuntimeResult>> {
+    let ClusterProbeTargets {
+        attempted,
+        targets,
+        mut failures,
+    } = cluster_probe_targets(cluster_info, request.cluster.as_str());
+    let mut result = ProbeBrokerRuntimeResult { attempted };
+    let mut successful_sources = 0usize;
+    for (broker_name, broker_addr) in targets {
+        result.attempted += 1;
+        match admin.fetch_broker_runtime_stats(broker_addr).await {
+            Ok(_) => successful_sources += 1,
+            Err(error) => failures.push(source_failure(AdminQuerySource::BrokerRuntime, &broker_name, &error)),
+        }
+    }
+    AdminQueryResult::from_sources(result, successful_sources, failures)
+}
+
+fn cluster_probe_targets(cluster_info: &ClusterInfo, cluster: &str) -> ClusterProbeTargets {
+    let broker_names = cluster_info
+        .cluster_addr_table
+        .as_ref()
+        .and_then(|table| table.get(cluster))
+        .cloned()
+        .unwrap_or_default();
+    let broker_table = cluster_info.broker_addr_table.as_ref();
+    let mut probe = ClusterProbeTargets {
+        attempted: 0,
+        targets: Vec::new(),
+        failures: Vec::new(),
+    };
+    for broker_name in broker_names {
+        let Some(broker_data) = broker_table.and_then(|table| table.get(&broker_name)) else {
+            probe.attempted += 1;
+            probe.failures.push(AdminSourceFailure::new(
+                AdminQuerySource::BrokerRuntime,
+                AdminQueryFailureCode::InvalidResponse,
+                false,
+                broker_name.as_str(),
+            ));
+            continue;
+        };
+        if broker_data.broker_addrs().is_empty() {
+            probe.attempted += 1;
+            probe.failures.push(AdminSourceFailure::new(
+                AdminQuerySource::BrokerRuntime,
+                AdminQueryFailureCode::InvalidResponse,
+                false,
+                broker_name.as_str(),
+            ));
+            continue;
+        }
+        probe.targets.extend(
+            broker_data
+                .broker_addrs()
+                .values()
+                .map(|broker_addr| (broker_name.to_string(), broker_addr.clone())),
+        );
+    }
+    probe
+}
+
+pub(crate) async fn probe_broker_runtime_target(
+    admin: &DefaultMQAdminExt,
+    cluster_info: &ClusterInfo,
+    request: &ProbeBrokerRuntimeTargetRequest,
+) -> BrokerRuntimeTargetStatus {
+    let Some(addresses) = target_probe_addresses(cluster_info, request) else {
+        return BrokerRuntimeTargetStatus::NotFound;
+    };
+    for broker_addr in addresses {
+        if admin.fetch_broker_runtime_stats(broker_addr).await.is_ok() {
+            return BrokerRuntimeTargetStatus::Available;
+        }
+    }
+    BrokerRuntimeTargetStatus::SourceUnavailable
+}
+
+fn target_probe_addresses(
+    cluster_info: &ClusterInfo,
+    request: &ProbeBrokerRuntimeTargetRequest,
+) -> Option<Vec<CheetahString>> {
+    let broker_names = cluster_info
+        .cluster_addr_table
+        .as_ref()
+        .and_then(|table| table.get(request.cluster.as_str()))?;
+    if !broker_names
+        .iter()
+        .any(|broker_name| broker_name.as_str() == request.broker_name)
+    {
+        return None;
+    }
+    let Some(broker_data) = cluster_info
+        .broker_addr_table
+        .as_ref()
+        .and_then(|table| table.get(request.broker_name.as_str()))
+    else {
+        return Some(Vec::new());
+    };
+    Some(
+        broker_data
+            .broker_addrs()
+            .values()
+            .filter(|broker_addr| !broker_addr.as_str().trim().is_empty())
+            .cloned()
+            .collect(),
+    )
+}
 
 pub(crate) async fn list_topics(
     admin: &DefaultMQAdminExt,
@@ -648,6 +771,90 @@ mod tests {
                 ("cluster-b".into(), HashSet::from(["broker-b".into()])),
             ])),
         )
+    }
+
+    #[test]
+    fn cluster_probe_counts_missing_records_and_keeps_every_address() {
+        let topology = ClusterInfo::new(
+            Some(HashMap::from([(
+                "broker-a".into(),
+                BrokerData::new(
+                    "cluster-a".into(),
+                    "broker-a".into(),
+                    HashMap::from([
+                        (mix_all::MASTER_ID, "127.0.0.1:10911".into()),
+                        (1, "127.0.0.2:10911".into()),
+                    ]),
+                    None,
+                ),
+            )])),
+            Some(HashMap::from([(
+                "cluster-a".into(),
+                HashSet::from(["broker-a".into(), "broker-missing".into(), "broker-empty".into()]),
+            )])),
+        );
+
+        let probe = cluster_probe_targets(&topology, "cluster-a");
+
+        assert_eq!(probe.attempted, 2);
+        assert_eq!(
+            probe.targets.into_iter().collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                ("broker-a".to_owned(), "127.0.0.1:10911".into()),
+                ("broker-a".to_owned(), "127.0.0.2:10911".into()),
+            ])
+        );
+        assert_eq!(
+            probe
+                .failures
+                .iter()
+                .map(|failure| failure.logical_target())
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from(["broker-missing", "broker-empty"])
+        );
+    }
+
+    #[test]
+    fn target_probe_distinguishes_membership_and_skips_blank_addresses() {
+        let mut topology = cluster_info();
+        topology
+            .broker_addr_table
+            .as_mut()
+            .unwrap()
+            .get_mut("broker-a")
+            .unwrap()
+            .broker_addrs_mut()
+            .insert(1, "  ".into());
+        topology
+            .broker_addr_table
+            .as_mut()
+            .unwrap()
+            .get_mut("broker-a")
+            .unwrap()
+            .broker_addrs_mut()
+            .insert(2, "127.0.0.3:10911".into());
+        let request = |cluster: &str, broker_name: &str| ProbeBrokerRuntimeTargetRequest {
+            cluster: cluster.to_owned(),
+            broker_name: broker_name.to_owned(),
+        };
+
+        assert_eq!(
+            target_probe_addresses(&topology, &request("cluster-a", "broker-b")),
+            None
+        );
+        assert_eq!(
+            target_probe_addresses(&topology, &request("cluster-a", "broker-a"))
+                .unwrap()
+                .into_iter()
+                .map(|address| address.to_string())
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from(["127.0.0.1:10911".to_owned(), "127.0.0.3:10911".to_owned()])
+        );
+        topology.broker_addr_table.as_mut().unwrap().remove("broker-a");
+        assert_eq!(
+            target_probe_addresses(&topology, &request("cluster-a", "broker-a")),
+            Some(Vec::new())
+        );
     }
 
     #[test]

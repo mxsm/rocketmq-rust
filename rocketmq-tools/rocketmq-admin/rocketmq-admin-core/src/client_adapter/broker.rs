@@ -172,50 +172,7 @@ impl BrokerAdmin for AdminSession {
                 .examine_broker_cluster_info()
                 .await
                 .map_err(|error| AdminError::operation_failed_with_source("examine_broker_cluster_info", error))?;
-            let broker_names = cluster_info
-                .cluster_addr_table
-                .as_ref()
-                .and_then(|table| table.get(request.cluster.as_str()))
-                .cloned()
-                .unwrap_or_default();
-            let broker_table = cluster_info.broker_addr_table.unwrap_or_default();
-            let mut result = ProbeBrokerRuntimeResult::default();
-            let mut successful_sources = 0usize;
-            let mut failures = Vec::new();
-            for broker_name in broker_names {
-                let Some(broker_data) = broker_table.get(&broker_name) else {
-                    result.attempted += 1;
-                    failures.push(AdminSourceFailure::new(
-                        AdminQuerySource::BrokerRuntime,
-                        AdminQueryFailureCode::InvalidResponse,
-                        false,
-                        broker_name.as_str(),
-                    ));
-                    continue;
-                };
-                if broker_data.broker_addrs().is_empty() {
-                    result.attempted += 1;
-                    failures.push(AdminSourceFailure::new(
-                        AdminQuerySource::BrokerRuntime,
-                        AdminQueryFailureCode::InvalidResponse,
-                        false,
-                        broker_name.as_str(),
-                    ));
-                    continue;
-                }
-                for broker_addr in broker_data.broker_addrs().values() {
-                    result.attempted += 1;
-                    match self.inner.fetch_broker_runtime_stats(broker_addr.clone()).await {
-                        Ok(_) => successful_sources += 1,
-                        Err(error) => failures.push(source_failure(
-                            AdminQuerySource::BrokerRuntime,
-                            broker_name.as_str(),
-                            &error,
-                        )),
-                    }
-                }
-            }
-            AdminQueryResult::from_sources(result, successful_sources, failures)
+            crate::read_queries::probe_broker_runtime(&self.inner, &cluster_info, request).await
         })
     }
 
@@ -230,32 +187,7 @@ impl BrokerAdmin for AdminSession {
                 .examine_broker_cluster_info()
                 .await
                 .map_err(|error| AdminError::operation_failed_with_source("examine_broker_cluster_info", error))?;
-            let broker_names = cluster_info
-                .cluster_addr_table
-                .as_ref()
-                .and_then(|table| table.get(request.cluster.as_str()))
-                .cloned()
-                .unwrap_or_default();
-            if !broker_names
-                .iter()
-                .any(|broker_name| broker_name.as_str() == request.broker_name)
-            {
-                return Ok(BrokerRuntimeTargetStatus::NotFound);
-            }
-            let broker_table = cluster_info.broker_addr_table.unwrap_or_default();
-            let Some(broker_data) = broker_table.get(request.broker_name.as_str()) else {
-                return Ok(BrokerRuntimeTargetStatus::SourceUnavailable);
-            };
-            for broker_addr in broker_data
-                .broker_addrs()
-                .values()
-                .filter(|broker_addr| !broker_addr.as_str().trim().is_empty())
-            {
-                if self.inner.fetch_broker_runtime_stats(broker_addr.clone()).await.is_ok() {
-                    return Ok(BrokerRuntimeTargetStatus::Available);
-                }
-            }
-            Ok(BrokerRuntimeTargetStatus::SourceUnavailable)
+            Ok(crate::read_queries::probe_broker_runtime_target(&self.inner, &cluster_info, request).await)
         })
     }
 
