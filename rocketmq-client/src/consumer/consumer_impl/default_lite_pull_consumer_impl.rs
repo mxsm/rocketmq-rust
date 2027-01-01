@@ -1998,9 +1998,6 @@ impl DefaultLitePullConsumerImpl {
         let sub_version = lite_pull_request_sub_version(&subscription_data);
         let sys_flag = lite_pull_request_sys_flag();
         let pull_rpc_timeout_millis = effective_pull_rpc_timeout(sys_flag, &consumer_config);
-        let pull_deadline = tokio::time::Instant::now()
-            .checked_add(Duration::from_millis(pull_rpc_timeout_millis))
-            .ok_or_else(|| crate::mq_client_err!("Lite pull timeout exceeds the supported deadline range"))?;
 
         let pull_api_wrapper = self
             .component_snapshot(&self.pull_api_wrapper)
@@ -2008,6 +2005,10 @@ impl DefaultLitePullConsumerImpl {
         let Some(pull_permit) = self.acquire_pull_permit(mq, assignment).await? else {
             return Ok(0);
         };
+        // Waiting for another queue to finish long polling must not shorten this RPC.
+        let pull_deadline = tokio::time::Instant::now()
+            .checked_add(Duration::from_millis(pull_rpc_timeout_millis))
+            .ok_or_else(|| crate::mq_client_err!("Lite pull timeout exceeds the supported deadline range"))?;
         let pull_request = pull_api_wrapper.pull_kernel_impl(
             mq,
             subscription_data.sub_string.clone(),
@@ -4127,6 +4128,59 @@ mod tests {
         assert!(client_exception(&error)
             .to_string()
             .contains("pullThreadNums must be greater than 0"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queued_pull_gets_its_rpc_timeout_after_acquiring_a_permit() {
+        use rocketmq_protocol::code::response_code::ResponseCode;
+        use rocketmq_protocol::protocol::header::pull_message_response_header::PullMessageResponseHeader;
+        use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
+        use rocketmq_transport::test_support::Connection;
+
+        let broker = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = test_instance("lite-pull-queued-rpc");
+        let mq = MessageQueue::from_parts("orders", "broker-a", 0);
+        client.insert_broker_addrs_for_test(
+            mq.broker_name().clone(),
+            HashMap::from([(mix_all::MASTER_ID, broker.local_addr().unwrap().to_string().into())]),
+        );
+        let consumer = test_consumer("lite_pull_queued_rpc");
+        consumer.try_set_pull_thread_nums(1).unwrap();
+        consumer.assign(vec![mq.clone()]).await.unwrap();
+        consumer.assigned_message_queue.set_seek_offset(&mq, 0).await;
+        let queue = consumer.assigned_message_queue.get_process_queue(&mq).await.unwrap();
+        *consumer.pull_api_wrapper.write().unwrap() = Some(Arc::new(PullAPIWrapper::new(
+            client,
+            consumer.consumer_group_config(),
+            false,
+        )));
+        consumer.set_service_state(ServiceState::Running);
+
+        // Simulate other queues holding the only permit for longer than one RPC timeout.
+        let permit = consumer.acquire_pull_permit(&mq, None).await.unwrap().unwrap();
+        let pull = consumer.pull_inner(&mq, &queue, None);
+        tokio::pin!(pull);
+        assert!(futures::poll!(pull.as_mut()).is_pending());
+        tokio::time::advance(Duration::from_millis(
+            consumer.consumer_timeout_millis_when_suspend() + 1,
+        ))
+        .await;
+        tokio::time::resume();
+        drop(permit);
+
+        let serve = async {
+            let mut connection = Connection::new(broker.accept().await.unwrap().0);
+            let request = connection.receive_command().await.unwrap().unwrap();
+            let response = RemotingCommand::create_response_command_with_code_and_header(
+                ResponseCode::PullNotFound,
+                PullMessageResponseHeader::default(),
+            )
+            .set_opaque(request.opaque());
+            connection.send_command(response).await.unwrap();
+            Ok(())
+        };
+        let result = tokio::time::timeout(Duration::from_secs(5), async { tokio::try_join!(pull, serve) }).await;
+        assert_eq!(result.unwrap().unwrap().0, 0);
     }
 
     #[tokio::test]
