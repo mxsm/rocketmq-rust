@@ -220,7 +220,11 @@ impl Error {
         self.inner.location
     }
 
-    /// Returns the captured backtrace, if standard-library capture was enabled.
+    /// Borrows the backtrace captured when this error was created.
+    ///
+    /// `BacktracePolicy::Never` always yields `None`. With `BacktracePolicy::OnDemand`,
+    /// a trace is available only if the standard library reported
+    /// `BacktraceStatus::Captured` at construction.
     #[must_use]
     pub const fn backtrace(&self) -> Option<&Backtrace> {
         self.inner.backtrace.as_ref()
