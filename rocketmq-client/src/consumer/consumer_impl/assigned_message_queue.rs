@@ -64,6 +64,11 @@ impl AssignedMessageQueue {
         }
     }
 
+    /// Keep a queue from being dropped between a batch's final check and enqueue.
+    pub(super) async fn read_assignments(&self) -> impl Drop + '_ {
+        self.queue_map.read().await
+    }
+
     /// Assigns a new message queue.
     pub async fn put(&self, mq: MessageQueue) {
         let mut map = self.queue_map.write().await;
@@ -71,13 +76,15 @@ impl AssignedMessageQueue {
     }
 
     /// Updates all assigned message queues, dropping queues that are no longer assigned.
-    pub async fn update_assigned_message_queue<I>(&self, assigned: I)
+    /// Returns whether any existing queue was dropped.
+    pub async fn update_assigned_message_queue<I>(&self, assigned: I) -> bool
     where
         I: IntoIterator<Item = MessageQueue>,
     {
         let assigned: HashSet<MessageQueue> = assigned.into_iter().collect();
         let mut map = self.queue_map.write().await;
 
+        let previous_len = map.len();
         map.retain(|mq, aq| {
             if assigned.contains(mq) {
                 true
@@ -87,9 +94,12 @@ impl AssignedMessageQueue {
             }
         });
 
+        let dropped = map.len() < previous_len;
+
         for mq in assigned {
             map.entry(mq.clone()).or_insert_with(|| AssignedQueue::new(mq));
         }
+        dropped
     }
 
     /// Drops queues for `topic` that are missing from `assigned` and keeps
@@ -97,13 +107,15 @@ impl AssignedMessageQueue {
     ///
     /// Every queue in `assigned` is inserted if missing, regardless of its topic.
     /// Pass only queues for `topic` to limit the update to that topic.
-    pub async fn update_assigned_message_queue_for_topic<I>(&self, topic: &str, assigned: I)
+    /// Returns whether any existing queue was dropped.
+    pub async fn update_assigned_message_queue_for_topic<I>(&self, topic: &str, assigned: I) -> bool
     where
         I: IntoIterator<Item = MessageQueue>,
     {
         let assigned: HashSet<MessageQueue> = assigned.into_iter().collect();
         let mut map = self.queue_map.write().await;
 
+        let previous_len = map.len();
         map.retain(|mq, aq| {
             if mq.topic() == topic && !assigned.contains(mq) {
                 aq.process_queue.set_dropped(true);
@@ -113,9 +125,11 @@ impl AssignedMessageQueue {
             }
         });
 
+        let dropped = map.len() < previous_len;
         for mq in assigned {
             map.entry(mq.clone()).or_insert_with(|| AssignedQueue::new(mq));
         }
+        dropped
     }
 
     /// Removes a message queue and returns its process queue.
@@ -226,12 +240,22 @@ impl AssignedMessageQueue {
             .unwrap_or(-1)
     }
 
-    /// Updates the consume offset for the specified queue.
-    pub async fn update_consume_offset(&self, mq: &MessageQueue, offset: i64) {
+    /// Records the consume offset only while the batch's process queue is still assigned.
+    pub async fn update_consume_offset(
+        &self,
+        mq: &MessageQueue,
+        offset: i64,
+        process_queue: &Arc<ProcessQueue>,
+    ) -> bool {
         let map = self.queue_map.read().await;
-        if let Some(aq) = map.get(mq) {
-            aq.consume_offset.store(offset, Ordering::Release);
+        let Some(aq) = map.get(mq) else {
+            return false;
+        };
+        if !Arc::ptr_eq(&aq.process_queue, process_queue) || process_queue.is_dropped() {
+            return false;
         }
+        aq.consume_offset.store(offset, Ordering::Release);
+        true
     }
 
     /// Returns all assigned message queues.
@@ -428,7 +452,10 @@ mod tests {
         assert_eq!(amq.get_pull_offset(&mq).await, 500);
 
         assert_eq!(amq.get_consume_offset(&mq).await, -1);
-        amq.update_consume_offset(&mq, 300).await;
+        assert!(amq.update_consume_offset(&mq, 300, &pq).await);
+        assert_eq!(amq.get_consume_offset(&mq).await, 300);
+        let other = Arc::new(ProcessQueue::new());
+        assert!(!amq.update_consume_offset(&mq, 400, &other).await);
         assert_eq!(amq.get_consume_offset(&mq).await, 300);
     }
 

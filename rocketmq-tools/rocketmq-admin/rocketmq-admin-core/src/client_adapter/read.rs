@@ -119,7 +119,6 @@ use crate::core::topic::TopicInventoryResult;
 use crate::core::topic::TopicQueryAdmin;
 use crate::core::topic::TopicQueue;
 use crate::core::topic::TopicRoute;
-use crate::core::topic::TopicSummary;
 use crate::core::topic_observation::QueryTopicConfigRequest;
 use crate::core::topic_observation::QueryTopicConfigResult;
 use crate::core::topic_observation::QueryTopicStatsRequest;
@@ -1909,80 +1908,7 @@ impl TopicQueryAdmin for ReadAdminSession {
     fn list_topics<'a>(&'a mut self, request: &'a ListTopicsRequest) -> AdminFuture<'a, ListTopicsResult> {
         Box::pin(async move {
             self.ensure_open()?;
-            let topic_list = self
-                .inner
-                .fetch_all_topic_list()
-                .await
-                .map_err(|source| promote_to_admin_error("fetch_all_topic_list", source))?;
-            let Some(cluster_name) = request.cluster.as_deref() else {
-                return Ok(ListTopicsResult {
-                    topics: topic_list
-                        .topic_list
-                        .into_iter()
-                        .map(|topic| TopicSummary {
-                            topic: topic.to_string(),
-                            cluster: None,
-                            consumer_group: None,
-                        })
-                        .collect(),
-                });
-            };
-            let cluster_info = self
-                .inner
-                .examine_broker_cluster_info()
-                .await
-                .map_err(|source| promote_to_admin_error("examine_broker_cluster_info", source))?;
-            let cluster_brokers = cluster_info
-                .cluster_addr_table
-                .as_ref()
-                .and_then(|table| table.get(cluster_name))
-                .cloned()
-                .unwrap_or_default();
-            let mut topics = Vec::new();
-            for topic in topic_list.topic_list {
-                if topic.starts_with(RETRY_GROUP_TOPIC_PREFIX) || topic.starts_with(DLQ_GROUP_TOPIC_PREFIX) {
-                    continue;
-                }
-                let route = self
-                    .inner
-                    .examine_topic_route_info(topic.clone())
-                    .await
-                    .map_err(|source| promote_to_admin_error("examine_topic_route_info", source))?;
-                let Some(route) = route else {
-                    continue;
-                };
-                if !route
-                    .broker_datas
-                    .iter()
-                    .any(|broker| cluster_brokers.contains(broker.broker_name()))
-                {
-                    continue;
-                }
-                let group_list = self
-                    .inner
-                    .query_topic_consume_by_who(topic.clone())
-                    .await
-                    .map_err(|source| promote_to_admin_error("query_topic_consume_by_who", source))?;
-                if group_list.get_group_list().is_empty() {
-                    topics.push(TopicSummary {
-                        topic: topic.to_string(),
-                        cluster: Some(cluster_name.to_string()),
-                        consumer_group: None,
-                    });
-                } else {
-                    topics.extend(group_list.get_group_list().iter().map(|group| TopicSummary {
-                        topic: topic.to_string(),
-                        cluster: Some(cluster_name.to_string()),
-                        consumer_group: Some(group.to_string()),
-                    }));
-                }
-            }
-            topics.sort_by(|left, right| {
-                left.topic
-                    .cmp(&right.topic)
-                    .then(left.consumer_group.cmp(&right.consumer_group))
-            });
-            Ok(ListTopicsResult { topics })
+            crate::read_queries::list_topics(&self.inner, request).await
         })
     }
 
@@ -2358,33 +2284,7 @@ impl ConsumerQueryAdmin for ReadAdminSession {
                 )
                 .await
                 .map_err(|source| promote_to_admin_error("examine_consume_stats", source))?;
-            let mut queues = stats.get_offset_table().keys().cloned().collect::<Vec<_>>();
-            queues.sort();
-            let mut result = consumer::QueryConsumerLagResult {
-                consume_tps: stats.get_consume_tps(),
-                ..consumer::QueryConsumerLagResult::default()
-            };
-            for queue in queues {
-                let Some(offset) = stats.get_offset_table().get(&queue) else {
-                    continue;
-                };
-                let lag = offset.get_broker_offset() - offset.get_consumer_offset();
-                let inflight = offset.get_pull_offset() - offset.get_consumer_offset();
-                result.total_lag += lag;
-                result.inflight_total += inflight;
-                result.rows.push(consumer::ConsumerLagRow {
-                    topic: queue.topic().to_string(),
-                    broker_name: queue.broker_name().to_string(),
-                    queue_id: queue.queue_id(),
-                    broker_offset: offset.get_broker_offset(),
-                    consumer_offset: offset.get_consumer_offset(),
-                    lag,
-                    inflight,
-                    last_timestamp: offset.get_last_timestamp(),
-                    client_ip: None,
-                });
-            }
-            Ok(result)
+            Ok(map_consumer_lag_result(stats))
         })
     }
 

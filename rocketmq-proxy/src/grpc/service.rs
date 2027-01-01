@@ -35,6 +35,7 @@ use rocketmq_runtime::TaskGroup;
 use tonic::Request;
 use tonic::Response;
 use tonic::Status;
+use tracing::warn;
 use tracing::Instrument;
 use tracing::Span;
 
@@ -946,6 +947,54 @@ where
         consumer::track_received_receipt_handles(&self.sessions, &self.config.session, context, request, plan);
     }
 
+    /// Decides which received messages reach the client, in the order of the Java Proxy: first the tags,
+    /// then the delivery attempts.
+    async fn filter_received_messages(
+        &self,
+        context: &ProxyContext,
+        request: &crate::processor::ReceiveMessageRequest,
+        plan: crate::processor::ReceiveMessagePlan,
+    ) -> crate::processor::ReceiveMessagePlan {
+        let plan = self.acknowledge_other_tags(context, request, plan).await;
+        let mut plan = self.enforce_delivery_attempt_policy(context, request, plan).await;
+        if plan.status.is_ok() && plan.messages.is_empty() {
+            plan.status = ProxyStatusMapper::from_payload_code(v2::Code::MessageNotFound, "no match message");
+        }
+        plan
+    }
+
+    /// Removes the messages whose tag the consumer did not subscribe to. Acknowledging them keeps the
+    /// Broker from delivering them again.
+    async fn acknowledge_other_tags(
+        &self,
+        context: &ProxyContext,
+        request: &crate::processor::ReceiveMessageRequest,
+        mut plan: crate::processor::ReceiveMessagePlan,
+    ) -> crate::processor::ReceiveMessagePlan {
+        if plan.messages.is_empty() {
+            return plan;
+        }
+        let entries = consumer::SubscribedTags::new(&request.filter_expression)
+            .map(|tags| tags.take_others(&mut plan))
+            .unwrap_or_default();
+        if entries.is_empty() {
+            return plan;
+        }
+        let count = entries.len();
+        let ack = crate::processor::AckMessageRequest {
+            group: request.group.clone(),
+            topic: request.target.topic.clone(),
+            entries,
+        };
+        // Without the acknowledgement the messages come back after the invisible time and end here again.
+        match self.processor.ack_message(&context.without_principal(), ack).await {
+            Ok(acked) if acked.entries.iter().all(|entry| entry.status.is_ok()) => {}
+            Ok(_) => warn!(count, "the Broker did not acknowledge all messages with other tags"),
+            Err(error) => warn!(count, %error, "failed to acknowledge messages with other tags"),
+        }
+        plan
+    }
+
     async fn enforce_delivery_attempt_policy(
         &self,
         context: &ProxyContext,
@@ -1420,7 +1469,7 @@ where
                                 .await
                             {
                                 Ok(plan) => {
-                                    let plan = self.enforce_delivery_attempt_policy(&context, &input, plan).await;
+                                    let plan = self.filter_received_messages(&context, &input, plan).await;
                                     self.track_received_receipt_handles(&context, &input, &plan);
                                     let status = plan.status.clone().into();
                                     let retained_bytes = adapter::receive_message_response_retained_bytes(&plan);
@@ -1597,8 +1646,12 @@ where
                     {
                         Ok(()) => {
                             self.sessions.upsert_from_context(&context);
+                            let tags = consumer::SubscribedTags::new(&input.filter_expression);
                             match self.processor.pull_message(&context.without_principal(), input).await {
-                                Ok(plan) => {
+                                Ok(mut plan) => {
+                                    if let Some(tags) = tags {
+                                        plan.messages.retain(|message| tags.contain(message));
+                                    }
                                     let status = plan.status.clone().into();
                                     let retained_bytes = adapter::pull_message_response_retained_bytes(&plan);
                                     (status, retained_bytes, adapter::pull_message_response_iter(plan))
@@ -2129,6 +2182,8 @@ where
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::time::Duration;
@@ -2243,6 +2298,8 @@ mod tests {
     #[derive(Default)]
     struct TestConsumerService {
         receive_client_id: Option<&'static str>,
+        /// Receives and pulls return one message per entry, or a single message without a tag.
+        tags: &'static [Option<&'static str>],
         ack_requests: Mutex<Vec<AckMessageRequest>>,
         dlq_requests: Mutex<Vec<ForwardMessageToDeadLetterQueueRequest>>,
         updated_offsets: Mutex<Vec<UpdateOffsetRequest>>,
@@ -2363,6 +2420,19 @@ mod tests {
         }
     }
 
+    fn tagged_messages(tags: &[Option<&str>], template: &ProxyMessageExt) -> Vec<ProxyMessageExt> {
+        let mut messages = vec![template.clone(); tags.len()];
+        for (index, (tag, message)) in tags.iter().zip(&mut messages).enumerate() {
+            message.msg_id = format!("msg-{index}");
+            let mut put = |key, value: &str| message.message.put_property(key, value).unwrap();
+            put("POP_CK", &format!("handle-{index}"));
+            if let Some(tag) = tag {
+                put("TAGS", tag);
+            }
+        }
+        messages
+    }
+
     impl ConsumerService for TestConsumerService {
         fn receive_message<'a>(
             &'a self,
@@ -2383,14 +2453,22 @@ mod tests {
                     reconsume_times: 1,
                     ..ProxyMessageExt::default()
                 };
+                let messages = if self.tags.is_empty() {
+                    vec![message]
+                } else {
+                    tagged_messages(self.tags, &message)
+                };
 
                 Ok(ReceiveMessagePlan {
                     status: ProxyStatusMapper::ok_payload(),
                     delivery_timestamp_ms: Some(1_710_000_000_000),
-                    messages: vec![ReceivedMessage {
-                        message,
-                        invisible_duration: std::time::Duration::from_secs(30),
-                    }],
+                    messages: messages
+                        .into_iter()
+                        .map(|message| ReceivedMessage {
+                            message,
+                            invisible_duration: std::time::Duration::from_secs(30),
+                        })
+                        .collect(),
                 })
             })
         }
@@ -2414,7 +2492,11 @@ mod tests {
                     next_offset: request.offset + 1,
                     min_offset: 0,
                     max_offset: request.offset + 1024,
-                    messages: vec![message],
+                    messages: if self.tags.is_empty() {
+                        vec![message]
+                    } else {
+                        tagged_messages(self.tags, &message)
+                    },
                 })
             })
         }
@@ -2831,6 +2913,77 @@ mod tests {
         let response = service.query_assignment(request).await.unwrap().into_inner();
         assert_eq!(response.status.unwrap().code, v2::Code::Ok as i32);
         assert_eq!(response.assignments[0].message_queue.as_ref().unwrap().id, 0);
+    }
+
+    /// Answers like a Broker that knows no consumer of the group: no queues.
+    #[derive(Default)]
+    struct EmptyAssignmentService {
+        calls: AtomicUsize,
+    }
+
+    impl rocketmq_proxy_core::AssignmentService for EmptyAssignmentService {
+        fn query_assignment<'a>(
+            &'a self,
+            _context: &'a CoreProxyContext,
+            _topic: &'a ResourceIdentity,
+            _group: &'a ResourceIdentity,
+            _endpoints: &'a [crate::context::ResolvedEndpoint],
+        ) -> rocketmq_proxy_core::ProxyServiceFuture<
+            'a,
+            Option<Vec<rocketmq_model::common::message::message_queue_assignment::MessageQueueAssignment>>,
+        > {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(Some(Vec::new())) })
+        }
+    }
+
+    #[tokio::test]
+    async fn query_assignment_uses_the_route_when_the_broker_does_not_know_the_consumer() {
+        let route_service = StaticRouteService::default();
+        route_service.insert(ResourceIdentity::new("", "TopicA"), sample_route());
+        let assignment_service = Arc::new(EmptyAssignmentService::default());
+        let manager = ClusterServiceManager::with_services(
+            Arc::new(route_service),
+            Arc::new(StaticMetadataService::default()),
+            assignment_service.clone(),
+            Arc::new(crate::service::DefaultMessageService),
+            Arc::new(DefaultConsumerService),
+            Arc::new(DefaultTransactionService),
+        );
+        let service = ProxyGrpcService::new(
+            Arc::new(ProxyConfig::default()),
+            Arc::new(DefaultMessagingProcessor::new(Arc::new(manager))),
+            ClientSessionRegistry::default(),
+        );
+        let resource = |name: &str| {
+            Some(v2::Resource {
+                resource_namespace: String::new(),
+                name: name.to_owned(),
+            })
+        };
+        let mut request = Request::new(v2::QueryAssignmentRequest {
+            topic: resource("TopicA"),
+            group: resource("GroupA"),
+            endpoints: Some(v2::Endpoints {
+                scheme: v2::AddressScheme::IPv4 as i32,
+                addresses: vec![v2::Address {
+                    host: "127.0.0.1".to_owned(),
+                    port: 8081,
+                }],
+            }),
+        });
+        request
+            .metadata_mut()
+            .insert("x-mq-client-id", MetadataValue::from_static("client-a"));
+
+        let response = service.query_assignment(request).await.unwrap().into_inner();
+
+        assert_eq!(response.status.unwrap().code, v2::Code::Ok as i32);
+        assert_eq!(response.assignments.len(), 1);
+        let queue = response.assignments[0].message_queue.as_ref().unwrap();
+        assert_eq!(queue.id, -1, "one queue stands for all queues of the Broker");
+        assert_eq!(queue.broker.as_ref().unwrap().name, "broker-a");
+        assert_eq!(assignment_service.calls.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]
@@ -3692,6 +3845,114 @@ mod tests {
         );
         assert_eq!(service.sessions.tracked_handle_count(), 0);
         assert_eq!(service.sessions.receipt_renewal_metrics_snapshot().live, 0);
+    }
+
+    /// Returns the status code and the message IDs of a receive with a filter.
+    async fn receive_filtered(
+        consumer: &Arc<TestConsumerService>,
+        filter_type: v2::FilterType,
+        expression: &str,
+    ) -> (i32, Vec<String>) {
+        let mut request = receive_message_request("client-a");
+        request.get_mut().batch_size = 32;
+        request.get_mut().filter_expression = Some(v2::FilterExpression {
+            r#type: filter_type as i32,
+            expression: expression.to_owned(),
+        });
+        let mut stream = service_with_consumer(consumer)
+            .receive_message(request)
+            .await
+            .unwrap()
+            .into_inner();
+        let (mut code, mut messages) = (None, Vec::new());
+        while let Some(response) = stream.next().await {
+            match response.unwrap().content.unwrap() {
+                v2::receive_message_response::Content::Status(status) => code = Some(status.code),
+                v2::receive_message_response::Content::Message(message) => {
+                    messages.push(message.system_properties.unwrap().message_id)
+                }
+                v2::receive_message_response::Content::DeliveryTimestamp(_) => {}
+            }
+        }
+        (code.expect("receive status"), messages)
+    }
+
+    #[tokio::test]
+    async fn receive_acknowledges_messages_with_other_tags_instead_of_delivering_them() {
+        // "Aa" and "BB" have the same hash code, which is all the Broker compares.
+        let consumer = Arc::new(TestConsumerService {
+            tags: &[Some("Aa"), Some("BB"), None, Some("C"), Some("Aa")],
+            ..Default::default()
+        });
+        let ok = v2::Code::Ok as i32;
+        let acknowledged = || {
+            let requests = std::mem::take(&mut *consumer.ack_requests.lock().expect("ack requests mutex poisoned"));
+            requests
+                .into_iter()
+                .map(|request| {
+                    assert_eq!(request.group, ResourceIdentity::new("", "GroupA"));
+                    assert_eq!(request.topic, ResourceIdentity::new("", "TopicA"));
+                    let handles = request.entries.into_iter().map(|entry| entry.receipt_handle);
+                    handles.collect::<Vec<_>>().join(",")
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let one = receive_filtered(&consumer, v2::FilterType::Tag, "Aa").await;
+        assert_eq!(one, (ok, vec!["msg-0".to_owned(), "msg-4".to_owned()]));
+        assert_eq!(acknowledged(), ["handle-1,handle-2,handle-3"]);
+
+        let two = receive_filtered(&consumer, v2::FilterType::Tag, " C || BB ").await;
+        assert_eq!(two, (ok, vec!["msg-1".to_owned(), "msg-3".to_owned()]));
+        assert_eq!(acknowledged(), ["handle-0,handle-2,handle-4"]);
+
+        let none = receive_filtered(&consumer, v2::FilterType::Tag, "other").await;
+        assert_eq!(none, (v2::Code::MessageNotFound as i32, Vec::new()));
+        assert_eq!(acknowledged().len(), 1);
+
+        for (filter_type, expression) in [(v2::FilterType::Tag, "*"), (v2::FilterType::Sql, "TAGS = 'Aa'")] {
+            let (code, messages) = receive_filtered(&consumer, filter_type, expression).await;
+            assert_eq!((code, messages.len()), (ok, 5), "{expression}");
+            assert!(acknowledged().is_empty(), "{expression}");
+        }
+    }
+
+    #[tokio::test]
+    async fn pull_leaves_out_messages_with_other_tags() {
+        let consumer = Arc::new(TestConsumerService {
+            tags: &[Some("Aa"), Some("BB"), None],
+            ..Default::default()
+        });
+        let mut request = Request::new(v2::PullMessageRequest {
+            group: receive_message_request("client-a").into_inner().group,
+            message_queue: receive_message_request("client-a").into_inner().message_queue,
+            offset: 7,
+            batch_size: 32,
+            filter_expression: Some(v2::FilterExpression {
+                r#type: v2::FilterType::Tag as i32,
+                expression: "Aa".to_owned(),
+            }),
+            long_polling_timeout: None,
+        });
+        request
+            .metadata_mut()
+            .insert("x-mq-client-id", MetadataValue::from_static("client-a"));
+        let mut stream = service_with_consumer(&consumer)
+            .pull_message(request)
+            .await
+            .unwrap()
+            .into_inner();
+        let (mut next_offset, mut messages) = (None, Vec::new());
+        while let Some(response) = stream.next().await {
+            match response.unwrap().content.unwrap() {
+                v2::pull_message_response::Content::Message(message) => {
+                    messages.push(message.system_properties.unwrap().message_id)
+                }
+                v2::pull_message_response::Content::NextOffset(offset) => next_offset = Some(offset),
+                v2::pull_message_response::Content::Status(status) => assert_eq!(status.code, v2::Code::Ok as i32),
+            }
+        }
+        assert_eq!((messages, next_offset), (vec!["msg-0".to_owned()], Some(8)));
     }
 
     #[tokio::test]

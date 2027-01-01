@@ -42,7 +42,6 @@ use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::running::running_stats::RunningStats;
 use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_model::message::StoredMessage;
-use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
 use rocketmq_protocol::protocol::data_version_facade::DataVersionExt;
 use rocketmq_protocol::protocol::DataVersion;
 use rocketmq_protocol::protocol::RemotingSerializable;
@@ -493,10 +492,10 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
         }
     }
 
-    /// Starts the schedule message service.
-    ///
-    /// Initializes delay level tables, spawns delivery tasks for each level,
-    /// and starts the periodic offset persistence task.
+    /// Starts delivery tasks for the delay levels already loaded into the service
+    /// and schedules periodic offset persistence. Load the delay levels before
+    /// calling this method. Starting an already running service succeeds without
+    /// creating another set of tasks.
     ///
     /// # Returns
     ///
@@ -1131,7 +1130,8 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
     ///
     /// # Returns
     ///
-    /// A HashMap containing all delay levels and their current offsets
+    /// An owned map of recorded offsets keyed by delay level. Configured
+    /// levels without a recorded offset are absent.
     pub fn get_offset_table(&self) -> HashMap<i32, i64> {
         self.offset_state.snapshot().0
     }
@@ -1193,17 +1193,16 @@ impl<MS: BrokerWriteStore> ConfigManager for ScheduleMessageService<MS> {
             return;
         }
 
-        let delay_offset_serialize_wrapper =
-            match SerdeJsonUtils::from_json_str::<DelayOffsetSerializeWrapper>(json_string) {
-                Ok(wrapper) => wrapper,
-                Err(e) => {
-                    error!(
-                        "Failed to deserialize delay offset from json: {}. Json: {}",
-                        e, json_string
-                    );
-                    return;
-                }
-            };
+        let delay_offset_serialize_wrapper = match DelayOffsetSerializeWrapper::decode_table(json_string) {
+            Ok(wrapper) => wrapper,
+            Err(e) => {
+                error!(
+                    "Failed to deserialize delay offset from json: {}. Json: {}",
+                    e, json_string
+                );
+                return;
+            }
+        };
 
         let offset_table = delay_offset_serialize_wrapper
             .offset_table()
@@ -2553,6 +2552,44 @@ mod tests {
         let after = service.offset_state.snapshot();
         assert_eq!(after.0, before.0);
         assert_eq!(after.1.counter(), before.1.counter());
+    }
+
+    #[tokio::test]
+    async fn delay_offsets_of_a_java_peer_survive_a_reload() {
+        let temp_dir = TempDir::new().expect("peer persistence temp dir should be created");
+        let root = temp_dir.path().to_string_lossy().into_owned();
+        let broker_config = Arc::new(BrokerConfig {
+            store_path_root_dir: root.clone().into(),
+            ..BrokerConfig::default()
+        });
+        let message_store_config = Arc::new(MessageStoreConfig {
+            store_path_root_dir: root.into(),
+            ..MessageStoreConfig::default()
+        });
+        let runtime_context = RuntimeContext::from_current("schedule-java-peer-test");
+        let service_context = runtime_context.service_context("broker");
+        let mut runtime = BrokerRuntime::new_with_service_context(broker_config, message_store_config, service_context);
+        let service = runtime
+            .runtime_state_mut()
+            .schedule_message_service_for_test()
+            .expect("schedule message service should be configured")
+            .clone();
+        // Java FastJSON does not quote integer keys.
+        let encoded =
+            r#"{"dataVersion":{"counter":7,"stateVersion":0,"timestamp":1700000000000},"offsetTable":{1:10,2:20}}"#;
+        let expected = HashMap::from([(1, 10), (2, 20)]);
+        let peer = DelayOffsetSerializeWrapper::decode_table(encoded).expect("Java delay offsets should decode");
+
+        service
+            .sync_delay_offset_from_peer(encoded, &peer)
+            .await
+            .expect("peer snapshot should be installed");
+        assert_eq!(service.get_offset_table(), expected);
+
+        service.offset_state.install_snapshot(&HashMap::new(), None);
+        let saved = std::fs::read_to_string(service.config_file_path()).expect("saved delay offsets");
+        service.decode(&saved);
+        assert_eq!(service.get_offset_table(), expected);
     }
 
     // =============================================================================

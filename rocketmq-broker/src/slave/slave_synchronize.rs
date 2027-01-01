@@ -21,7 +21,6 @@ use crate::broker_error::BrokerResult as Result;
 use crate::config::config_manager::ConfigManager;
 use arc_swap::ArcSwapOption;
 use cheetah_string::CheetahString;
-use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
 use rocketmq_runtime::common::file_utils;
 use rocketmq_runtime::BlockingExecutor;
 use rocketmq_runtime::MetadataDeadline;
@@ -415,8 +414,6 @@ where
             topic_config_coordinator.persist_and_wait().await?;
         }
 
-        // Sync topic queue mapping if present and data version differs
-        let version = topic_wrapper.mapping_data_version;
         let Some(topic_queue_mapping_manager) = self.context.topic_queue_mapping_manager.upgrade() else {
             warn!(
                 "Topic queue mapping manager is unavailable, skip synchronization from {}",
@@ -424,12 +421,10 @@ where
             );
             return Ok(());
         };
-        if version != topic_queue_mapping_manager.data_version() {
-            topic_queue_mapping_manager
-                .data_version_clone()
-                .lock()
-                .assign_new_one(&version);
-
+        if topic_queue_mapping_manager.replace_from_master(
+            topic_wrapper.topic_queue_mapping_detail_map,
+            &topic_wrapper.mapping_data_version,
+        ) {
             self.context
                 .persist_config_manager("broker.topic-queue-mapping", topic_queue_mapping_manager)
                 .await?;
@@ -489,7 +484,7 @@ where
                 match self.context.broker_outer_api.get_delay_offset(&master_addr).await {
                     Ok(offset) => {
                         if let Some(offset) = offset {
-                            let snapshot = match SerdeJsonUtils::from_json_str::<DelayOffsetSerializeWrapper>(&offset) {
+                            let snapshot = match DelayOffsetSerializeWrapper::decode_table(&offset) {
                                 Ok(snapshot) => snapshot,
                                 Err(error) => {
                                     error!("Decode delay offset failed, {}: {:?}", master_addr, error);

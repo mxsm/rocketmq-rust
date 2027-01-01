@@ -46,7 +46,7 @@ use super::types::UpdateTopicPermResult;
 use super::types::UpdateTopicRequest;
 use super::types::UpdateTopicResult;
 use super::update::TopicUpdateTargets;
-use crate::client_adapter::services::admin::AdminBuilder;
+use crate::client_adapter::services::admin::admin_builder_with_credentials;
 use crate::client_adapter::services::preview::{preview_cluster_masters, registered_cluster_masters, ConfigPlanMode};
 use crate::client_adapter::services::resolver::BrokerAddressResolver;
 use rocketmq_client_rust::DefaultMQAdminExt;
@@ -1033,18 +1033,6 @@ pub(super) fn build_order_conf(broker_names: &HashSet<String>, write_queue_nums:
         .map(|broker_name| format!("{broker_name}:{write_queue_nums}"))
         .collect::<Vec<_>>()
         .join(";")
-}
-
-pub(super) fn admin_builder_with_credentials(
-    builder: AdminBuilder,
-    credentials: Option<crate::core::security::AdminCredentials>,
-    client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
-) -> AdminBuilder {
-    let builder = builder.client_runtime(client_runtime);
-    match credentials {
-        Some(hook) => builder.credentials(hook),
-        None => builder,
-    }
 }
 
 #[cfg(test)]

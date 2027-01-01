@@ -65,6 +65,8 @@ use rocketmq_transport::api::SessionId;
 use rocketmq_transport::api::TransportContractViolation;
 use rocketmq_transport::api::TransportError;
 use tokio::sync::oneshot;
+use tokio::sync::Notify;
+use tracing::warn;
 
 use crate::long_polling::pending_arrival_latch::PendingArrivalAdmissionStatus;
 use crate::long_polling::pending_arrival_latch::PendingArrivalInsertOperationalError;
@@ -333,6 +335,7 @@ pub(crate) struct PopDeferredService {
     pending_arrivals: Arc<PendingArrivalLatch<PopPendingArrivalKey, PopPendingArrival>>,
     pending_offsets: Arc<PendingOffsetRangeLatch<PopPendingOffsetTarget>>,
     pending_arrival_sequence: AtomicU64,
+    backlog: Notify,
     resume_executions: Arc<AtomicUsize>,
     resume_execution_bytes: Arc<AtomicUsize>,
     closed: AtomicBool,
@@ -399,6 +402,7 @@ impl PopDeferredService {
                 combined_budget(continuation_bytes, continuation_bytes),
             ),
             pending_arrival_sequence: AtomicU64::new(0),
+            backlog: Notify::new(),
             resume_executions: Arc::new(AtomicUsize::new(0)),
             resume_execution_bytes: Arc::new(AtomicUsize::new(0)),
             closed: AtomicBool::new(false),
@@ -817,11 +821,6 @@ impl PopDeferredService {
         properties: Option<&std::collections::HashMap<CheetahString, CheetahString>>,
         cursor: PopFanoutCursor,
     ) -> Result<PopArrivalLatchStatus, PopPendingArrivalError> {
-        let key = PopPendingArrivalKey::new(
-            self.pending_arrival_sequence.fetch_add(1, Ordering::Relaxed),
-            topic.clone(),
-            queue_id,
-        );
         let pending = PopPendingArrival::new(
             topic,
             queue_id,
@@ -832,6 +831,52 @@ impl PopDeferredService {
             cursor,
         )
         .map_err(PopPendingArrivalError::Continuation)?;
+        self.latch(topic, queue_id, pending)
+    }
+
+    /// Wakes one waiting POP of the group for messages that are already stored.
+    ///
+    /// Other groups are left alone: a POP that is woken for nothing ends with an empty response. Call
+    /// this after the queue lock is released, otherwise the woken POP finds the queue in use.
+    pub(crate) fn wake_for_backlog(&self, topic: &CheetahString, queue_id: i32, consumer_group: &CheetahString) {
+        if self.latch_backlog(topic, queue_id, consumer_group) {
+            self.backlog.notify_one();
+        }
+    }
+
+    /// Like [`Self::wake_for_backlog`], but leaves the wake-up to the next round of the producer.
+    ///
+    /// This is for a POP that found the queue in use and would find it in use again right now. Returns
+    /// whether a POP of the group waits.
+    pub(crate) fn latch_backlog(&self, topic: &CheetahString, queue_id: i32, consumer_group: &CheetahString) -> bool {
+        if !self.index.has_waiting_group(topic, queue_id, consumer_group) {
+            return false;
+        }
+        let latched = PopPendingArrival::backlog(topic, queue_id, consumer_group)
+            .map_err(PopPendingArrivalError::Continuation)
+            .and_then(|pending| self.latch(topic, queue_id, pending));
+        if let Err(error) = latched {
+            warn!(?error, "failed to retain the wake-up of a deferred POP");
+        }
+        true
+    }
+
+    /// Waits until [`Self::wake_for_backlog`] has latched a wake-up.
+    pub(crate) async fn backlog_latched(&self) {
+        self.backlog.notified().await;
+    }
+
+    fn latch(
+        &self,
+        topic: &CheetahString,
+        queue_id: i32,
+        pending: PopPendingArrival,
+    ) -> Result<PopArrivalLatchStatus, PopPendingArrivalError> {
+        let key = PopPendingArrivalKey::new(
+            self.pending_arrival_sequence.fetch_add(1, Ordering::Relaxed),
+            topic.clone(),
+            queue_id,
+        );
         match self.pending_arrivals.insert(key, pending) {
             Ok(PendingArrivalAdmissionStatus::Accepted) => Ok(PopArrivalLatchStatus::Latched),
             Ok(PendingArrivalAdmissionStatus::Rejected(PendingArrivalInsertRejection::Closed)) => {

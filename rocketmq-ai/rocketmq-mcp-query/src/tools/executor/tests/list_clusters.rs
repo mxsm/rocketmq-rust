@@ -187,10 +187,17 @@ async fn list_clusters_output_contains_no_addresses() {
     let result = call(&guard, caller(Some("tenant-beta"), None), serde_json::json!({})).await;
     assert_eq!(names(&result), ["alpha", "beta"]);
 
+    let mut records = guard.audit_log().records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].tool, TOOL);
+    // Timing digits can coincide with a private port (e.g. 1798762387729 contains 9876).
+    // Normalize only the timing fields on the copy returned by the audit log.
+    records[0].timestamp_unix_ms = 0;
+    records[0].duration_ms = 0;
     let published = format!(
         "{}\n{}",
         serde_json::to_string(&result).unwrap(),
-        serde_json::to_string(&guard.audit_log().records()).unwrap()
+        serde_json::to_string(&records).unwrap()
     );
     for private in [
         "10.11.12",

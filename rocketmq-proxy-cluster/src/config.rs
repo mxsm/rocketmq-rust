@@ -97,12 +97,17 @@ pub struct ClusterConfig {
     pub command_queue_max_age_ms: u64,
     /// Maximum concurrent regular I/O operations, including control commands.
     ///
-    /// Normal sends of one client run concurrently, so this bounds the Proxy's send
-    /// concurrency toward the Brokers; the default matches `command_queue_capacity`.
+    /// Normal sends of one client and acknowledgements of one group run concurrently, so this
+    /// bounds the Proxy's request concurrency toward the Brokers; the default matches
+    /// `command_queue_capacity`.
     pub io_max_inflight: usize,
     /// Command and regular I/O slots reserved for control operations, with proportional byte capacity.
     pub control_reserve: usize,
     /// Maximum concurrent long-poll I/O operations, separate from regular I/O permits.
+    ///
+    /// Every idle consumer keeps one receive waiting at each Broker, so this bounds how many
+    /// consumers one Proxy serves; the default matches `command_queue_capacity`, which counts
+    /// waiting receives as well. For more consumers raise both, and the Proxy's `consumerPermits`.
     pub long_poll_max_inflight: usize,
     /// Time an empty execution lane waits before retiring, in milliseconds.
     pub execution_lane_idle_timeout_ms: u64,
@@ -127,7 +132,7 @@ impl Default for ClusterConfig {
             command_queue_max_age_ms: 30_000,
             io_max_inflight: 1_024,
             control_reserve: 2,
-            long_poll_max_inflight: 256,
+            long_poll_max_inflight: 1_024,
             execution_lane_idle_timeout_ms: 30_000,
         }
     }

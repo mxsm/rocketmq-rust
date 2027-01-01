@@ -34,6 +34,7 @@ use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
 use rocketmq_protocol::protocol::admin::offset_wrapper::OffsetWrapper;
 use rocketmq_protocol::protocol::admin::rollback_stats::RollbackStats;
 use rocketmq_protocol::protocol::admin::topic_offset::TopicOffset;
@@ -471,11 +472,32 @@ impl DefaultMQAdminExtImpl {
                 self.remoting_timeout_millis()?,
             )
             .await?;
+
+        self.reset_legacy_queue_offsets(
+            broker_addr,
+            queue_data,
+            consumer_group,
+            topic,
+            timestamp,
+            force,
+            consume_stats,
+        )
+        .await
+    }
+
+    pub(super) async fn reset_legacy_queue_offsets(
+        &self,
+        broker_addr: CheetahString,
+        queue_data: &QueueData,
+        consumer_group: CheetahString,
+        topic: CheetahString,
+        timestamp: i64,
+        force: bool,
+        consume_stats: ConsumeStats,
+    ) -> crate::ClientResult<Vec<RollbackStats>> {
         let mut rollback_stats = Vec::new();
-        let mut has_consumed = false;
         for (queue, offset_wrapper) in &consume_stats.offset_table {
             if queue.topic() == &topic {
-                has_consumed = true;
                 rollback_stats.push(
                     self.reset_queue_offset(
                         broker_addr.clone(),
@@ -489,7 +511,8 @@ impl DefaultMQAdminExtImpl {
                 );
             }
         }
-        if !has_consumed {
+
+        if rollback_stats.is_empty() {
             let topic_status = self
                 .mq_client_api()?
                 .get_topic_stats_info(
@@ -527,7 +550,7 @@ impl DefaultMQAdminExtImpl {
         Ok(rollback_stats)
     }
 
-    pub(super) async fn reset_queue_offset(
+    async fn reset_queue_offset(
         &self,
         broker_addr: CheetahString,
         consumer_group: CheetahString,
@@ -2457,6 +2480,95 @@ mod detailed_offset_tests {
         assert!(outcome.applied);
         assert!(outcome.changed);
         assert_eq!(outcome.current, Some(replacement));
+        harness.shutdown().await;
+    }
+
+    #[cfg(feature = "admin-full")]
+    #[tokio::test]
+    async fn admin_key_queries_distinguish_total_failure_from_a_miss_or_partial_result() {
+        use rocketmq_model::message::{StoredMessage, SystemKey};
+        use rocketmq_protocol::message::frame::encode_frame;
+        use rocketmq_protocol::protocol::header::query_message_response_header::QueryMessageResponseHeader;
+        use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+        use ResponseCode::{QueryNotFound, SystemBusy, SystemError};
+
+        let harness = ProductionAdminHarness::new("admin-key-query").await;
+        harness
+            .client_instance
+            .get_mq_client_api_impl()
+            .unwrap()
+            .update_name_server_address_list_sync(harness.broker_addr.as_str());
+        let addrs = HashMap::from([(0, harness.broker_addr.clone())]);
+        let route = TopicRouteData {
+            broker_datas: ["east", "west"]
+                .map(|name| BrokerData::new("cluster".into(), name.into(), addrs.clone(), None))
+                .into(),
+            ..Default::default()
+        };
+        let admin = &harness.facade;
+        let ledger = &harness.ledger;
+        let respond = |second| {
+            ledger.push(
+                RequestCode::GetRouteinfoByTopic,
+                RemotingCommand::create_success_response_command().set_body(route.encode_standard_json().unwrap()),
+            );
+            ledger.push(
+                RequestCode::QueryMessage,
+                RemotingCommand::create_response_command_with_code(SystemError),
+            );
+            ledger.push(RequestCode::QueryMessage, second);
+        };
+
+        respond(RemotingCommand::create_response_command_with_code(SystemBusy));
+        let error = admin
+            .query_message_by_key(None, "orders".into(), "key".into(), 32, 0, 1000, "K".into(), None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.broker_response_code(), Some(SystemError.to_i32()));
+
+        let query = || admin.query_message_by_unique_key(None, "orders".into(), "id".into(), 32, 0, 1000);
+        respond(RemotingCommand::create_response_command_with_code(QueryNotFound));
+        assert!(query().await.unwrap().message_list().is_empty());
+
+        let mut message = StoredMessage {
+            topic: "orders".into(),
+            body: Some(bytes::Bytes::from_static(b"order")),
+            ..Default::default()
+        };
+        // Ordinary keys can share an index entry with a unique ID or a tag.
+        let mut keyed = message.clone();
+        keyed.properties.set(SystemKey::Keys, "other U#id T#paid").unwrap();
+        message.meta.commit_log_offset = 128;
+        message.properties.set(SystemKey::UniqueClientMsgId, "id").unwrap();
+        message.properties.set(SystemKey::Tags, "paid").unwrap();
+        let mut body = bytes::BytesMut::new();
+        encode_frame(&keyed, &mut body).unwrap();
+        encode_frame(&message, &mut body).unwrap();
+        let mut found = RemotingCommand::create_success_response_command_with_header(QueryMessageResponseHeader {
+            index_last_update_timestamp: 29,
+            index_last_update_phyoffset: 0,
+        })
+        .set_body(body.freeze());
+        found.try_make_custom_header_to_net().unwrap();
+        respond(found.clone());
+        let result = query().await.unwrap();
+        assert_eq!(result.index_last_update_timestamp(), 29);
+        assert_eq!(result.message_list().len(), 1);
+        assert_eq!(
+            result.message_list()[0].properties.get(SystemKey::UniqueClientMsgId),
+            Some("id")
+        );
+
+        for (kind, key, expected_offset) in [("K", "T#paid", 0), ("T", "paid", 128), ("U", "id", 128)] {
+            respond(found.clone());
+            let result = admin
+                .query_message_by_key(None, "orders".into(), key.into(), 32, 0, 1000, kind.into(), None)
+                .await
+                .unwrap();
+            assert_eq!(result.message_list().len(), 1);
+            assert_eq!(result.message_list()[0].meta.commit_log_offset, expected_offset);
+        }
+        assert_eq!(ledger.snapshot()[&RequestCode::QueryMessage.to_i32()], 12);
         harness.shutdown().await;
     }
 

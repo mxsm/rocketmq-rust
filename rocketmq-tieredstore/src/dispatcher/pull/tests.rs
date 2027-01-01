@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use rocketmq_observability::metrics::tiered_store::TieredStoreEvent;
 use rocketmq_runtime::RuntimeContext;
 use rocketmq_store_api::{StoreError, StoreOperation};
@@ -25,7 +25,9 @@ use tokio::sync::Notify;
 use tokio::time::{advance, Instant};
 
 use super::{PullDispatcher, QueueState, QueueSummary};
-use crate::dispatcher::local_source::{LocalCqUnit, LocalMessage, LocalQueueRange, LocalQueueSource};
+use crate::dispatcher::local_source::{
+    LocalCqUnit, LocalMessage, LocalQueueRange, LocalQueueSource, LocalRecordReader,
+};
 use crate::fetcher::TieredGetMessageStatus;
 use crate::{
     FileSegmentMetadata, FileSegmentType, MemoryProvider, TieredFileSegment, TieredLifecycle, TieredMessageFetcher,
@@ -49,6 +51,23 @@ struct Source {
     invalid: AtomicBool,
     missing: AtomicBool,
     decodes: AtomicBool,
+}
+struct Reader<'a> {
+    source: &'a Source,
+    end: i64,
+}
+impl LocalRecordReader for Reader<'_> {
+    fn append(&mut self, unit: &LocalCqUnit, log: &mut BytesMut) -> Result<Option<LocalMessage>, StoreError> {
+        // Zero stands for a caller that uses the source between two records.
+        assert!(self.end == 0 || unit.commit_log_offset + i64::from(unit.size) <= self.end);
+        let message = self.source.read_message(unit)?;
+        // A source may fail after a partial copy. The dispatcher has to drop it.
+        log.extend_from_slice(message.as_ref().map_or(b"partial copy", |message| &message.bytes));
+        Ok(message.map(|message| LocalMessage {
+            bytes: Bytes::new(),
+            ..message
+        }))
+    }
 }
 impl LocalQueueSource for Source {
     fn queue_range(&self, _: &str, _: i32) -> Option<LocalQueueRange> {
@@ -88,6 +107,9 @@ impl LocalQueueSource for Source {
                 .cloned()
                 .unwrap_or_else(|| Bytes::from(vec![offset as u8; 4])),
         }))
+    }
+    fn open_reader(&self, end: i64) -> Box<dyn LocalRecordReader + '_> {
+        Box::new(Reader { source: self, end })
     }
     fn decode_index_message(&self, unit: &LocalCqUnit, _: Bytes) -> Result<Option<LocalMessage>, StoreError> {
         if !self.decodes.load(SeqCst) {
@@ -488,6 +510,37 @@ async fn a_signal_visits_its_queue_and_leaves_idle_queues_alone() {
     // A single idle queue still wakes up on its own signal.
     marks.notify(TOPIC, IDLE - 1, 2);
     dispatched(&store, IDLE as u64 + 11).await;
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn queues_that_share_a_cache_slot_keep_their_own_watermarks() {
+    let f = Fixture::new(1);
+    let store = f.open().await;
+    let marks = pull(&store).watermarks();
+    // Equal length, last byte and queue ID: both topics map to one slot.
+    let topics = ["collision-a-x", "collision-b-x"];
+    for high in 1..=3 {
+        marks.notify(topics[0], 0, high);
+        marks.notify(topics[0], 0, high);
+        marks.notify(topics[1], 0, high + 10);
+        marks.notify(topics[0], 64, high + 20);
+    }
+    let high = |topic, id| marks.known(topic, id).unwrap().high.load(SeqCst);
+    assert_eq!(topics.map(|topic| high(topic, 0)), [3, 13]);
+    assert_eq!(high(topics[0], 64), 23);
+    assert_eq!(marks.queues().len(), 3);
+
+    // A cached queue follows policy changes like any other.
+    marks.notify(topics[1], 0, 14);
+    pull(&store).set_topic_policy(
+        topics[1],
+        rocketmq_model::common::attribute::topic_attributes::TieredTopicPolicy::Retain,
+    );
+    let requests = store.metrics().dispatch_requests();
+    marks.notify(topics[1], 0, 15);
+    assert_eq!(high(topics[1], 0), 15);
+    assert_eq!(store.metrics().dispatch_requests(), requests);
     store.shutdown().await.unwrap();
 }
 
@@ -1159,7 +1212,7 @@ async fn time_roll_retries_failed_log_deletion_across_a_restart() {
 }
 
 fn frame(body: &[u8], flags: i32) -> Bytes {
-    use bytes::{BufMut, BytesMut};
+    use bytes::BufMut;
     let mut frame = BytesMut::zeroed(88);
     frame[4..8].copy_from_slice(&rocketmq_model::common::message::MESSAGE_MAGIC_CODE_V1.to_be_bytes());
     frame[8..12].copy_from_slice(&rocketmq_model::utils::crc32_utils::crc32(body).to_be_bytes());
@@ -1788,10 +1841,10 @@ async fn lineage_waits_for_durable_confirmed_end_without_a_second_notification()
     dispatched(&store, 1).await;
     assert_eq!(f.reads(), 1);
     limit.store(4099, SeqCst);
-    advance(Duration::from_millis(11)).await;
+    advance(Duration::from_millis(81)).await;
     assert_eq!(store.metrics().messages_dispatch_total(), 1);
     limit.store(4100, SeqCst);
-    advance(Duration::from_millis(11)).await;
+    advance(Duration::from_millis(81)).await;
     until(|| f.reads() == 2).await;
     tokio::time::resume();
     store.shutdown().await.unwrap();
@@ -2060,7 +2113,7 @@ async fn gt2_confirmation_wait_does_not_rescan_an_ineligible_page() {
     assert_eq!((f.reads(), f.writes()), (0, 0));
     assert_eq!(f.source.units.load(SeqCst), 32, "only the initial CQ page is needed");
     limit.store(i64::MAX, SeqCst);
-    advance(Duration::from_millis(11)).await;
+    advance(Duration::from_millis(81)).await;
     tokio::time::resume();
     dispatched(&store, 64).await;
     ordered(&store, 0, 64).await;
@@ -2086,7 +2139,8 @@ async fn gt2_confirmation_wait_preserves_the_deadline_and_rechecks_local_retenti
     assert_eq!(f.source.units.load(SeqCst), 4, "do not reread the unconfirmed tail");
     f.source.min.store(2, SeqCst);
     limit.store(i64::MAX, SeqCst);
-    advance(Duration::from_millis(11)).await;
+    // The pause grows to 80 ms while the same unconfirmed head keeps failing.
+    advance(Duration::from_millis(81)).await;
     tokio::time::resume();
     dispatched(&store, 3).await;
     let gap = store.fetcher().get_message(TOPIC.into(), 0, 1, 1).await.unwrap();

@@ -609,6 +609,37 @@ impl Properties {
         })
     }
 
+    /// Borrows the last valid value of several keys in one pass over the wire text.
+    /// Every result equals [`Self::get_from_text`] for the key at the same position.
+    pub fn get_all_from_text<'a, const N: usize>(text: &'a str, keys: [&str; N]) -> [Option<&'a str>; N] {
+        let mut values = [None; N];
+        let mut remaining = N;
+        if remaining == 0 {
+            return values;
+        }
+        // Known names are matched directly at the start of an entry; only the
+        // entry separator has to be found.
+        for entry in text.rsplit(PROPERTY_SEPARATOR) {
+            for (key, value) in keys.iter().zip(values.iter_mut()) {
+                if value.is_some() || key.is_empty() || key.contains([NAME_VALUE_SEPARATOR, PROPERTY_SEPARATOR]) {
+                    continue;
+                }
+                if let Some(rest) = entry.strip_prefix(*key) {
+                    if let Some(found) = rest.strip_prefix(NAME_VALUE_SEPARATOR) {
+                        if !found.is_empty() {
+                            *value = Some(found);
+                            remaining -= 1;
+                        }
+                    }
+                }
+            }
+            if remaining == 0 {
+                break;
+            }
+        }
+        values
+    }
+
     /// Decodes wire text for map-based DTOs, reserving capacity for subsequent insertions.
     /// Accepts duplicate names, an unterminated last entry and text beyond the indexed size limit.
     pub fn decode_map(text: &str, additional: usize) -> HashMap<CheetahString, CheetahString> {

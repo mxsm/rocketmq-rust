@@ -31,7 +31,9 @@ Local reput -> queue watermarks -> pull workers -> tiered CommitLog + ConsumeQue
 
 `TieredStore` owns the dispatcher, fetcher, recovery and cleanup services.
 `JsonMetadataStore` checkpoints queue ends and segment metadata. Index files
-hold the message keys. The bundled providers use POSIX files or memory.
+hold the message keys. The bundled providers use POSIX files or memory. A store
+binds its provider to its task group, and `PosixProvider` then runs each file
+operation as one call on a bounded blocking executor.
 
 ## Capabilities
 
@@ -192,10 +194,11 @@ the old contract. The existing `Sync + Clone + 'static` bounds remain in place.
    message is uploaded alone while nothing else is buffered. Each queue commits
    on the first limit reached, 4,096 messages, 4 MiB or 30 seconds by default.
 4. The worker appends the CommitLog group and its ConsumeQueue units, then
-   indexes the keys when enabled. The slot table of the open index file stays
-   in memory: 8 bytes for each of the `indexFileMaxHashSlotNum` slots, or
-   40 MB by default. A checkpoint syncs both tails before
-   publishing their metadata.
+   indexes the keys when enabled. Group key values share one text and the
+   group's topic and queue are supplied to the index once. The slot table of
+   the open index file stays in memory: 8 bytes for each of the
+   `indexFileMaxHashSlotNum` slots, or 40 MB by default. A checkpoint syncs
+   both tails before publishing their metadata.
 5. A transient error triggers per-queue backoff. The retry replaces an
    interrupted write and any uncommitted tail left by a crash. An object
    that lost committed bytes, or that another writer extended, blocks that
@@ -258,6 +261,7 @@ faults since the last start. With `otel-metrics`, the metric
 | Runtime key | `event` | Meaning |
 | --- | --- | --- |
 | `tieredDispatchReady` | | `false` while a queue is blocked. |
+| `tieredObjectUnboundQueues` | | Queues that are not copied to object storage because their topic has no binding. |
 | `tieredBlockedQueues` | | Queues that wait for an operator. |
 | `tieredBackoffQueues` | | Queues that wait for their next retry. |
 | `tieredDegradedQueues` | | Queues with a gap in the tiered data. |

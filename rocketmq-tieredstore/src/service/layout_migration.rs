@@ -28,7 +28,7 @@ use crate::config::{TieredLayout, TieredStoreConfig};
 use crate::error;
 use crate::file::path_codec::{self, component, index_key, offset_name, INDEX};
 use crate::metadata::JsonMetadataStore;
-use crate::provider::posix_file_segment::{is_symlink_or_reparse, rename_path, sync_directory};
+use crate::provider::posix_file_segment::is_symlink_or_reparse;
 use crate::store::TieredStoreIdentity;
 
 const OP: StoreOperation = StoreOperation::Load;
@@ -63,6 +63,26 @@ fn io(e: std::io::Error) -> StoreError {
     error::io_failed(OP, e)
 }
 
+async fn rename_path(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        crate::provider::posix_file_segment::rename_path(from, to)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to).await
+    }
+}
+
+pub(crate) async fn sync_directory(path: &Path) -> Result<(), StoreError> {
+    // On Windows the write-through rename already makes the entry durable.
+    #[cfg(unix)]
+    fs::File::open(path).await.map_err(io)?.sync_all().await.map_err(io)?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 // Do not follow a link or junction when inspecting or moving a legacy tree.
 async fn exists(path: &Path) -> Result<bool, StoreError> {
     match fs::symlink_metadata(path).await {
@@ -89,7 +109,7 @@ async fn ensure_dir(path: &Path) -> Result<(), StoreError> {
             Err(e) => return Err(io(e)),
         }
         if let Some(parent) = directory.parent().filter(|p| !p.as_os_str().is_empty()) {
-            sync_directory(OP, parent).await?;
+            sync_directory(parent).await?;
         }
     }
     Ok(())
@@ -146,8 +166,8 @@ async fn relocate(from: &Path, to: &Path) -> Result<(), StoreError> {
         (false, true) => {} // A restart between rename and journal sync.
         _ => return Err(corrupt()),
     }
-    sync_directory(OP, parent).await?;
-    sync_directory(OP, from.parent().ok_or_else(corrupt)?).await
+    sync_directory(parent).await?;
+    sync_directory(from.parent().ok_or_else(corrupt)?).await
 }
 
 impl Layout {
@@ -244,7 +264,7 @@ impl Layout {
         file.sync_all().await.map_err(io)?;
         drop(file);
         rename_path(&temp, &journal).await.map_err(io)?;
-        sync_directory(OP, &dir).await
+        sync_directory(&dir).await
     }
 
     async fn read_plan(&self) -> Result<(Moves, usize), StoreError> {
@@ -376,7 +396,7 @@ impl Layout {
         if self.migrating.load(Ordering::Acquire) {
             self.boundary()?;
             fs::remove_file(self.journal()).await.map_err(io)?;
-            sync_directory(OP, &self.local.join("config")).await?;
+            sync_directory(&self.local.join("config")).await?;
             self.migrating.store(false, Ordering::Release);
         }
         Ok(())

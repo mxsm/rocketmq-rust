@@ -159,8 +159,10 @@ impl AckFrontier {
         }
     }
 
-    /// Returns the highest offset `policy` can acknowledge, or -1 when the frontier rejects.
-    /// [`Self::decide`] waits for every offset above it.
+    /// Returns the highest offset the policy can acknowledge. A rejected frontier
+    /// or missing required replica acknowledgements can yield `-1`.
+    /// [`Self::decide`] checks the frontier, authority and offset first. A request
+    /// that passes these checks waits if its offset exceeds this limit.
     pub(crate) fn policy_frontier(&self, policy: AckPolicy) -> i64 {
         let Self::Ready {
             authority,

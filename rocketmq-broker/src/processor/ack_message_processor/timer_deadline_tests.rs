@@ -15,6 +15,8 @@
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::PopCheckPoint;
 
+use rocketmq_runtime::common::time_utils::current_millis;
+
 use super::*;
 use crate::processor::processor_service::pop_buffer_merge_service::retirement_tests::Fixture;
 

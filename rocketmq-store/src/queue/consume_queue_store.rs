@@ -38,10 +38,12 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// `true` if loaded successfully
     fn load(&mut self) -> bool;
 
-    /// Load after destroy
+    /// Runs the post-destroy hook.
     ///
     /// # Returns
-    /// `true` if loaded successfully
+    ///
+    /// The local file store always returns `true` without reading or validating
+    /// queue files. Use [`Self::load`] to load the queue directories.
     fn load_after_destroy(&self) -> bool;
 
     /// Recover from file
@@ -117,7 +119,10 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// * `flush_least_pages` - The minimum number of pages to flush
     ///
     /// # Returns
-    /// `true` if any data has been flushed
+    /// The local store forwards the queue's flush result. For mapped file queues,
+    /// `false` means at least one participating queue reported a change to its
+    /// durable offset. `true` means none reported a change and can also follow
+    /// a logged flush error.
     fn flush(&self, consume_queue: &dyn ConsumeQueueTrait, flush_least_pages: i32) -> bool;
 
     /// Clean expired data from min physical offset

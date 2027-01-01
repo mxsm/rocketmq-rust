@@ -56,7 +56,15 @@ impl GroupCommitResponse {
         }
     }
 
-    /// Get a future that resolves when the flush operation completes with timeout
+    /// Waits once for a flush status using the time left until the request deadline.
+    ///
+    /// If the wait times out before a flush result arrives, returns
+    /// `Ok(PutMessageStatus::FlushDiskTimeout)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`StoreError`] if the sender drops without sending a status,
+    /// or if a previous wait already consumed the receiver (even if it timed out).
     pub async fn wait_for_result_with_timeout(&mut self) -> Result<PutMessageStatus, StoreError> {
         if let Some(receiver) = self.flush_ok_receiver.take() {
             let timeout_duration = if self.deadline > Instant::now() {

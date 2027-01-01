@@ -66,6 +66,7 @@ enum State {
     Partial,
     PartialPresent,
     NoRetryTopic,
+    MissingClientRoute,
     Active,
     ConnectionError,
     NoCluster,
@@ -99,7 +100,7 @@ async fn run(args: [&str; 2], state: State, exit: i32) -> (String, String) {
         "broker-b"
     };
     let discovery = |code| match code {
-        105 if state == State::NoRetryTopic => (17, json!({})),
+        105 if matches!(state, State::NoRetryTopic | State::MissingClientRoute) => (17, json!({})),
         105 => (
             0,
             json!({"brokerDatas":[broker("broker-a",&first)],"filterServerTable":{},
@@ -122,7 +123,7 @@ async fn run(args: [&str; 2], state: State, exit: i32) -> (String, String) {
             (0, json!({"offsetTable":{(queue):offsets}, "consumeTps":1.25}))
         }
         208 => (0, json!({"offsetTable":{},"consumeTps":0})),
-        203 if state == State::Active => (
+        203 if matches!(state, State::Active | State::MissingClientRoute) => (
             0,
             json!({
                 "connectionSet":[{"clientId":"billing","clientAddr":"loopback","language":"RUST","version":0}]
@@ -165,6 +166,11 @@ async fn run(args: [&str; 2], state: State, exit: i32) -> (String, String) {
         .env_remove("rocketmq.serialize.type")
         .env_remove("ROCKETMQ_SERIALIZE_TYPE");
     match state {
+        State::MissingClientRoute => {
+            command
+                .args(["-i", "billing", "-b"])
+                .arg(first.local_addr().unwrap().to_string());
+        }
         State::Filtered => {
             command.args(["-t", "OtherTopic"]);
         }
@@ -189,7 +195,11 @@ async fn run(args: [&str; 2], state: State, exit: i32) -> (String, String) {
     assert_eq!(
         reads.map(Cell::into_inner),
         match state {
-            State::Active | State::ConnectionError | State::NoCluster | State::OutsideCluster => [0, 0],
+            State::Active
+            | State::ConnectionError
+            | State::NoCluster
+            | State::OutsideCluster
+            | State::MissingClientRoute => [0, 0],
             _ if paged => [1, 2],
             _ => [1, 1],
         },
@@ -286,6 +296,13 @@ async fn incomplete_discovery_and_untrusted_broker_names_cannot_claim_absence() 
             assert!(!err.contains("malformed"));
         }
     }
+}
+
+#[tokio::test]
+async fn consumer_status_reports_a_missing_route_for_the_selected_client() {
+    let (out, err) = run(["consumer", "consumerStatus"], State::MissingClientRoute, 66).await;
+    assert!(out.is_empty());
+    assert!(err.contains("route.topic.not_found"), "{err}");
 }
 
 #[tokio::test]

@@ -12,15 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/// `Interceptor` is a trait that provides a common interface for objects that can intercept and
-/// modify a sequence of integers. It provides two methods: `inc` and `reset`.
+/// Observes statistics updates and provides a way to reset interceptor state.
 pub trait Interceptor {
-    /// The `inc` method accepts a vector of i64 integers, `deltas`, and applies some operation to
-    /// them. The specifics of the operation are determined by the implementing type.
+    /// Receives the full delta vector after `StatisticsItem` updates its counters,
+    /// invocation count and timestamp.
     ///
     /// # Arguments
     ///
-    /// * `deltas` - A vector of i64 integers to be intercepted and modified.
+    /// * `deltas` - All supplied increments, including any beyond the counter
+    ///   count. Changes to this vector do not affect the recorded increments.
     fn inc(&self, deltas: Vec<i64>);
 
     /// The `reset` method resets the state of the implementing object. The specifics of what

@@ -27,6 +27,12 @@ use sha2::Digest;
 use sha2::Sha256;
 use thiserror::Error;
 
+/// SHA-256 of the exact persisted bytes of one checkpoint artifact.
+/// Provider-specific version identifiers are deliberately excluded.
+pub fn checkpoint_sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
 /// Manifest stored beside a checkpoint payload.
 pub const RELEASE_CHECKPOINT_MANIFEST_FILE: &str = ".rocketmq-release-checkpoint.json";
 

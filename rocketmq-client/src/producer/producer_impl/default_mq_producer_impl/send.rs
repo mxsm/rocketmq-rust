@@ -238,19 +238,22 @@ impl DefaultMQProducerImpl {
         let future = async move {
             if deadline.is_expired() {
                 Self::notify_callback_exception(&send_callback_clone, &Self::async_send_rejected_error("call timeout"));
-                return Ok(None);
+                return;
             }
 
-            producer_impl
+            if let Err(error) = producer_impl
                 .send_select_impl(
                     msg,
                     selector,
                     arg,
                     CommunicationMode::Async,
-                    send_callback_clone,
+                    send_callback_clone.clone(),
                     deadline,
                 )
                 .await
+            {
+                Self::notify_callback_exception(&send_callback_clone, &error);
+            }
         };
         self.execute_async_message_send(future, send_callback, deadline, msg_len)
             .await
@@ -429,8 +432,7 @@ impl DefaultMQProducerImpl {
         msg_len: usize,
     ) -> crate::ClientResult<()>
     where
-        F: Future + Send + 'static,
-        F::Output: Send + 'static,
+        F: Future<Output = ()> + Send + 'static,
     {
         let runtime = self.runtime_snapshot();
         let is_enable_backpressure_for_async_mode = runtime.producer_config.enable_backpressure_for_async_mode();
@@ -645,7 +647,7 @@ impl DefaultMQProducerImpl {
         let Some(mut broker_addr) = broker_addr else {
             return Err(RetryInput::RouteUnavailable);
         };
-        broker_addr = mix_all::broker_vip_channel(runtime.client_config.vip_channel_enabled, broker_addr.as_str());
+        broker_addr = mix_all::broker_vip_channel(plan.vip_channel_enabled, broker_addr.as_str());
 
         let namespace = runtime.client_config.resolved_namespace();
         let is_transaction_prepared = plan.sys_flag & MessageSysFlag::TRANSACTION_PREPARED_TYPE != 0;
@@ -975,8 +977,44 @@ impl DefaultMQProducerImpl {
         let runtime = self.runtime_snapshot();
         self.make_sure_state_ok()?;
         Validators::check_message(msg, runtime.producer_config.as_ref())?;
+        self.select_validated_message_queue(msg, selector, arg, timeout, begin_start_time, &runtime)
+            .await
+    }
+
+    pub(crate) async fn select_outgoing_queue<S, T>(
+        &self,
+        msg: &Outgoing,
+        selector: S,
+        arg: &T,
+        timeout: u64,
+    ) -> crate::ClientResult<MessageQueue>
+    where
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync,
+        T: Send,
+    {
+        let begin_start_time = Instant::now();
+        let runtime = self.runtime_snapshot();
+        self.make_sure_state_ok()?;
+        Self::validate_outgoing(msg, runtime.producer_config.as_ref())?;
+        self.select_validated_message_queue(msg.message(), selector, arg, timeout, begin_start_time, &runtime)
+            .await
+    }
+
+    async fn select_validated_message_queue<S, T>(
+        &self,
+        msg: &Message,
+        selector: S,
+        arg: &T,
+        timeout: u64,
+        begin_start_time: Instant,
+        runtime: &ProducerRuntimeSnapshot,
+    ) -> crate::ClientResult<MessageQueue>
+    where
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync,
+        T: Send,
+    {
         let topic_publish_info = self
-            .try_to_find_topic_publish_info_with_runtime(msg.topic(), &runtime)
+            .try_to_find_topic_publish_info_with_runtime(msg.topic(), runtime)
             .await;
         if let Some(topic_publish_info) = topic_publish_info {
             if topic_publish_info.ok() {
@@ -1130,6 +1168,16 @@ impl DefaultMQProducerImpl {
         self.client_instance()?.mq_admin_impl.view_message(topic, msg_id).await
     }
 
+    pub(super) fn request_send_callback(future: Arc<RequestResponseFuture>) -> ArcSendCallback {
+        Arc::new(move |result: Option<&SendResult>, err: Option<&ClientError>| {
+            if result.is_some() {
+                future.set_send_request_ok(true);
+            } else if let Some(error) = err {
+                future.fail_send(Self::request_cause_from_error(error));
+            }
+        })
+    }
+
     async fn check_request_send(
         &self,
         correlation_id: &str,
@@ -1154,6 +1202,7 @@ impl DefaultMQProducerImpl {
         T: Send + Sync,
     {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         let begin_timestamp = Instant::now();
         self.prepare_send_request(&mut msg, timeout).await?;
         let correlation_id = Self::request_correlation_id(&msg)?;
@@ -1161,44 +1210,20 @@ impl DefaultMQProducerImpl {
         self.request_future_holder
             .put_request(correlation_id.to_string(), request_response_future.clone())
             .await;
-        let request_response_future_inner = request_response_future.clone();
-        let send_callback = move |result: Option<&SendResult>, err: Option<&ClientError>| {
-            if result.is_some() {
-                request_response_future_inner.set_send_request_ok(true);
-                return;
-            }
-            if let Some(error) = err {
-                request_response_future_inner.set_send_request_ok(false);
-                request_response_future_inner.put_response_message(None);
-                request_response_future_inner.set_cause(Self::request_cause_from_error(error));
-            }
-        };
-        let topic = msg.topic().clone();
+
         let send_result = self
             .send_select_impl(
                 Outgoing::Single(msg),
                 selector,
                 arg,
                 CommunicationMode::Async,
-                Some(Arc::new(send_callback)),
+                Some(Self::request_send_callback(request_response_future.clone())),
                 deadline,
             )
             .await;
-        self.check_request_send(correlation_id.as_str(), send_result).await?;
-        let cost = begin_timestamp.elapsed().as_millis() as u64;
-        let remaining_timeout = match Self::remaining_request_timeout(timeout, cost) {
-            Ok(remaining_timeout) => remaining_timeout,
-            Err(error) => {
-                self.request_future_holder.remove_request(correlation_id.as_str()).await;
-                return Err(error);
-            }
-        };
-        let result = self
-            .wait_response(&topic, timeout, request_response_future, remaining_timeout)
-            .await;
-
-        self.request_future_holder.remove_request(correlation_id.as_str()).await;
-        result
+        let elapsed = begin_timestamp.elapsed().as_millis() as u64;
+        self.finish_request(&request_response_future, send_result, elapsed)
+            .await
     }
 
     pub async fn request_with_selector_callback<S, T>(
@@ -1214,6 +1239,7 @@ impl DefaultMQProducerImpl {
         T: Send + Sync,
     {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         self.prepare_send_request(&mut msg, timeout).await?;
         let correlation_id = Self::request_correlation_id(&msg)?;
         let request_response_future = Arc::new(RequestResponseFuture::new(
@@ -1255,54 +1281,32 @@ impl DefaultMQProducerImpl {
         timeout: u64,
     ) -> crate::ClientResult<Box<StoredMessage>> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         let begin_timestamp = Instant::now();
         self.prepare_send_request(&mut msg, timeout).await?;
+        let runtime = self.runtime_snapshot();
+        Validators::check_message(&msg, runtime.producer_config.as_ref())?;
         let correlation_id = Self::request_correlation_id(&msg)?;
         let request_response_future = Arc::new(RequestResponseFuture::new(correlation_id.clone(), timeout, None));
         self.request_future_holder
             .put_request(correlation_id.to_string(), request_response_future.clone())
             .await;
-        let request_response_future_inner = request_response_future.clone();
-        let send_callback = move |result: Option<&SendResult>, err: Option<&ClientError>| {
-            if result.is_some() {
-                request_response_future_inner.set_send_request_ok(true);
-                return;
-            }
-            if let Some(error) = err {
-                request_response_future_inner.set_send_request_ok(false);
-                request_response_future_inner.put_response_message(None);
-                request_response_future_inner.set_cause(Self::request_cause_from_error(error));
-            }
-        };
-        let topic = msg.topic().clone();
-        let runtime = self.runtime_snapshot();
+
         let send_result = self
             .send_kernel_impl_with_runtime(
                 &mut Outgoing::Single(msg),
                 &mq,
                 CommunicationMode::Async,
-                Some(Arc::new(send_callback)),
+                Some(Self::request_send_callback(request_response_future.clone())),
                 None,
                 deadline,
                 &runtime,
             )
             .await
             .map_err(|input| producer_retry_input_error(input, None));
-        self.check_request_send(correlation_id.as_str(), send_result).await?;
-        let cost = begin_timestamp.elapsed().as_millis() as u64;
-        let remaining_timeout = match Self::remaining_request_timeout(timeout, cost) {
-            Ok(remaining_timeout) => remaining_timeout,
-            Err(error) => {
-                self.request_future_holder.remove_request(correlation_id.as_str()).await;
-                return Err(error);
-            }
-        };
-        let result = self
-            .wait_response(&topic, timeout, request_response_future, remaining_timeout)
-            .await;
-
-        self.request_future_holder.remove_request(correlation_id.as_str()).await;
-        result
+        let elapsed = begin_timestamp.elapsed().as_millis() as u64;
+        self.finish_request(&request_response_future, send_result, elapsed)
+            .await
     }
 
     pub async fn request_to_queue_with_callback(
@@ -1313,7 +1317,10 @@ impl DefaultMQProducerImpl {
         timeout: u64,
     ) -> crate::ClientResult<()> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         self.prepare_send_request(&mut msg, timeout).await?;
+        let runtime = self.runtime_snapshot();
+        Validators::check_message(&msg, runtime.producer_config.as_ref())?;
         let correlation_id = Self::request_correlation_id(&msg)?;
         let request_response_future = Arc::new(RequestResponseFuture::new(
             correlation_id.clone(),
@@ -1334,7 +1341,6 @@ impl DefaultMQProducerImpl {
                 request_future_holder.fail_request(request_response_future.get_correlation_id().to_owned());
             }
         };
-        let runtime = self.runtime_snapshot();
         let send_result = self
             .send_kernel_impl_with_runtime(
                 &mut Outgoing::Single(msg),
@@ -1357,6 +1363,7 @@ impl DefaultMQProducerImpl {
         timeout: u64,
     ) -> crate::ClientResult<()> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         self.prepare_send_request(&mut msg, timeout).await?;
         let correlation_id = Self::request_correlation_id(&msg)?;
         let request_response_future = Arc::new(RequestResponseFuture::new(
@@ -1392,76 +1399,55 @@ impl DefaultMQProducerImpl {
 
     pub async fn request(&self, mut msg: Message, timeout: u64) -> crate::ClientResult<Box<StoredMessage>> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
+        self.make_sure_state_ok()?;
         let begin_timestamp = Instant::now();
         self.prepare_send_request(&mut msg, timeout).await?;
         let correlation_id = Self::request_correlation_id(&msg)?;
-        let topic = msg.topic().clone();
         let request_response_future = Arc::new(RequestResponseFuture::new(correlation_id.clone(), timeout, None));
         self.request_future_holder
             .put_request(correlation_id.to_string(), request_response_future.clone())
             .await;
-        let request_response_future_inner = request_response_future.clone();
-        let send_callback = move |result: Option<&SendResult>, err: Option<&ClientError>| {
-            if result.is_some() {
-                request_response_future_inner.set_send_request_ok(true);
-                return;
-            }
-            if let Some(error) = err {
-                //request_response_future_inner.set_send_request_ok(false);
-                request_response_future_inner.put_response_message(None);
-                request_response_future_inner.set_cause(Self::request_cause_from_error(error));
-            }
-        };
+
         let send_result = self
             .send_default_impl(
                 &mut Outgoing::Single(msg),
                 CommunicationMode::Async,
-                Some(Arc::new(send_callback)),
+                Some(Self::request_send_callback(request_response_future.clone())),
                 deadline,
             )
             .await;
-        self.check_request_send(correlation_id.as_str(), send_result).await?;
-
-        let cost = begin_timestamp.elapsed().as_millis() as u64;
-        let remaining_timeout = match Self::remaining_request_timeout(timeout, cost) {
-            Ok(remaining_timeout) => remaining_timeout,
-            Err(error) => {
-                self.request_future_holder.remove_request(correlation_id.as_str()).await;
-                return Err(error);
-            }
-        };
-
-        let result = self
-            .wait_response(&topic, timeout, request_response_future, remaining_timeout)
-            .await;
-
-        self.request_future_holder.remove_request(correlation_id.as_str()).await;
-        result
+        let elapsed = begin_timestamp.elapsed().as_millis() as u64;
+        self.finish_request(&request_response_future, send_result, elapsed)
+            .await
     }
 
-    pub(super) async fn wait_response(
+    pub(super) async fn finish_request(
         &self,
-        topic: &CheetahString,
-        timeout: u64,
-        request_response_future: Arc<RequestResponseFuture>,
-        remaining_timeout: u64,
+        future: &RequestResponseFuture,
+        send_result: crate::ClientResult<Option<SendResult>>,
+        elapsed: u64,
     ) -> crate::ClientResult<Box<StoredMessage>> {
-        let response_message = request_response_future
-            .wait_response_message(Duration::from_millis(remaining_timeout))
-            .await;
+        let correlation_id = future.get_correlation_id();
+        self.check_request_send(correlation_id, send_result).await?;
+        let timeout = future.get_timeout_millis();
+        // A retry can exhaust the budget after the transport has already reported its result.
+        let response_message = match Self::remaining_async_timeout(timeout, elapsed) {
+            Some(remaining) => future.wait_response_message(Duration::from_millis(remaining)).await,
+            None => future.get_response_msg(),
+        };
+        self.request_future_holder.remove_request(correlation_id).await;
 
         if let Some(response_message) = response_message {
             Ok(response_message)
-        } else if request_response_future.is_send_request_ok().await {
+        } else if future.is_send_request_ok().await {
             Err(crate::ClientError::timeout("send request message", timeout))
+        } else if let Some(cause) = future.get_cause() {
+            Err((*cause).clone())
         } else {
-            Err(mq_client_err!(format!(
-                "send request message to <{}> fail, {}",
-                topic,
-                request_response_future
-                    .get_cause()
-                    .map_or("".to_string(), |cause| { cause.to_string() })
-            )))
+            Err(ClientError::response_process_failed(
+                "request_response_callback",
+                "send failed",
+            ))
         }
     }
 

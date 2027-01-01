@@ -47,6 +47,7 @@ impl MQClientAPIImpl {
         let source = SendResultSource {
             outgoing: msg,
             namespace: plan.result_namespace.as_ref(),
+            vip_channel_enabled: plan.vip_channel_enabled,
         };
         match communication_mode {
             CommunicationMode::Sync => {
@@ -154,28 +155,38 @@ impl MQClientAPIImpl {
             .invoke_request_with_deadline(Some(addr), request, deadline)
             .await
             .map_err(RetryInput::Transport)?;
+        let (response, send_status) = Self::classify_send_response(outcome, addr)?;
+        self.process_send_response(broker_name, source, &response, send_status)
+            .map_err(RetryInput::from)
+    }
+
+    fn classify_send_response(
+        outcome: OutboundRequestResult,
+        addr: &CheetahString,
+    ) -> Result<(RemotingCommand, SendStatus), RetryInput> {
         let response = match outcome {
             OutboundRequestResult::Response(response) => response,
             OutboundRequestResult::Rejected(rejection) => return Err(RetryInput::Rejected(rejection)),
             OutboundRequestResult::Contract(contract) => return Err(RetryInput::Contract(contract)),
         };
-        match ResponseCode::from(response.code()) {
-            ResponseCode::FlushDiskTimeout
-            | ResponseCode::FlushSlaveTimeout
-            | ResponseCode::SlaveNotAvailable
-            | ResponseCode::Success => self
-                .process_send_response(broker_name, source, &response, addr)
-                .map_err(RetryInput::from),
-            _ => Err(RetryInput::Response {
-                code: response.code(),
-                retry_after: None,
-                terminal_error: client_broker_err!(
-                    response.code(),
-                    response.remark().map_or("".to_string(), |remark| remark.to_string()),
-                    addr
-                ),
-            }),
-        }
+        let send_status = match ResponseCode::from(response.code()) {
+            ResponseCode::FlushDiskTimeout => SendStatus::FlushDiskTimeout,
+            ResponseCode::FlushSlaveTimeout => SendStatus::FlushSlaveTimeout,
+            ResponseCode::SlaveNotAvailable => SendStatus::SlaveNotAvailable,
+            ResponseCode::Success => SendStatus::SendOk,
+            _ => {
+                return Err(RetryInput::Response {
+                    code: response.code(),
+                    retry_after: None,
+                    terminal_error: client_broker_err!(
+                        response.code(),
+                        response.remark().map_or("".to_string(), |remark| remark.to_string()),
+                        addr
+                    ),
+                })
+            }
+        };
+        Ok((response, send_status))
     }
 
     pub(super) async fn send_message_async(
@@ -197,7 +208,6 @@ impl MQClientAPIImpl {
 
         // Clone all necessary data for background task
         let remoting_client = self.remoting_client.clone();
-        let client_config = self.client_config.clone();
         let callback_executor = self.callback_executor.clone();
         let current_addr = addr.clone();
         let current_broker_name = broker_name.clone();
@@ -224,7 +234,7 @@ impl MQClientAPIImpl {
 
         Self::send_message_async_impl(
             remoting_client,
-            client_config,
+            source.vip_channel_enabled,
             callback_executor,
             mq_fault_strategy,
             current_addr,
@@ -253,7 +263,7 @@ impl MQClientAPIImpl {
     )]
     pub(super) async fn send_message_async_impl(
         remoting_client: Arc<RemotingClient<ClientRemotingProcessor>>,
-        client_config: Arc<ClientConfig>,
+        vip_channel_enabled: bool,
         callback_executor: ClientCallbackExecutor,
         mq_fault_strategy: MQFaultStrategy,
         mut current_addr: CheetahString,
@@ -340,7 +350,7 @@ impl MQClientAPIImpl {
                     &mut current_addr,
                     &mut current_broker_name,
                     &mut context_data,
-                    client_config.vip_channel_enabled,
+                    vip_channel_enabled,
                 ) {
                     Self::finish_async_retry_failure(error, &callback_executor, &send_callback, &context_data).await;
                     return;
@@ -352,56 +362,14 @@ impl MQClientAPIImpl {
                 .await;
             let cost = (Instant::now() - begin_attempt_time).as_millis() as u64;
 
+            let result = result
+                .map_err(|error| {
+                    error!("send message async operational failure");
+                    RetryInput::Transport(error)
+                })
+                .and_then(|outcome| Self::classify_send_response(outcome, &current_addr));
             match result {
-                Ok(OutboundRequestResult::Response(response)) => {
-                    // Determine send status
-                    let response_code = ResponseCode::from(response.code());
-                    let send_status = match response_code {
-                        ResponseCode::FlushDiskTimeout => SendStatus::FlushDiskTimeout,
-                        ResponseCode::FlushSlaveTimeout => SendStatus::FlushSlaveTimeout,
-                        ResponseCode::SlaveNotAvailable => SendStatus::SlaveNotAvailable,
-                        ResponseCode::Success => SendStatus::SendOk,
-                        _ => {
-                            let input = RetryInput::Response {
-                                code: response.code(),
-                                retry_after: None,
-                                terminal_error: client_broker_err!(
-                                    response.code(),
-                                    response.remark().map_or("".to_string(), |s| s.to_string()),
-                                    &current_addr
-                                ),
-                            };
-                            if Self::handle_async_retry_input(
-                                &mq_fault_strategy,
-                                &mut topic_publish_info,
-                                instance.as_ref(),
-                                &current_broker_name,
-                                &current_addr,
-                                &mut pending_target,
-                                &mut retry_request,
-                                &mut retry_count,
-                                &mut last_error,
-                                &mut refresh_route_before_send,
-                                max_attempts,
-                                attempt,
-                                deadline,
-                                retry_response_codes,
-                                input,
-                                cost,
-                                &msg_topic,
-                                &callback_executor,
-                                &send_callback,
-                                &context_data,
-                            )
-                            .await
-                            {
-                                continue;
-                            }
-                            return;
-                        }
-                    };
-
-                    // Try to decode response header and build SendResult
+                Ok((response, send_status)) => {
                     match response.decode_command_custom_header_fast::<SendMessageResponseHeader>() {
                         Ok(response_header) => {
                             let send_result = match result_ids.build_result(
@@ -524,69 +492,7 @@ impl MQClientAPIImpl {
                         }
                     }
                 }
-                Ok(OutboundRequestResult::Rejected(rejection)) => {
-                    let input = RetryInput::Rejected(rejection);
-                    if Self::handle_async_retry_input(
-                        &mq_fault_strategy,
-                        &mut topic_publish_info,
-                        instance.as_ref(),
-                        &current_broker_name,
-                        &current_addr,
-                        &mut pending_target,
-                        &mut retry_request,
-                        &mut retry_count,
-                        &mut last_error,
-                        &mut refresh_route_before_send,
-                        max_attempts,
-                        attempt,
-                        deadline,
-                        retry_response_codes,
-                        input,
-                        cost,
-                        &msg_topic,
-                        &callback_executor,
-                        &send_callback,
-                        &context_data,
-                    )
-                    .await
-                    {
-                        continue;
-                    }
-                    return;
-                }
-                Ok(OutboundRequestResult::Contract(contract)) => {
-                    let input = RetryInput::Contract(contract);
-                    if Self::handle_async_retry_input(
-                        &mq_fault_strategy,
-                        &mut topic_publish_info,
-                        instance.as_ref(),
-                        &current_broker_name,
-                        &current_addr,
-                        &mut pending_target,
-                        &mut retry_request,
-                        &mut retry_count,
-                        &mut last_error,
-                        &mut refresh_route_before_send,
-                        max_attempts,
-                        attempt,
-                        deadline,
-                        retry_response_codes,
-                        input,
-                        cost,
-                        &msg_topic,
-                        &callback_executor,
-                        &send_callback,
-                        &context_data,
-                    )
-                    .await
-                    {
-                        continue;
-                    }
-                    return;
-                }
-                Err(error) => {
-                    let input = RetryInput::Transport(error);
-                    error!("send message async operational failure");
+                Err(input) => {
                     if Self::handle_async_retry_input(
                         &mq_fault_strategy,
                         &mut topic_publish_info,
@@ -619,12 +525,12 @@ impl MQClientAPIImpl {
         }
     }
 
-    pub async fn send_heartbeat(
+    async fn invoke_heartbeat(
         &self,
         addr: &CheetahString,
         heartbeat_data: &HeartbeatData,
         timeout_millis: u64,
-    ) -> crate::ClientResult<(i32, Option<RemotingCommand>)> {
+    ) -> crate::ClientResult<RemotingCommand> {
         let request = heartbeat_request(&self.command_factory, heartbeat_data, self.client_config.language)?;
         let outcome = self
             .remoting_client
@@ -650,6 +556,16 @@ impl MQClientAPIImpl {
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
         };
+        Ok(response)
+    }
+
+    pub async fn send_heartbeat(
+        &self,
+        addr: &CheetahString,
+        heartbeat_data: &HeartbeatData,
+        timeout_millis: u64,
+    ) -> crate::ClientResult<(i32, Option<RemotingCommand>)> {
+        let response = self.invoke_heartbeat(addr, heartbeat_data, timeout_millis).await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             return Ok((response.version(), Some(response)));
         }
@@ -679,31 +595,7 @@ impl MQClientAPIImpl {
         heartbeat_data: &HeartbeatData,
         timeout_millis: u64,
     ) -> crate::ClientResult<bool> {
-        let request = heartbeat_request(&self.command_factory, heartbeat_data, self.client_config.language)?;
-        let outcome = self
-            .remoting_client
-            .invoke_request(Some(addr), request, timeout_millis)
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(
-                    crate::producer::producer_impl::default_mq_producer_impl::producer_retry_input_error(
-                        RetryInput::Rejected(rejection),
-                        Some(addr),
-                    ),
-                );
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(
-                    crate::producer::producer_impl::default_mq_producer_impl::producer_retry_input_error(
-                        RetryInput::Contract(contract),
-                        Some(addr),
-                    ),
-                );
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self.invoke_heartbeat(addr, heartbeat_data, timeout_millis).await?;
         Ok(ResponseCode::from(response.code()) == ResponseCode::Success)
     }
 
@@ -713,31 +605,7 @@ impl MQClientAPIImpl {
         heartbeat_data: &HeartbeatData,
         timeout_millis: u64,
     ) -> crate::ClientResult<HeartbeatV2Result> {
-        let request = heartbeat_request(&self.command_factory, heartbeat_data, self.client_config.language)?;
-        let outcome = self
-            .remoting_client
-            .invoke_request(Some(addr), request, timeout_millis)
-            .await;
-        let response = match outcome {
-            Ok(OutboundRequestResult::Response(response)) => response,
-            Ok(OutboundRequestResult::Rejected(rejection)) => {
-                return Err(
-                    crate::producer::producer_impl::default_mq_producer_impl::producer_retry_input_error(
-                        RetryInput::Rejected(rejection),
-                        Some(addr),
-                    ),
-                );
-            }
-            Ok(OutboundRequestResult::Contract(contract)) => {
-                return Err(
-                    crate::producer::producer_impl::default_mq_producer_impl::producer_retry_input_error(
-                        RetryInput::Contract(contract),
-                        Some(addr),
-                    ),
-                );
-            }
-            Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
-        };
+        let response = self.invoke_heartbeat(addr, heartbeat_data, timeout_millis).await?;
         if ResponseCode::from(response.code()) == ResponseCode::Success {
             return Ok(HeartbeatV2Result::from_response(&response));
         }

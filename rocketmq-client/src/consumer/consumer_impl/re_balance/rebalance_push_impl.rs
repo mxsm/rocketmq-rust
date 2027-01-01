@@ -272,7 +272,16 @@ impl Rebalance for RebalancePushImpl {
             let _ = client_instance.send_heartbeat_to_all_broker_with_lock_v2(true).await;
         }
         if let Some(ref message_queue_listener) = consumer_config.message_queue_listener {
-            message_queue_listener.message_queue_changed(topic, mq_all, mq_divided);
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                message_queue_listener.message_queue_changed(topic, mq_all, mq_divided);
+            }))
+            .is_err()
+            {
+                error!(
+                    "MessageQueueListener panicked during push consumer rebalance for topic={}",
+                    topic
+                );
+            }
         }
     }
 
@@ -815,16 +824,18 @@ mod tests {
     use crate::consumer::default_mq_push_consumer::ConsumerConfig;
     use crate::consumer::message_queue_listener::MessageQueueListener;
 
-    struct CountingMessageQueueListener(Arc<AtomicUsize>);
+    struct PanicOnceMessageQueueListener(Arc<AtomicUsize>);
 
-    impl MessageQueueListener for CountingMessageQueueListener {
+    impl MessageQueueListener for PanicOnceMessageQueueListener {
         fn message_queue_changed(
             &self,
             _topic: &str,
             _mq_all: &HashSet<MessageQueue>,
             _mq_assigned: &HashSet<MessageQueue>,
         ) {
-            self.0.fetch_add(1, Ordering::Relaxed);
+            if self.0.fetch_add(1, Ordering::Relaxed) == 0 && cfg!(panic = "unwind") {
+                panic!("first queue change");
+            }
         }
     }
 
@@ -920,14 +931,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replaced_config_generation_drives_listener_callback() {
+    async fn replacement_listener_receives_queue_changes_after_a_panic() {
         let topic = CheetahString::from_static_str("topic-a");
         let old_calls = Arc::new(AtomicUsize::new(0));
         let new_calls = Arc::new(AtomicUsize::new(0));
         let rebalance = RebalancePushImpl::new(
             ClientConfig::default(),
             ConsumerConfig {
-                message_queue_listener: Some(Arc::new(CountingMessageQueueListener(old_calls.clone()))),
+                message_queue_listener: Some(Arc::new(PanicOnceMessageQueueListener(old_calls.clone()))),
                 ..Default::default()
             },
         );
@@ -936,15 +947,17 @@ mod tests {
             .subscription_inner
             .insert(topic.clone(), SubscriptionData::default());
         rebalance.replace_consumer_config(ConsumerConfig {
-            message_queue_listener: Some(Arc::new(CountingMessageQueueListener(new_calls.clone()))),
+            message_queue_listener: Some(Arc::new(PanicOnceMessageQueueListener(new_calls.clone()))),
             ..Default::default()
         });
 
-        rebalance
-            .message_queue_changed(topic.as_str(), &HashSet::new(), &HashSet::new())
-            .await;
+        for _ in 0..2 {
+            rebalance
+                .message_queue_changed(topic.as_str(), &HashSet::new(), &HashSet::new())
+                .await;
+        }
 
         assert_eq!(old_calls.load(Ordering::Relaxed), 0);
-        assert_eq!(new_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(new_calls.load(Ordering::Relaxed), 2);
     }
 }

@@ -15,6 +15,7 @@
 use super::send::DefaultResolver;
 use super::send::DefaultServiceDetector;
 use super::*;
+use crate::utils::resize_available_permits;
 
 #[allow(unused_must_use)]
 #[allow(unused_assignments)]
@@ -453,12 +454,6 @@ impl DefaultMQProducerImpl {
     }
 
     #[inline]
-    pub(super) fn remaining_request_timeout(timeout: u64, elapsed: u64) -> crate::ClientResult<u64> {
-        Self::remaining_async_timeout(timeout, elapsed)
-            .ok_or(crate::ClientError::timeout("send request message", timeout))
-    }
-
-    #[inline]
     pub(super) fn client_instance(&self) -> crate::ClientResult<Arc<MQClientInstance>> {
         self.client_instance
             .get()
@@ -535,8 +530,8 @@ impl DefaultMQProducerImpl {
         }
         self.compressor_missing_logged.store(false, Ordering::Relaxed);
         self.store_runtime_config(current.client_config.clone(), producer_config);
-        Self::resize_available_permits(&self.semaphore_async_send_num, old_num_total, new_num_total);
-        Self::resize_available_permits(&self.semaphore_async_send_size, old_size_total, new_size_total);
+        resize_available_permits(&self.semaphore_async_send_num, old_num_total, new_num_total);
+        resize_available_permits(&self.semaphore_async_send_size, old_size_total, new_size_total);
     }
 
     pub fn set_back_pressure_for_async_send_num(&self, back_pressure_for_async_send_num: u32) {
@@ -550,7 +545,7 @@ impl DefaultMQProducerImpl {
         let mut producer_config = current.producer_config.as_ref().clone();
         producer_config.set_back_pressure_for_async_send_num(back_pressure_for_async_send_num);
         self.store_runtime_config(current.client_config.clone(), producer_config);
-        Self::resize_available_permits(&self.semaphore_async_send_num, old_total, new_total);
+        resize_available_permits(&self.semaphore_async_send_num, old_total, new_total);
     }
 
     pub fn set_back_pressure_for_async_send_size(&self, back_pressure_for_async_send_size: u32) {
@@ -564,7 +559,7 @@ impl DefaultMQProducerImpl {
         let mut producer_config = current.producer_config.as_ref().clone();
         producer_config.set_back_pressure_for_async_send_size(back_pressure_for_async_send_size);
         self.store_runtime_config(current.client_config.clone(), producer_config);
-        Self::resize_available_permits(&self.semaphore_async_send_size, old_total, new_total);
+        resize_available_permits(&self.semaphore_async_send_size, old_total, new_total);
     }
 
     pub fn semaphore_async_adjust(
@@ -596,31 +591,17 @@ impl DefaultMQProducerImpl {
         producer_config.set_back_pressure_for_async_send_num(new_num as u32);
         producer_config.set_back_pressure_for_async_send_size(new_size as u32);
         self.store_runtime_config(current.client_config.clone(), producer_config);
-        Self::resize_available_permits(
+        resize_available_permits(
             &self.semaphore_async_send_num,
             current_num.max(MIN_BACK_PRESSURE_FOR_ASYNC_SEND_NUM as i64) as usize,
             (new_num as u32).max(MIN_BACK_PRESSURE_FOR_ASYNC_SEND_NUM) as usize,
         );
-        Self::resize_available_permits(
+        resize_available_permits(
             &self.semaphore_async_send_size,
             current_size.max(MIN_BACK_PRESSURE_FOR_ASYNC_SEND_SIZE as i64) as usize,
             (new_size as u32).max(MIN_BACK_PRESSURE_FOR_ASYNC_SEND_SIZE) as usize,
         );
         Ok(())
-    }
-
-    pub(super) fn resize_available_permits(semaphore: &Semaphore, old_total: usize, new_total: usize) {
-        let available = semaphore.available_permits();
-        let in_flight = old_total.saturating_sub(available);
-        let target_available = new_total.saturating_sub(in_flight);
-
-        match target_available.cmp(&available) {
-            std::cmp::Ordering::Greater => semaphore.add_permits(target_available - available),
-            std::cmp::Ordering::Less => {
-                let _ = semaphore.forget_permits(available - target_available);
-            }
-            std::cmp::Ordering::Equal => {}
-        }
     }
 }
 

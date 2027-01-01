@@ -255,9 +255,9 @@ pub struct ScheduledTaskSnapshot {
     pub name: String,
     /// The mode value.
     pub mode: ScheduleMode,
-    /// Whether running.
+    /// `true` while at least one run slot is reserved, even before the first poll.
     pub running: bool,
-    /// The active runs value.
+    /// Number of run slots currently held, including runs awaiting their first poll.
     pub active_runs: u64,
     /// Runs that returned normally, including a controlled stop.
     pub runs: u64,

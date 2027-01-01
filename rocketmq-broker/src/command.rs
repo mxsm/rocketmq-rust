@@ -59,7 +59,7 @@ pub enum ConfigFileFormat {
 ///
 /// Supports the same command line options as the Java implementation:
 /// - `-c, --configFile`: Broker configuration file (TOML or Java properties)
-/// - `-p, --printConfigItem`: Print all config items and exit
+/// - `-p, --printConfigItem`: Print broker and message store configuration and exit
 /// - `-m, --printImportantConfig`: Print important config items and exit
 /// - `-n, --namesrvAddr`: Name server address list (optional)
 #[derive(Parser, Debug)]
@@ -93,19 +93,10 @@ pub struct Args {
     #[arg(long = "conversion-report", value_name = "FILE")]
     pub conversion_report: Option<PathBuf>,
 
-    /// Print all configuration items and exit
+    /// Print broker and message store configuration and exit
     ///
-    /// Prints all broker configuration properties including:
-    ///
-    /// - Broker configuration
-    ///
-    /// - Netty server configuration
-    ///
-    /// - Netty client configuration
-    ///
-    /// - Message store configuration
-    ///
-    /// - Authentication configuration
+    /// Lists the properties exposed by `BrokerConfig` and `MessageStoreConfig`.
+    /// Builds with the `tieredstore` feature also print tiered storage details.
     #[arg(short = 'p', long = "printConfigItem", conflicts_with = "print_important_config")]
     pub print_config_item: bool,
 
@@ -173,7 +164,8 @@ impl Args {
     ///
     /// # Returns
     ///
-    /// `Ok(())` if all addresses are valid, otherwise returns error
+    /// Returns `Ok(())` when each nonempty, trimmed entry parses as a socket
+    /// address or passes the host and port fallback. Empty entries are ignored.
     fn validate_namesrv_addr(&self, namesrv_addr: &str) -> Result<(), BrokerArgsError> {
         if namesrv_addr.is_empty() {
             return Ok(());
@@ -202,7 +194,8 @@ impl Args {
         Ok(())
     }
 
-    /// Check if a string is valid host:port format
+    /// Returns `true` if the input contains exactly one colon and the part
+    /// after it parses as a `u16`. The host part is unchecked and may be empty.
     fn is_valid_host_port(&self, addr: &str) -> bool {
         let parts: Vec<&str> = addr.split(':').collect();
         if parts.len() != 2 {

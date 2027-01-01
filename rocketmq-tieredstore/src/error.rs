@@ -81,6 +81,13 @@ pub(crate) fn internal_failure(operation: StoreOperation) -> StoreError {
     contract_error(&rocketmq_error::STORAGE_INTERNAL_FAILURE, operation)
 }
 
+pub(crate) fn internal_failure_source(
+    operation: StoreOperation,
+    source: impl std::error::Error + Send + Sync + 'static,
+) -> StoreError {
+    source_error(&rocketmq_error::STORAGE_INTERNAL_FAILURE, operation, source)
+}
+
 pub(crate) fn runtime_error(operation: StoreOperation, source: rocketmq_runtime::RuntimeError) -> StoreError {
     let descriptor = if source.code() == rocketmq_error::RUNTIME_BUILD_FAILED.code()
         || source.code() == rocketmq_error::RUNTIME_IO_FAILED.code()

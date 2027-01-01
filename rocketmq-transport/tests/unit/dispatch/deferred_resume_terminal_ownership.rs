@@ -310,7 +310,7 @@ impl PublishedTerminalWinner {
     }
 
     fn publish(self, state: &ResponseState) {
-        let outcome = match self {
+        let terminal_transition_result = match self {
             Self::SessionClosed => {
                 state.close_with_reason(crate::dispatch::deferred_response::DeferredSystemCloseReason::SESSION_CLOSED)
             }
@@ -323,7 +323,7 @@ impl PublishedTerminalWinner {
             ),
         };
         assert_eq!(
-            outcome,
+            terminal_transition_result,
             Ok(ResponseTransitionResult::Applied(())),
             "{self:?} must publish the sole response terminal winner"
         );
@@ -600,7 +600,7 @@ async fn submit_observer_is_exactly_once_for_session_and_receiver_close_and_sync
     let (claim, admission) = claimed_for_terminal_test(sink, &session, control, None, 837).await;
     let calls = Arc::new(AtomicUsize::new(0));
     let handler_calls = Arc::new(AtomicUsize::new(0));
-    let outcome = claim
+    let submission_status_without_executor = claim
         .submit(
             crate::dispatch::DeferredResumeRetainedSize::default(),
             {
@@ -618,7 +618,10 @@ async fn submit_observer_is_exactly_once_for_session_and_receiver_close_and_sync
             },
         )
         .expect("missing session executor is a normal lifecycle cancellation");
-    assert_eq!(outcome, DeferredResumeSubmissionStatus::Cancelled);
+    assert_eq!(
+        submission_status_without_executor,
+        DeferredResumeSubmissionStatus::Cancelled
+    );
     assert_eq!(calls.load(Ordering::Acquire), 1);
     assert_eq!(handler_calls.load(Ordering::Acquire), 0);
     assert_eq!(admission.snapshot().waiting_count(), 0);

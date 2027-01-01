@@ -122,18 +122,37 @@ fn read_host(bytes: &[u8], v6: bool) -> Result<(HostAddr, &[u8]), FrameError> {
     }
 }
 
-impl FrameLayout {
-    fn parse(input: &[u8]) -> Result<(Self, StoreMeta), FrameError> {
+/// Bounds of one frame, validated without reading the metadata the caller does not use.
+struct FrameBounds {
+    size: usize,
+    version: MessageVersion,
+    flags: i32,
+    born_host: HostAddr,
+    store_timestamp: i64,
+    store_host: HostAddr,
+    fixed: Range<usize>,
+    body: Range<usize>,
+    topic: Range<usize>,
+    properties: Range<usize>,
+}
+
+impl FrameBounds {
+    fn parse(input: &[u8]) -> Result<Self, FrameError> {
         let size = record_size(input)?;
         let frame = &input[..size];
-        let (header, rest) = frame.split_first_chunk::<48>().ok_or(FrameError::InvalidSize)?;
+        let (header, mut rest) = frame.split_first_chunk::<48>().ok_or(FrameError::InvalidSize)?;
         let magic = BigEndian::read_i32(&header[4..]);
         let version = MessageVersion::value_of_magic_code(magic).map_err(|_| FrameError::InvalidMagic(magic))?;
         let flags = BigEndian::read_i32(&header[36..]);
-        let (born_host, rest) = read_host(rest, flags & MessageSysFlag::BORNHOST_V6_FLAG != 0)?;
-        let (timestamp, rest) = rest.split_first_chunk::<8>().ok_or(FrameError::InvalidSize)?;
-        let (store_host, rest) = read_host(rest, flags & MessageSysFlag::STOREHOSTADDRESS_V6_FLAG != 0)?;
+        let (born_host, after_born) = read_host(rest, flags & MessageSysFlag::BORNHOST_V6_FLAG != 0)?;
+        rest = after_born;
+        let (timestamp, after_timestamp) = rest.split_first_chunk::<8>().ok_or(FrameError::InvalidSize)?;
+        let store_timestamp = i64::from_be_bytes(*timestamp);
+        rest = after_timestamp;
+        let (store_host, after_store) = read_host(rest, flags & MessageSysFlag::STOREHOSTADDRESS_V6_FLAG != 0)?;
+        rest = after_store;
         let (fixed, tail) = rest.split_first_chunk::<16>().ok_or(FrameError::InvalidSize)?;
+        let body_start = size - tail.len();
         let body_len =
             usize::try_from(BigEndian::read_i32(&fixed[12..])).map_err(|_| FrameError::InvalidLength("body"))?;
         let after_body = tail.get(body_len..).ok_or(FrameError::InvalidLength("body"))?;
@@ -159,27 +178,60 @@ impl FrameLayout {
         if usize::try_from(i16::from_be_bytes(*len)).ok() != Some(properties.len()) {
             return Err(FrameError::InvalidLength("properties"));
         }
-        let body_start = size - tail.len();
         let topic_start = size - after_length.len();
+        let fixed_start = body_start - 16;
+        Ok(Self {
+            size,
+            version,
+            flags,
+            born_host,
+            store_timestamp,
+            store_host,
+            fixed: fixed_start..body_start,
+            body: body_start..body_start + body_len,
+            topic: topic_start..topic_start + topic_len,
+            properties: size - properties.len()..size,
+        })
+    }
+
+    fn layout(&self) -> FrameLayout {
+        FrameLayout {
+            version: self.version,
+            body: self.body.clone(),
+            topic: self.topic.clone(),
+            properties: self.properties.clone(),
+        }
+    }
+}
+
+/// The index fields of one CommitLog record, without its complete metadata.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FrameIndex {
+    pub store_size: i32,
+    pub commit_log_offset: i64,
+    pub store_timestamp: i64,
+    pub properties: Range<usize>,
+}
+
+impl FrameLayout {
+    fn parse(input: &[u8]) -> Result<(Self, StoreMeta), FrameError> {
+        let bounds = FrameBounds::parse(input)?;
+        let header = &input[..48];
+        let fixed = &input[bounds.fixed.clone()];
         Ok((
-            Self {
-                version,
-                body: body_start..body_start + body_len,
-                topic: topic_start..topic_start + topic_len,
-                properties: size - properties.len()..size,
-            },
+            bounds.layout(),
             StoreMeta {
-                store_size: size as i32,
+                store_size: bounds.size as i32,
                 body_crc: BigEndian::read_u32(&header[8..]),
                 queue_id: BigEndian::read_i32(&header[12..]),
                 flag: BigEndian::read_i32(&header[16..]),
                 queue_offset: BigEndian::read_i64(&header[20..]),
                 commit_log_offset: BigEndian::read_i64(&header[28..]),
-                sys_flag: SysFlag::from_bits(flags),
+                sys_flag: SysFlag::from_bits(bounds.flags),
                 born_timestamp: BigEndian::read_i64(&header[40..]),
-                born_host,
-                store_timestamp: i64::from_be_bytes(*timestamp),
-                store_host,
+                born_host: bounds.born_host,
+                store_timestamp: bounds.store_timestamp,
+                store_host: bounds.store_host,
                 reconsume_times: BigEndian::read_i32(fixed),
                 prepared_transaction_offset: BigEndian::read_i64(&fixed[4..]),
             },
@@ -197,16 +249,48 @@ pub fn frame_properties(input: &[u8]) -> Result<&str, FrameError> {
     str::from_utf8(&input[layout.properties]).map_err(|_| FrameError::InvalidUtf8("properties"))
 }
 
+/// Reads the sections and metadata of exactly one CommitLog record without copying or retaining it.
+///
+/// The body CRC and the encoding of the topic and properties are left to the caller.
+///
+/// # Errors
+///
+/// Returns an error for invalid framing, host ports or trailing bytes.
+pub fn parse_frame(input: &[u8]) -> Result<(FrameLayout, StoreMeta), FrameError> {
+    let (layout, meta) = FrameLayout::parse(input)?;
+    if input.len() != meta.store_size as usize {
+        return Err(FrameError::InvalidSize);
+    }
+    Ok((layout, meta))
+}
+
+/// Reads only the index fields of exactly one CommitLog record.
+///
+/// Accepts the same records as [`parse_frame`] and checks for trailing bytes.
+///
+/// # Errors
+///
+/// Returns an error for invalid framing, host ports or trailing bytes.
+pub fn parse_index_frame(input: &[u8]) -> Result<FrameIndex, FrameError> {
+    let bounds = FrameBounds::parse(input)?;
+    if input.len() != bounds.size {
+        return Err(FrameError::InvalidSize);
+    }
+    Ok(FrameIndex {
+        store_size: bounds.size as i32,
+        commit_log_offset: BigEndian::read_i64(&input[28..36]),
+        store_timestamp: bounds.store_timestamp,
+        properties: bounds.properties,
+    })
+}
+
 /// Reads the store timestamp of an index-selected record without decoding its body or properties.
 ///
 /// # Errors
 ///
 /// Returns an error for invalid framing, a non-UTF-8 topic or trailing bytes in the selection.
 pub fn frame_store_timestamp(input: &[u8]) -> Result<i64, FrameError> {
-    let (layout, meta) = FrameLayout::parse(input)?;
-    if input.len() != meta.store_size as usize {
-        return Err(FrameError::InvalidSize);
-    }
+    let (layout, meta) = parse_frame(input)?;
     str::from_utf8(&input[layout.topic]).map_err(|_| FrameError::InvalidUtf8("topic"))?;
     Ok(meta.store_timestamp)
 }

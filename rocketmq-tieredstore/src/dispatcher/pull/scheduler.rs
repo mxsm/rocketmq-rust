@@ -27,11 +27,15 @@ use super::group_commit::GroupCommit;
 use super::lineage;
 use super::watermark::{Shard, Watermark};
 use super::{Context, QueueState};
-use crate::dispatcher::local_source::LocalMessage;
+use crate::dispatcher::local_source::LocalIndexMessage;
 use crate::file::{TieredFlatFile, CONSUME_QUEUE_UNIT_SIZE};
 use crate::provider::TieredStoreProvider;
 
 const RECHECK: Duration = Duration::from_millis(10);
+/// Initial pause while a queue waits for the local flush. Each empty check
+/// doubles it up to `MAX_CONFIRMATION_RECHECK`, because flushes are far apart.
+const CONFIRMATION_RECHECK: Duration = Duration::from_millis(10);
+const MAX_CONFIRMATION_RECHECK: Duration = Duration::from_millis(80);
 
 #[cfg(test)]
 thread_local! {
@@ -65,7 +69,7 @@ impl CopyLag {
         &mut self,
         ctx: &Context<P>,
         signal: &Watermark,
-        message: &LocalMessage,
+        message: &LocalIndexMessage,
         local_max: i64,
     ) -> Result<Option<Instant>, StoreError> {
         let now = Instant::now();
@@ -141,6 +145,7 @@ struct Queue<P: TieredStoreProvider> {
     // First blocked queue offset and its exclusive physical end. Never
     // retain a mapped CQ page or message while waiting for local durability.
     unconfirmed: Option<(i64, i64)>,
+    confirmation_delay: Duration,
 }
 
 fn invalid() -> StoreError {
@@ -255,6 +260,7 @@ impl<P: TieredStoreProvider> Queue<P> {
             self.lag = (config.copy_lag_millis > 0).then(|| Box::new(CopyLag::new()));
             self.initial = None;
             self.gaps = 0;
+            self.confirmation_delay = CONFIRMATION_RECHECK;
         }
         let deadline = self.batch.deadline(config.group_commit_timeout);
         if self.batch.sealed() || (self.batch.len() > 0 && (draining || deadline.is_some_and(|t| t <= Instant::now())))
@@ -359,6 +365,7 @@ impl<P: TieredStoreProvider> Queue<P> {
                 return Ok(Some(self.confirmation_retry(config.group_commit_timeout)));
             }
             self.unconfirmed = None;
+            self.confirmation_delay = CONFIRMATION_RECHECK;
         }
         let units = ctx.source.read_units(topic, id, cursor, limit)?;
         if units.is_empty() {
@@ -387,95 +394,133 @@ impl<P: TieredStoreProvider> Queue<P> {
                 .physical_start
                 .compare_exchange(physical_start, 0, Ordering::AcqRel, Ordering::Acquire);
         }
+        // A deletion that starts during this turn discards the group on the
+        // next one, so one lookup serves the whole page.
+        let deleted_end = ctx.files.deletions.end(topic);
+        // The delay check calls the source between records, so nothing stays open then.
+        let mut readable_end = 0;
+        if self.lag.is_none() {
+            readable_end = units
+                .last()
+                .map_or(0, |unit| unit.commit_log_offset.saturating_add(unit.size.into()))
+                .min(upload_limit);
+            // Room for the records this turn can admit. A delayed head admits
+            // an unknown part of the page.
+            let used = ctx.used.load(Ordering::Acquire);
+            let admissible = units
+                .iter()
+                .take_while(|unit| unit.commit_log_offset.saturating_add(unit.size.into()) <= upload_limit)
+                .map(|unit| usize::try_from(unit.size).unwrap_or(0))
+                .fold(0, usize::saturating_add);
+            self.batch.make_room(
+                admissible
+                    .min(max_bytes.saturating_sub(self.batch.size()))
+                    .min(config.max_buffered_bytes.saturating_sub(used)),
+            );
+        }
         let mut next = cursor;
         let mut full = false;
         let mut delayed_until = None;
-        for unit in units {
-            if !ctx.signals.master.load(Ordering::Acquire) {
-                break;
-            }
-            // Local retention may have advanced between queue_range and
-            // read_units. Recheck the range before declaring a broken CQ.
-            if unit.queue_offset > next && ctx.source.queue_range(topic, id).is_some_and(|r| r.min_offset > next) {
-                return Ok(Some(Instant::now()));
-            }
-            if unit.queue_offset != next || unit.size <= 0 || unit.size as u64 > config.commit_log_segment_size {
-                return Err(invalid());
-            }
-            if ctx.files.deletions.skips(topic, unit.commit_log_offset) {
-                return Ok(retry());
-            }
-            let physical_end = unit
-                .commit_log_offset
-                .checked_add(i64::from(unit.size))
-                .ok_or_else(invalid)?;
-            if physical_end > upload_limit {
-                self.unconfirmed = Some((unit.queue_offset, physical_end));
-                return Ok(Some(self.confirmation_retry(config.group_commit_timeout)));
-            }
-            let size = unit.size as usize;
-            if self.batch.len() > 0 && size > max_bytes.saturating_sub(self.batch.size()) {
-                full = true;
-                break;
-            }
-            if !self.batch.reserve(size, config.max_buffered_bytes) {
-                if self.batch.len() == 0 {
+        let mut lost = false;
+        // The reader may hold local data open, which must not outlive this block. It is not
+        // `Send`, so an await in here would not compile.
+        {
+            let mut reader = ctx.source.open_reader(readable_end);
+            for unit in units {
+                if !ctx.signals.master.load(Ordering::Acquire) {
+                    break;
+                }
+                if unit.queue_offset != next {
+                    drop(reader);
+                    // Local retention may have advanced between queue_range and
+                    // read_units. Recheck the range before declaring a broken CQ.
+                    if unit.queue_offset > next
+                        && ctx.source.queue_range(topic, id).is_some_and(|r| r.min_offset > next)
+                    {
+                        return Ok(Some(Instant::now()));
+                    }
+                    return Err(invalid());
+                }
+                if unit.size <= 0 || unit.size as u64 > config.commit_log_segment_size {
+                    return Err(invalid());
+                }
+                if unit.commit_log_offset < deleted_end {
                     return Ok(retry());
                 }
-                full = true;
-                break;
-            }
-            let message = match ctx.source.read_message(&unit) {
-                Ok(Some(message)) => message,
-                other => {
-                    self.batch.release(size);
-                    other?;
+                let physical_end = unit
+                    .commit_log_offset
+                    .checked_add(i64::from(unit.size))
+                    .ok_or_else(invalid)?;
+                if physical_end > upload_limit {
+                    self.unconfirmed = Some((unit.queue_offset, physical_end));
+                    self.reset_confirmation_delay();
+                    return Ok(Some(self.confirmation_retry(config.group_commit_timeout)));
+                }
+                let size = unit.size as usize;
+                if self.batch.len() > 0 && size > max_bytes.saturating_sub(self.batch.size()) {
+                    full = true;
+                    break;
+                }
+                if !self.batch.reserve(size, config.max_buffered_bytes) {
                     if self.batch.len() == 0 {
-                        let minimum = ctx
-                            .source
-                            .queue_range(topic, id)
-                            .map_or(next + 1, |r| r.min_offset.max(next + 1));
-                        self.record_loss(ctx, &file, next, minimum).await?;
-                        return Ok(Some(Instant::now()));
+                        return Ok(retry());
                     }
                     full = true;
                     break;
                 }
-            };
-            if message.unit != unit || message.bytes.len() != size {
-                self.batch.release(size);
-                return Err(invalid());
-            }
-            if let Some(lag) = &mut self.lag {
-                let wait = lag.wait_until(ctx, &self.signal, &message, range.max_offset);
-                if !matches!(wait, Ok(None)) {
+                let message = match self.batch.read(reader.as_mut(), &unit) {
+                    Ok(Some(message)) => message,
+                    other => {
+                        self.batch.release(size);
+                        other?;
+                        lost = self.batch.len() == 0;
+                        full = !lost;
+                        break;
+                    }
+                };
+                if message.unit != unit || self.batch.unpushed(size).len() != size {
                     self.batch.release(size);
-                    delayed_until = wait?;
-                    full = self.batch.len() > 0;
+                    return Err(invalid());
+                }
+                if let Some(lag) = &mut self.lag {
+                    let wait = lag.wait_until(ctx, &self.signal, &message, range.max_offset);
+                    if !matches!(wait, Ok(None)) {
+                        self.batch.release(size);
+                        delayed_until = wait?;
+                        full = self.batch.len() > 0;
+                        break;
+                    }
+                }
+                if config.crc_check_enable {
+                    if let Err(cause) = crate::crc::verify(self.batch.unpushed(size)) {
+                        self.batch.release(size);
+                        ctx.metrics.record_commit_failure();
+                        ctx.metrics.record_event(TieredStoreEvent::UploadCrcFailure);
+                        tracing::warn!(topic, queue_id = id, offset = next, "invalid local CommitLog frame");
+                        return Err(crate::error::state_corrupted_source(
+                            StoreOperation::AppendDerived,
+                            cause,
+                        ));
+                    }
+                }
+                self.batch.push(message);
+                next += 1;
+                if !config.group_commit
+                    || self.batch.size() >= max_bytes.min(config.max_buffered_bytes)
+                    || self.batch.len() >= max_count
+                {
+                    full = true;
                     break;
                 }
             }
-            if config.crc_check_enable {
-                if let Err(cause) = crate::crc::verify(&message.bytes) {
-                    self.batch.release(size);
-                    ctx.metrics.record_commit_failure();
-                    ctx.metrics.record_event(TieredStoreEvent::UploadCrcFailure);
-                    tracing::warn!(topic, queue_id = id, offset = next, "invalid local CommitLog frame");
-                    return Err(crate::error::state_corrupted_source(
-                        StoreOperation::AppendDerived,
-                        cause,
-                    ));
-                }
-            }
-            self.batch.push(message);
-            next += 1;
-            if !config.group_commit
-                || self.batch.size() >= max_bytes.min(config.max_buffered_bytes)
-                || self.batch.len() >= max_count
-            {
-                full = true;
-                break;
-            }
+        }
+        if lost {
+            let minimum = ctx
+                .source
+                .queue_range(topic, id)
+                .map_or(next + 1, |r| r.min_offset.max(next + 1));
+            self.record_loss(ctx, &file, next, minimum).await?;
+            return Ok(Some(Instant::now()));
         }
         if full
             || (self.lag.is_some() && next == end)
@@ -500,9 +545,16 @@ impl<P: TieredStoreProvider> Queue<P> {
         Ok(deadline)
     }
 
-    fn confirmation_retry(&self, timeout: Duration) -> Instant {
-        let check = Instant::now() + RECHECK;
+    /// Pauses grow while the same unconfirmed head keeps failing. The wait is
+    /// cleared as soon as the head is confirmed or changes.
+    fn confirmation_retry(&mut self, timeout: Duration) -> Instant {
+        let check = Instant::now() + self.confirmation_delay;
+        self.confirmation_delay = (self.confirmation_delay * 2).min(MAX_CONFIRMATION_RECHECK);
         self.batch.deadline(timeout).map_or(check, |due| due.min(check))
+    }
+
+    fn reset_confirmation_delay(&mut self) {
+        self.confirmation_delay = CONFIRMATION_RECHECK;
     }
 
     async fn drive(&mut self, ctx: &Context<P>, draining: bool) {
@@ -517,6 +569,7 @@ impl<P: TieredStoreProvider> Queue<P> {
             self.generation = Weak::new();
             self.next_read = None;
             self.unconfirmed = None;
+            self.reset_confirmation_delay();
             self.due = Some(now);
             *self.signal.state.write() = QueueState::Healthy;
         }
@@ -616,6 +669,7 @@ impl<P: TieredStoreProvider> Schedule<P> {
                 due: None,
                 next_read: None,
                 unconfirmed: None,
+                confirmation_delay: CONFIRMATION_RECHECK,
             }));
     }
 

@@ -57,6 +57,8 @@ mod repository;
 mod slo;
 mod supervised_execution;
 mod supervised_repository;
+#[cfg(test)]
+mod test_support;
 mod workflow;
 
 pub use api::CapabilityDocuments;

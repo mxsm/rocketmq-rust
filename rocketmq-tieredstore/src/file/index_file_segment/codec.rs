@@ -165,9 +165,53 @@ pub(crate) fn encode_record(
     Ok(bytes.freeze())
 }
 
+/// One index record whose text borrows from a group instead of owning copies.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct IndexRecordRef<'a> {
+    pub topic: &'a str,
+    pub key: &'a str,
+    pub queue_id: i32,
+    pub queue_offset: i64,
+    pub commit_log_offset: u64,
+    pub message_size: usize,
+    pub store_timestamp: i64,
+}
+
+impl<'a> From<&'a TieredIndexEntry> for IndexRecordRef<'a> {
+    fn from(entry: &'a TieredIndexEntry) -> Self {
+        Self {
+            topic: &entry.topic,
+            key: &entry.key,
+            queue_id: entry.queue_id,
+            queue_offset: entry.queue_offset,
+            commit_log_offset: entry.commit_log_offset,
+            message_size: entry.message_size,
+            store_timestamp: entry.store_timestamp,
+        }
+    }
+}
+
 pub(crate) fn encode_record_into(
     operation: StoreOperation,
     entry: &TieredIndexEntry,
+    hash_code: u32,
+    previous_offset: u64,
+    segment_begin_timestamp: i64,
+    bytes: &mut BytesMut,
+) -> Result<(), StoreError> {
+    encode_record_ref_into(
+        operation,
+        &IndexRecordRef::from(entry),
+        hash_code,
+        previous_offset,
+        segment_begin_timestamp,
+        bytes,
+    )
+}
+
+pub(crate) fn encode_record_ref_into(
+    operation: StoreOperation,
+    entry: &IndexRecordRef<'_>,
     hash_code: u32,
     previous_offset: u64,
     segment_begin_timestamp: i64,
@@ -184,19 +228,21 @@ pub(crate) fn encode_record_into(
         .saturating_div(1000)
         .clamp(i32::MIN as i64, i32::MAX as i64) as i32;
 
+    // The last four bytes are reserved.
+    let mut header = [0; ITEM_HEADER_SIZE];
+    header[0..4].copy_from_slice(&hash_code.to_be_bytes());
+    header[4..8].copy_from_slice(&entry.queue_id.to_be_bytes());
+    header[8..16].copy_from_slice(&entry.queue_offset.to_be_bytes());
+    header[16..24].copy_from_slice(&entry.commit_log_offset.to_be_bytes());
+    header[24..28].copy_from_slice(&(entry.message_size as u32).to_be_bytes());
+    header[28..32].copy_from_slice(&time_diff.to_be_bytes());
+    header[32..40].copy_from_slice(&previous_offset.to_be_bytes());
+    header[40..42].copy_from_slice(&(topic.len() as u16).to_be_bytes());
+    header[42..44].copy_from_slice(&(key.len() as u16).to_be_bytes());
     bytes.reserve(ITEM_HEADER_SIZE + topic.len() + key.len());
-    bytes.put_u32(hash_code);
-    bytes.put_i32(entry.queue_id);
-    bytes.put_i64(entry.queue_offset);
-    bytes.put_u64(entry.commit_log_offset);
-    bytes.put_u32(entry.message_size as u32);
-    bytes.put_i32(time_diff);
-    bytes.put_u64(previous_offset);
-    bytes.put_u16(topic.len() as u16);
-    bytes.put_u16(key.len() as u16);
-    bytes.put_u32(0);
-    bytes.put_slice(topic);
-    bytes.put_slice(key);
+    bytes.extend_from_slice(&header);
+    bytes.extend_from_slice(topic);
+    bytes.extend_from_slice(key);
     Ok(())
 }
 
@@ -304,4 +350,14 @@ pub(crate) fn item_base_position(hash_slot_count: usize) -> usize {
 
 pub(crate) fn java_positive_hash(key: &str) -> u32 {
     JavaStringHasher::hash_str(key).unsigned_abs()
+}
+
+/// The part of the hash input `topic#key` that every key of a topic shares.
+pub(crate) fn topic_hash(topic: &str) -> i32 {
+    JavaStringHasher::extend(JavaStringHasher::hash_str(topic), "#")
+}
+
+/// Equals `java_positive_hash` of `topic#key`.
+pub(crate) fn key_hash(topic_hash: i32, key: &str) -> u32 {
+    JavaStringHasher::extend(topic_hash, key).unsigned_abs()
 }

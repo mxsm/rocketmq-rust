@@ -70,7 +70,7 @@ pub(crate) trait Rebalance {
         mq_divided: &HashSet<MessageQueue>,
     );
 
-    /// Removes an unnecessary message queue.
+    /// Performs cleanup for a process queue being dropped.
     ///
     /// # Arguments
     ///
@@ -79,10 +79,11 @@ pub(crate) trait Rebalance {
     ///
     /// # Returns
     ///
-    /// A boolean indicating whether the message queue was removed.
+    /// Returns `true` if removal may proceed. The rebalance loop still checks
+    /// that the process queue is the current instance before removing it.
     async fn remove_unnecessary_message_queue(&self, mq: &MessageQueue, pq: &ProcessQueue) -> bool;
 
-    /// Removes an unnecessary pop message queue.
+    /// Checks whether the caller may remove a POP process queue.
     ///
     /// # Arguments
     ///
@@ -91,7 +92,7 @@ pub(crate) trait Rebalance {
     ///
     /// # Returns
     ///
-    /// A boolean indicating whether the pop message queue was removed.
+    /// The default returns `true` and leaves removal to the caller.
     fn remove_unnecessary_pop_message_queue(&self, _mq: &MessageQueue, _pq: &PopProcessQueue) -> bool {
         true
     }

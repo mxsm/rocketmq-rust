@@ -241,14 +241,10 @@ pub trait MappedFile {
     /// `true` if the write operation was successful, `false` otherwise.
     fn put_slice(&self, data: &[u8], index: usize) -> bool;
 
-    /// Retrieves the file offset based on the current write position.
+    /// Returns the starting byte offset of this file segment in the queue.
     ///
-    /// This method calculates and returns the file offset corresponding to the current write
-    /// position. It is useful for determining the physical file location that corresponds to a
-    /// logical position in the file.
-    ///
-    /// # Returns
-    /// The file offset as a `u64`.
+    /// The offset stays fixed as writes advance. Add a byte position within
+    /// the file to this base to obtain its absolute offset.
     fn get_file_from_offset(&self) -> u64;
 
     /// Flushes eligible data and returns the durable byte position within the file.
@@ -268,18 +264,12 @@ pub trait MappedFile {
         Ok(self.flush(flush_least_pages))
     }
 
-    /// Commits the data to the mapped file.
+    /// Commits eligible data and returns the committed byte position within the file.
     ///
-    /// This method ensures that the changes made to the mapped file are committed to storage,
-    /// based on the specified minimum number of pages. It is crucial for ensuring data integrity
-    /// and durability.
-    ///
-    /// # Arguments
-    /// * `commit_least_pages` - The minimum number of pages to commit. This allows for flexibility
-    ///   in how data is committed, enabling optimizations based on the underlying storage system.
-    ///
-    /// # Returns
-    /// The number of pages actually committed.
+    /// `commit_least_pages` sets the page threshold for attempting a commit.
+    /// If admission is rejected or the commit fails, `DefaultMappedFile` returns
+    /// the current committed position. Use [`Self::flush`] to flush eligible data
+    /// and obtain the durable byte position.
     fn commit(&self, commit_least_pages: i32) -> i32;
 
     /// Commits eligible bytes, retaining the current watermark when lifecycle admission is rejected.
@@ -376,11 +366,11 @@ pub trait MappedFile {
     /// Existing mmap and file owners may remain alive until their Rust owners are dropped.
     fn destroy(&self, interval_forcibly: u64) -> bool;
 
-    /// Initiates a shutdown of the store after a specified interval.
+    /// Starts closing the mapped file immediately and stops accepting new leases.
     ///
-    /// # Arguments
-    /// * `interval_forcibly` - The time interval after which the store should be forcibly shut
-    ///   down.
+    /// On subsequent calls, `DefaultMappedFile` checks whether `interval_forcibly`
+    /// milliseconds have elapsed since closing began. Reaching that threshold
+    /// does not revoke existing leases. They remain valid until released.
     fn shutdown(&self, interval_forcibly: u64);
 
     /// Releases any resources held by the store.
@@ -510,21 +500,20 @@ pub trait MappedFile {
     ///   least one expired observation. Live generations remain mapped.
     fn clean_swaped_map(&self, force: bool);
 
-    /// Retrieves the timestamp of the most recent swap operation.
-    ///
-    /// # Returns
-    /// A `i64` representing the timestamp (in milliseconds since the epoch) when the last swap
-    /// operation occurred.
+    /// Returns the timestamp in milliseconds since the Unix epoch used to measure
+    /// swap intervals. `DefaultMappedFile` initializes it at construction and
+    /// updates it after each successful swap. A rejected swap leaves it unchanged.
     fn get_recent_swap_map_time(&self) -> i64;
 
-    /// Gets the access count of the mapped byte buffer since the last swap.
+    /// Returns the current mapped-buffer access count.
     ///
-    /// This method returns the number of times the mapped byte buffer has been accessed since the
-    /// last swap operation. This can be useful for understanding the usage pattern of the
-    /// mapped file.
+    /// `DefaultMappedFile` resets the counter after a successful swap. Forced cleanup
+    /// also resets it when it removes at least one expired observation of a retired
+    /// generation. A stale cleanup request leaves the count unchanged.
     ///
     /// # Returns
-    /// An `i64` representing the number of accesses to the mapped byte buffer since the last swap.
+    /// An `i64` representing the current number of accesses to the mapped byte buffer since its
+    /// most recent reset.
     fn get_mapped_byte_buffer_access_count_since_last_swap(&self) -> i64;
 
     /// Requests that the mapped file be renamed for deletion.

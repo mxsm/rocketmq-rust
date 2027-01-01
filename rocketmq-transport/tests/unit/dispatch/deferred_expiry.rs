@@ -133,7 +133,7 @@ fn assert_recovered(fixture: &PartsFixture, parts: DeferredParts) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn affine_expiry_attachment_outcomes_return_the_exact_live_parts() {
+async fn expiry_attachment_preserves_parts_and_keeps_first_expiry() {
     let now = Instant::now();
     let valid_margins = DeferredExpiryMargins::new(Duration::from_secs(2), Duration::from_secs(1));
 
@@ -317,16 +317,26 @@ async fn lifecycle_priority_is_parent_then_session_then_owner_deadline() {
         if cancel_parent {
             fixture.parent.cancel();
         }
-        let outcome = DeferredRegistry::<()>::new().register(DeferredRequest::new((), fixture.take_parts()));
+        let actual_registration_result =
+            DeferredRegistry::<()>::new().register(DeferredRequest::new((), fixture.take_parts()));
         match expected_kind {
             ExpectedLifecycleRejectionKind::ParentCancelled => {
-                assert!(matches!(outcome, DeferredRegistrationResult::ParentCancelled));
+                assert!(matches!(
+                    actual_registration_result,
+                    DeferredRegistrationResult::ParentCancelled
+                ));
             }
             ExpectedLifecycleRejectionKind::SessionClosed => {
-                assert!(matches!(outcome, DeferredRegistrationResult::SessionClosed));
+                assert!(matches!(
+                    actual_registration_result,
+                    DeferredRegistrationResult::SessionClosed
+                ));
             }
             ExpectedLifecycleRejectionKind::DeadlineExpired => {
-                assert!(matches!(outcome, DeferredRegistrationResult::DeadlineExpired));
+                assert!(matches!(
+                    actual_registration_result,
+                    DeferredRegistrationResult::DeadlineExpired
+                ));
             }
         }
         assert_eq!(fixture.admission.snapshot().waiting_count(), 0);

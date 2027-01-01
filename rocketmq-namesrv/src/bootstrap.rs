@@ -930,10 +930,11 @@ impl NameServerRuntime {
         shutdown_report
     }
 
-    /// Wait for all in-flight requests to complete
+    /// Waits for in-flight requests to finish or for `timeout` to elapse.
     ///
-    /// This provides a grace period for ongoing requests to finish before shutdown.
-    /// Returns immediately if no requests are in-flight.
+    /// Returns immediately if there are no active requests. The report records
+    /// whether the wait timed out and how many requests remain. Timing out
+    /// does not cancel those requests.
     #[instrument(skip(self), name = "wait_inflight_requests")]
     async fn wait_for_inflight_requests(&self, timeout: Duration) -> NameServerInFlightDrainReport {
         self.inner.in_flight_requests.drain(timeout).await

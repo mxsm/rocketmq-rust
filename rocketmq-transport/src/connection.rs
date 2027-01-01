@@ -645,7 +645,8 @@ impl ConnectionStateHandle {
 ///
 /// ## Threading
 ///
-/// - Safe for concurrent sends (internal buffering)
+/// - Send methods require `&mut self`; the caller must serialize sends when sharing a connection.
+///   The channel layer serializes sends with a mutex.
 /// - Receives must be sequential (single reader)
 /// - State monitoring: Multiple tasks can watch state via `subscribe()`
 ///
@@ -686,9 +687,7 @@ pub struct Connection {
     state_rx: watch::Receiver<ConnectionState>,
 
     // === Identification ===
-    /// Unique identifier for this connection instance
-    ///
-    /// Generated via UUID, stable across the connection lifetime
+    /// Stable ID of the underlying connection, shared by its queued handles.
     connection_id: ConnectionId,
 
     telemetry: TransportTelemetry,
@@ -785,7 +784,8 @@ impl Connection {
         Self::new_with_tls_stream_and_limits(stream, FrameLimits::default())
     }
 
-    /// Creates a TLS connection using the configured maximum wire frame as its aggregation bound.
+    /// Creates a TLS connection with the configured frame limit and a separate
+    /// 16 KiB coalescing threshold.
     pub fn new_with_tls_stream_and_limits<S>(stream: S, limits: FrameLimits) -> Connection
     where
         S: ConnectionTransport + 'static,
@@ -1396,7 +1396,8 @@ impl Connection {
     /// # Performance Optimization
     ///
     /// - Plaintext retains three segments through `write_vectored`.
-    /// - TLS uses one writer-owned, bounded coalescing buffer.
+    /// - The default TLS writer coalesces each frame when the total encoded write
+    ///   size is at most 16 KiB. Larger writes use vectored I/O.
     pub async fn send_command(&mut self, command: RemotingCommand) -> Result<(), rocketmq_error::SharedError> {
         let class = self
             .response_class()
@@ -1802,11 +1803,9 @@ impl Connection {
         .await
     }
 
-    /// Gets the unique identifier for this connection.
+    /// Returns the ID of the underlying connection.
     ///
-    /// # Returns
-    ///
-    /// Reference to the connection ID (UUID-based string)
+    /// Queued response handles created for the same network session share this ID.
     #[inline]
     pub fn connection_id(&self) -> &ConnectionId {
         &self.connection_id

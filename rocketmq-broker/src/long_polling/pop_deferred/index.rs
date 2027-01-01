@@ -52,6 +52,17 @@ impl PopFanoutCursor {
             complete: false,
         }
     }
+
+    /// Returns a batch of just this group, once until the cursor is replaced.
+    pub(crate) fn only(&mut self, consumer_group: &CheetahString) -> PopFanoutBatch {
+        if std::mem::replace(&mut self.complete, true) {
+            return PopFanoutBatch::empty();
+        }
+        PopFanoutBatch {
+            consumer_groups: vec![consumer_group.clone()],
+            exhausted: true,
+        }
+    }
 }
 
 #[must_use]
@@ -399,6 +410,27 @@ where
                 .is_some_and(|fanout| fanout.groups.iter().any(|group| group.live > 0))
         });
         has_target
+    }
+
+    /// Returns whether a POP of this group waits for messages of the queue.
+    pub(crate) fn has_waiting_group(
+        &self,
+        topic: &CheetahString,
+        queue_id: i32,
+        consumer_group: &CheetahString,
+    ) -> bool {
+        let state = self.inner.state.lock();
+        [queue_id, -1].into_iter().any(|queue_id| {
+            state
+                .fanout
+                .get(&PopTopicQueueKey::from_arrival(topic, queue_id))
+                .is_some_and(|fanout| {
+                    fanout
+                        .groups
+                        .iter()
+                        .any(|group| group.live > 0 && &group.consumer_group == consumer_group)
+                })
+        })
     }
 
     /// Returns one deterministic bounded batch from the union of exact and

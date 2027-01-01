@@ -21,15 +21,13 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
+use rocketmq_model::common::message::MessageConst;
 use rocketmq_protocol::code::request_code::RequestCode;
-use rocketmq_protocol::protocol::header::ack_message_request_header::AckMessageRequestHeader;
-use rocketmq_protocol::protocol::header::change_invisible_time_request_header::ChangeInvisibleTimeRequestHeader;
-use rocketmq_protocol::protocol::header::pop_message_request_header::PopMessageRequestHeader;
-use rocketmq_protocol::protocol::header::pull_message_request_header::PullMessageRequestHeader;
 use rocketmq_protocol::protocol::header::query_consumer_offset_request_header::QueryConsumerOffsetRequestHeader;
 use rocketmq_protocol::protocol::header::update_consumer_offset_header::UpdateConsumerOffsetRequestHeader;
-use rocketmq_proxy_core::ResourceIdentity;
+use rocketmq_runtime::task::box_in_place;
 use rocketmq_runtime::ChildServiceContext;
+use rocketmq_runtime::CountedTaskSet;
 use rocketmq_runtime::ShutdownDeadline;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
@@ -106,6 +104,31 @@ impl LocalExecutionLimits {
             short_data_inflight: Arc::new(Semaphore::new(policy.io_max_inflight - policy.control_reserve)),
             long_poll_inflight: Arc::new(Semaphore::new(policy.long_poll_max_inflight)),
         }
+    }
+
+    /// Takes the permits of `class` if they are free now.
+    ///
+    /// A freed permit goes to the longest waiter first, so this never overtakes a command that
+    /// waits in [`Self::acquire`].
+    fn try_acquire(&self, class: LocalExecutionClass) -> Option<LocalInflightPermit> {
+        let (short_data, total, long_poll) = match class {
+            LocalExecutionClass::Control => (None, Some(self.total_inflight.clone().try_acquire_owned().ok()?), None),
+            LocalExecutionClass::ShortData => (
+                Some(self.short_data_inflight.clone().try_acquire_owned().ok()?),
+                Some(self.total_inflight.clone().try_acquire_owned().ok()?),
+                None,
+            ),
+            LocalExecutionClass::LongPoll => (
+                None,
+                None,
+                Some(self.long_poll_inflight.clone().try_acquire_owned().ok()?),
+            ),
+        };
+        Some(LocalInflightPermit {
+            _short_data: short_data,
+            _total: total,
+            _long_poll: long_poll,
+        })
     }
 
     async fn acquire(&self, class: LocalExecutionClass) -> Option<LocalInflightPermit> {
@@ -195,6 +218,12 @@ impl Drop for ActiveLaneGuard {
     }
 }
 
+/// Runs the commands of the local gateway until it closes or `cancellation` fires.
+///
+/// Commands with an ordering key run one at a time in the lane of that key. All others, among
+/// them every receive and acknowledgement, start as soon as a permit of their class is free: a
+/// lane would let one consumer's long poll block the other consumers of its group. The Broker
+/// keeps the order of an ordered queue with its own queue lock.
 pub(crate) async fn run_local_execution<H>(
     policy: LocalExecutionPolicy,
     mut receiver: mpsc::Receiver<QueuedLocalBrokerCommand>,
@@ -211,6 +240,9 @@ pub(crate) async fn run_local_execution<H>(
     let next_generation = AtomicU64::new(1);
     let (retirement_tx, mut retirement_rx) = mpsc::channel(policy.capacity_count);
     let mut registry = HashMap::<LocalOrderingKey, RegisteredLane>::new();
+    // Its own token, not the lanes' one: a command that has reached the Broker finishes and
+    // answers its caller during the shutdown, unless the shutdown runs out of time.
+    let unordered = lane_context.task_group().counted_task_set(CancellationToken::new());
     let mut cancelled = false;
 
     loop {
@@ -230,7 +262,7 @@ pub(crate) async fn run_local_execution<H>(
                 }
             }
             queued = receiver.recv() => match queued {
-                Some(queued) => dispatch_to_lane(
+                Some(queued) => dispatch_command(
                     queued,
                     policy,
                     &mut registry,
@@ -238,6 +270,7 @@ pub(crate) async fn run_local_execution<H>(
                     &retirement_tx,
                     &lane_context,
                     &active_lanes,
+                    &unordered,
                     &limits,
                     &handler,
                 ),
@@ -255,7 +288,8 @@ pub(crate) async fn run_local_execution<H>(
     if cancelled {
         lane_context.task_group().cancel();
     }
-    if !active_lanes.wait_until_idle(deadline).await {
+    let (lanes_idle, _) = tokio::join!(active_lanes.wait_until_idle(deadline), unordered.drain_until(deadline));
+    if !lanes_idle {
         lane_context.task_group().cancel();
     }
     let report = lane_context.task_group().shutdown_until(deadline).await;
@@ -268,7 +302,7 @@ pub(crate) async fn run_local_execution<H>(
     clippy::too_many_arguments,
     reason = "lane construction keeps all lifecycle and budget owners explicit"
 )]
-fn dispatch_to_lane<H>(
+fn dispatch_command<H>(
     mut queued: QueuedLocalBrokerCommand,
     policy: LocalExecutionPolicy,
     registry: &mut HashMap<LocalOrderingKey, RegisteredLane>,
@@ -276,6 +310,7 @@ fn dispatch_to_lane<H>(
     retirement_tx: &mpsc::Sender<LaneRetirement>,
     lane_context: &ChildServiceContext,
     active_lanes: &Arc<ActiveLanes>,
+    unordered: &CountedTaskSet,
     limits: &Arc<LocalExecutionLimits>,
     handler: &Arc<H>,
 ) where
@@ -296,7 +331,19 @@ fn dispatch_to_lane<H>(
             .reject_timeout(queued.control.timeout_budget.unwrap_or_default());
         return;
     }
-    let key = queued.command.ordering_key();
+    let Some(key) = queued.command.ordering_key() else {
+        let cancellation = lane_context.task_group().cancellation_token();
+        let limits = limits.clone();
+        let handler = handler.clone();
+        let spawned = unordered.spawn(async move {
+            execute_queued_command(queued, policy.max_queue_age, &limits, handler.as_ref(), &cancellation).await;
+        });
+        if let Err(error) = spawned {
+            // The command was dropped with its task, which tells its caller that it did not run.
+            tracing::debug!(error = %error, "proxy local command arrived after its task owner closed");
+        }
+        return;
+    };
     loop {
         if let Some(registered) = registry.get(&key) {
             match registered.sender.try_send(queued) {
@@ -444,21 +491,29 @@ async fn execute_queued_command<H>(
         return;
     }
     let class = queued.command.execution_class();
-    let permit = tokio::select! {
-        biased;
-        () = cancellation.cancelled() => {
-            queued.command.reject_unavailable();
-            return;
-        }
-        () = queued.control.cancellation.cancelled() => {
-            queued.command.reject_unavailable();
-            return;
-        }
-        () = queued.control.expired() => {
-            queued.command.reject_timeout(queued.control.timeout_budget.unwrap_or_default());
-            return;
-        }
-        permit = limits.acquire(class) => permit,
+    let permit = match limits.try_acquire(class) {
+        Some(permit) => Some(permit),
+        None => tokio::select! {
+            biased;
+            () = cancellation.cancelled() => {
+                queued.command.reject_unavailable();
+                return;
+            }
+            () = queued.control.cancellation.cancelled() => {
+                queued.command.reject_unavailable();
+                return;
+            }
+            () = queued.control.expired() => {
+                queued.command.reject_timeout(queued.control.timeout_budget.unwrap_or_default());
+                return;
+            }
+            // The wait for a permit is part of the command's time in the queue.
+            () = tokio::time::sleep(max_queue_age.saturating_sub(now.saturating_duration_since(queued.enqueued_at))) => {
+                queued.command.reject_overload();
+                return;
+            }
+            permit = limits.acquire(class) => permit,
+        },
     };
     let Some(_permit) = permit else {
         queued.command.reject_unavailable();
@@ -478,7 +533,9 @@ async fn execute_queued_command<H>(
     queued.apply_remaining_deadline(now);
     // Once Broker execution begins, its lane owns the payload and permits until it exits.
     // Caller cancellation stops waiting and subsequent batch entries, not a committed write.
-    handler.handle(queued.command, queued.control).await;
+    // Boxed because its state is much larger than the rest of the command's task: starting a task
+    // copies all of its state.
+    box_in_place(|| handler.handle(queued.command, queued.control)).await;
 }
 
 fn reject_lane(receiver: &mut mpsc::Receiver<QueuedLocalBrokerCommand>) {
@@ -512,124 +569,54 @@ impl LocalBrokerCommand {
         }
     }
 
-    fn ordering_key(&self) -> LocalOrderingKey {
+    /// The lane whose order the command needs, or `None` for a command that may run at any time.
+    ///
+    /// Only two kinds of commands have an order that this Proxy must keep: messages that one
+    /// client sends with a message group, and the offsets of one queue. The caller of any other
+    /// command waits for the response before it sends a command that depends on it.
+    fn ordering_key(&self) -> Option<LocalOrderingKey> {
         match self {
-            Self::ReadinessCheck { .. } => LocalOrderingKey::new("health", std::iter::empty::<String>()),
-            Self::QueryRoute { topic, .. } | Self::QueryTopicMessageType { topic, .. } => {
-                resource_key("topic", [topic])
-            }
-            Self::QuerySubscriptionGroup { group, .. } => resource_key("consumer-control", [group]),
-            Self::QueryAssignment { topic, group, .. } => resource_key("consumer-control", [topic, group]),
             Self::SendMessage {
-                client_id, request_id, ..
-            }
-            | Self::RecallMessage {
-                client_id, request_id, ..
-            }
-            | Self::EndTransaction {
-                client_id, request_id, ..
-            } => LocalOrderingKey::new("producer", [client_id.clone().unwrap_or_else(|| request_id.clone())]),
-            Self::ProcessRemoting { request, .. } => remoting_ordering_key(request),
+                request,
+                client_id,
+                request_id,
+                ..
+            } => request
+                .messages
+                .iter()
+                .any(|entry| entry.message.property(MessageConst::PROPERTY_SHARDING_KEY).is_some())
+                .then(|| LocalOrderingKey::new("producer", [client_id.clone().unwrap_or_else(|| request_id.clone())])),
+            Self::ProcessRemoting { request, .. } => offset_ordering_key(request),
+            Self::ReadinessCheck { .. }
+            | Self::QueryRoute { .. }
+            | Self::QueryTopicMessageType { .. }
+            | Self::QuerySubscriptionGroup { .. }
+            | Self::QueryAssignment { .. }
+            | Self::RecallMessage { .. }
+            | Self::EndTransaction { .. } => None,
         }
     }
 }
 
-fn resource_key<'a>(
-    domain: &'static str,
-    resources: impl IntoIterator<Item = &'a ResourceIdentity>,
-) -> LocalOrderingKey {
-    LocalOrderingKey::new(
-        domain,
-        resources
-            .into_iter()
-            .flat_map(|resource| [resource.namespace().to_owned(), resource.name().to_owned()]),
-    )
-}
-
-fn remoting_ordering_key(request: &rocketmq_protocol::protocol::remoting_command::RemotingCommand) -> LocalOrderingKey {
-    match RequestCode::from(request.code()) {
-        RequestCode::PopMessage => request
-            .decode_command_custom_header::<PopMessageRequestHeader>()
-            .map(|header| {
-                consumer_queue_key(
-                    "consumer-poll",
-                    header.consumer_group.as_str(),
-                    header.topic.as_str(),
-                    header.queue_id,
-                )
-            })
-            .unwrap_or_else(|_| fallback_remoting_key("consumer-poll", request)),
-        RequestCode::PullMessage => request
-            .decode_command_custom_header::<PullMessageRequestHeader>()
-            .map(|header| {
-                consumer_queue_key(
-                    "consumer-poll",
-                    header.consumer_group.as_str(),
-                    header.topic.as_str(),
-                    header.queue_id,
-                )
-            })
-            .unwrap_or_else(|_| fallback_remoting_key("consumer-poll", request)),
-        RequestCode::AckMessage => request
-            .decode_command_custom_header::<AckMessageRequestHeader>()
-            .map(|header| {
-                consumer_queue_key(
-                    "consumer-control",
-                    header.consumer_group.as_str(),
-                    header.topic.as_str(),
-                    header.queue_id,
-                )
-            })
-            .unwrap_or_else(|_| fallback_remoting_key("consumer-control", request)),
-        RequestCode::ChangeMessageInvisibleTime => request
-            .decode_command_custom_header::<ChangeInvisibleTimeRequestHeader>()
-            .map(|header| {
-                consumer_queue_key(
-                    "consumer-control",
-                    header.consumer_group.as_str(),
-                    header.topic.as_str(),
-                    header.queue_id,
-                )
-            })
-            .unwrap_or_else(|_| fallback_remoting_key("consumer-control", request)),
+/// Keeps a reader of a queue's offset behind the updates that arrived before it.
+fn offset_ordering_key(
+    request: &rocketmq_protocol::protocol::remoting_command::RemotingCommand,
+) -> Option<LocalOrderingKey> {
+    let (group, topic, queue_id) = match RequestCode::from(request.code()) {
         RequestCode::UpdateConsumerOffset => request
             .decode_command_custom_header::<UpdateConsumerOffsetRequestHeader>()
-            .map(|header| {
-                consumer_queue_key(
-                    "consumer-offset",
-                    header.consumer_group.as_str(),
-                    header.topic.as_str(),
-                    header.queue_id,
-                )
-            })
-            .unwrap_or_else(|_| fallback_remoting_key("consumer-offset", request)),
+            .map(|header| (header.consumer_group, header.topic, header.queue_id))
+            .ok()?,
         RequestCode::QueryConsumerOffset => request
             .decode_command_custom_header::<QueryConsumerOffsetRequestHeader>()
-            .map(|header| {
-                consumer_queue_key(
-                    "consumer-offset",
-                    header.consumer_group.as_str(),
-                    header.topic.as_str(),
-                    header.queue_id,
-                )
-            })
-            .unwrap_or_else(|_| fallback_remoting_key("consumer-offset", request)),
-        RequestCode::BatchAckMessage | RequestCode::ConsumerSendMsgBack => {
-            fallback_remoting_key("consumer-control", request)
-        }
-        _ => fallback_remoting_key("remoting", request),
-    }
-}
-
-fn consumer_queue_key(domain: &'static str, group: &str, topic: &str, queue_id: i32) -> LocalOrderingKey {
-    LocalOrderingKey::new(domain, [group.to_owned(), topic.to_owned(), queue_id.to_string()])
-}
-
-fn fallback_remoting_key(
-    domain: &'static str,
-    request: &rocketmq_protocol::protocol::remoting_command::RemotingCommand,
-) -> LocalOrderingKey {
-    LocalOrderingKey::new(domain, [request.code().to_string(), request.opaque().to_string()])
+            .map(|header| (header.consumer_group, header.topic, header.queue_id))
+            .ok()?,
+        _ => return None,
+    };
+    Some(LocalOrderingKey::new(
+        "consumer-offset",
+        [group.to_string(), topic.to_string(), queue_id.to_string()],
+    ))
 }
 
 #[cfg(test)]
@@ -643,6 +630,11 @@ mod tests {
     use cheetah_string::CheetahString;
     use rocketmq_protocol::protocol::header::pop_message_request_header::PopMessageRequestHeader;
     use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
+    use rocketmq_proxy_core::ProxyError;
+    use rocketmq_proxy_core::ProxyMessage;
+    use rocketmq_proxy_core::ResourceIdentity;
+    use rocketmq_proxy_core::SendMessageEntry;
+    use rocketmq_proxy_core::SendMessageRequest;
     use tokio::sync::oneshot;
     use tokio::sync::Semaphore;
     use tokio_util::sync::CancellationToken;
@@ -713,6 +705,41 @@ mod tests {
         }
     }
 
+    fn offset_command(code: RequestCode, queue_id: i32, opaque: i32) -> LocalBrokerCommand {
+        let (reply, _receiver) = oneshot::channel();
+        let consumer_group = CheetahString::from("GroupA");
+        let topic = CheetahString::from("TopicA");
+        let mut request = if code == RequestCode::UpdateConsumerOffset {
+            RemotingCommand::create_request_command(
+                code,
+                UpdateConsumerOffsetRequestHeader {
+                    consumer_group,
+                    topic,
+                    queue_id,
+                    ..Default::default()
+                },
+            )
+        } else {
+            RemotingCommand::create_request_command(
+                code,
+                QueryConsumerOffsetRequestHeader {
+                    consumer_group,
+                    topic,
+                    queue_id,
+                    ..Default::default()
+                },
+            )
+        }
+        .set_opaque(opaque);
+        request.make_custom_header_to_net();
+        LocalBrokerCommand::ProcessRemoting {
+            request,
+            timeout: Duration::from_secs(3),
+            client_addr: None,
+            reply,
+        }
+    }
+
     fn route_command() -> LocalBrokerCommand {
         let (reply, _receiver) = oneshot::channel();
         LocalBrokerCommand::QueryRoute {
@@ -758,7 +785,71 @@ mod tests {
 
         assert_eq!(pop.execution_class(), LocalExecutionClass::LongPoll);
         assert_eq!(route.execution_class(), LocalExecutionClass::Control);
-        assert_ne!(pop.ordering_key(), route.ordering_key());
+        assert_eq!(pop.ordering_key(), None);
+        assert_eq!(route.ordering_key(), None);
+    }
+
+    #[test]
+    fn only_message_groups_and_queue_offsets_have_an_order() {
+        let send = |client: &str, group: Option<&str>| {
+            let (reply, _receiver) = oneshot::channel();
+            let mut message = ProxyMessage::new("TopicA", b"body".to_vec());
+            if let Some(group) = group {
+                message
+                    .put_property(MessageConst::PROPERTY_SHARDING_KEY, group)
+                    .expect("message group");
+            }
+            LocalBrokerCommand::SendMessage {
+                request: SendMessageRequest {
+                    messages: vec![SendMessageEntry {
+                        topic: ResourceIdentity::new("", "TopicA"),
+                        client_message_id: "id".to_owned(),
+                        message,
+                        queue_id: None,
+                        broker_name: None,
+                    }],
+                    timeout: None,
+                    validate_message_type: false,
+                },
+                client_id: Some(client.to_owned()),
+                request_id: "request".to_owned(),
+                client_addr: None,
+                reply,
+            }
+        };
+        assert_eq!(send("client-a", None).ordering_key(), None);
+        let ordered = send("client-a", Some("order-1")).ordering_key();
+        assert!(ordered.is_some());
+        assert_eq!(ordered, send("client-a", Some("order-1")).ordering_key());
+        assert_ne!(ordered, send("client-b", Some("order-1")).ordering_key());
+
+        let update = offset_command(RequestCode::UpdateConsumerOffset, 0, 1).ordering_key();
+        assert!(update.is_some());
+        assert_eq!(
+            update,
+            offset_command(RequestCode::QueryConsumerOffset, 0, 2).ordering_key(),
+            "a query reads the updates that arrived before it"
+        );
+        assert_ne!(
+            update,
+            offset_command(RequestCode::UpdateConsumerOffset, 1, 3).ordering_key()
+        );
+        for code in [
+            RequestCode::AckMessage,
+            RequestCode::BatchAckMessage,
+            RequestCode::ChangeMessageInvisibleTime,
+            RequestCode::PullMessage,
+            RequestCode::ConsumerSendMsgBack,
+        ] {
+            let (reply, _receiver) = oneshot::channel();
+            let command = LocalBrokerCommand::ProcessRemoting {
+                request: RemotingCommand::create_remoting_command(code),
+                timeout: Duration::from_secs(3),
+                client_addr: None,
+                reply,
+            };
+            assert_eq!(command.ordering_key(), None, "{code:?}");
+        }
     }
 
     #[tokio::test]
@@ -812,15 +903,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_consumer_queue_remains_fifo() {
+    async fn offset_updates_of_one_queue_remain_fifo() {
         let config = LocalConfig {
             command_queue_capacity: 3,
-            long_poll_max_inflight: 2,
             ..LocalConfig::default()
         };
         let (sender, receiver) = mpsc::channel(3);
-        sender.send(queued(pop_command(0, 1))).await.expect("first poll");
-        sender.send(queued(pop_command(0, 2))).await.expect("second poll");
+        sender
+            .send(queued(offset_command(RequestCode::UpdateConsumerOffset, 0, 1)))
+            .await
+            .expect("first update");
+        sender
+            .send(queued(offset_command(RequestCode::UpdateConsumerOffset, 0, 2)))
+            .await
+            .expect("second update");
         drop(sender);
         let (entered_tx, mut entered_rx) = mpsc::channel(3);
         let release = Arc::new(Semaphore::new(0));
@@ -853,6 +949,167 @@ mod tests {
         let report = service.task_group().shutdown(Duration::from_secs(1)).await;
         assert!(report.is_healthy(), "{}", report.to_json());
     }
+
+    #[test]
+    fn the_task_of_a_command_does_not_hold_the_state_of_its_handler() {
+        struct LargeHandler;
+        impl LocalCommandHandler for LargeHandler {
+            async fn handle(&self, command: LocalBrokerCommand, _control: RequestControl) {
+                let state = [1_u8; 64 * 1024];
+                tokio::task::yield_now().await;
+                assert_eq!(state.iter().map(|byte| usize::from(*byte)).sum::<usize>(), state.len());
+                command.reject_unavailable();
+            }
+        }
+        let limits = LocalExecutionLimits::new(LocalExecutionPolicy::from_config(&LocalConfig::default()));
+        let cancellation = CancellationToken::new();
+
+        let task = execute_queued_command(
+            queued(pop_command(-1, 1)),
+            Duration::from_secs(1),
+            &limits,
+            &LargeHandler,
+            &cancellation,
+        );
+
+        let size = std::mem::size_of_val(&task);
+        assert!(size < 8 * 1024, "starting a command copies {size} bytes");
+    }
+
+    #[tokio::test]
+    async fn commands_of_one_consumer_queue_run_at_the_same_time() {
+        let (sender, receiver) = mpsc::channel(4);
+        for opaque in 1..=4 {
+            sender
+                .send(queued(pop_command(-1, opaque)))
+                .await
+                .expect("receive of the same group, topic and queue");
+        }
+        drop(sender);
+        let (entered_tx, mut entered_rx) = mpsc::channel(4);
+        let release = Arc::new(Semaphore::new(0));
+        let handler = Arc::new(BlockingHandler {
+            entered: entered_tx,
+            release: release.clone(),
+            current: AtomicUsize::new(0),
+            maximum: AtomicUsize::new(0),
+        });
+        let (service, lanes) = execution_contexts("proxy-local-concurrent-receives");
+        let run = run_local_execution(
+            LocalExecutionPolicy::from_config(&LocalConfig::default()),
+            receiver,
+            CancellationToken::new(),
+            service.clone(),
+            lanes,
+            handler.clone(),
+            Duration::from_secs(5),
+        );
+        let observe = async {
+            for _ in 0..4 {
+                tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
+                    .await
+                    .expect("no receive waits for another one")
+                    .expect("running receive");
+            }
+            release.add_permits(4);
+        };
+        let ((), ()) = tokio::join!(run, observe);
+        assert_eq!(handler.maximum.load(Ordering::Acquire), 4);
+        assert_eq!(handler.current.load(Ordering::Acquire), 0);
+        let report = service.task_group().shutdown(Duration::from_secs(1)).await;
+        assert!(report.is_healthy(), "{}", report.to_json());
+    }
+
+    #[tokio::test]
+    async fn shutdown_lets_a_running_command_finish_and_rejects_a_waiting_one() {
+        let config = LocalConfig {
+            long_poll_max_inflight: 1,
+            command_queue_max_age_millis: 60_000,
+            ..LocalConfig::default()
+        };
+        let (sender, receiver) = mpsc::channel(2);
+        sender.send(queued(pop_command(0, 1))).await.expect("running receive");
+        let (entered_tx, mut entered_rx) = mpsc::channel(2);
+        let release = Arc::new(Semaphore::new(0));
+        let handler = Arc::new(BlockingHandler {
+            entered: entered_tx,
+            release: release.clone(),
+            current: AtomicUsize::new(0),
+            maximum: AtomicUsize::new(0),
+        });
+        let (service, lanes) = execution_contexts("proxy-local-unordered-shutdown");
+        let stopping = CancellationToken::new();
+        let run = run_local_execution(
+            LocalExecutionPolicy::from_config(&config),
+            receiver,
+            stopping.clone(),
+            service.clone(),
+            lanes,
+            handler.clone(),
+            Duration::from_secs(5),
+        );
+        let observe = async {
+            assert_eq!(entered_rx.recv().await, Some(1));
+            let (reply, waiting) = oneshot::channel();
+            let mut command = pop_command(0, 2);
+            if let LocalBrokerCommand::ProcessRemoting { reply: slot, .. } = &mut command {
+                *slot = reply;
+            }
+            sender
+                .send(queued(command))
+                .await
+                .expect("receive that waits for a permit");
+            while sender.capacity() < sender.max_capacity() {
+                tokio::task::yield_now().await;
+            }
+            stopping.cancel();
+            assert!(waiting.await.expect("the waiting receive is answered").is_err());
+            assert_eq!(handler.current.load(Ordering::Acquire), 1, "the running one continues");
+            release.add_permits(1);
+        };
+        let ((), ()) = tokio::join!(run, observe);
+        assert_eq!(handler.current.load(Ordering::Acquire), 0);
+        assert_eq!(handler.maximum.load(Ordering::Acquire), 1);
+        let report = service.task_group().shutdown(Duration::from_secs(1)).await;
+        assert!(report.is_healthy(), "{}", report.to_json());
+    }
+
+    #[tokio::test]
+    async fn the_wait_for_a_permit_ends_with_the_queue_age() {
+        let (entered, mut events) = mpsc::channel(1);
+        let handler = BlockingHandler {
+            entered,
+            release: Arc::new(Semaphore::new(0)),
+            current: AtomicUsize::new(0),
+            maximum: AtomicUsize::new(0),
+        };
+        let limits = LocalExecutionLimits::new(LocalExecutionPolicy::from_config(&LocalConfig {
+            long_poll_max_inflight: 1,
+            ..LocalConfig::default()
+        }));
+        let _held = limits
+            .try_acquire(LocalExecutionClass::LongPoll)
+            .expect("the only long-poll permit");
+        let (reply, waiting) = oneshot::channel();
+        let mut command = pop_command(0, 1);
+        if let LocalBrokerCommand::ProcessRemoting { reply: slot, .. } = &mut command {
+            *slot = reply;
+        }
+        execute_queued_command(
+            queued(command),
+            Duration::from_millis(50),
+            &limits,
+            &handler,
+            &CancellationToken::new(),
+        )
+        .await;
+        assert!(matches!(
+            waiting.await.expect("the receive is answered"),
+            Err(ProxyError::TooManyRequests { .. })
+        ));
+        assert!(events.try_recv().is_err());
+    }
+
     #[tokio::test]
     async fn cancelled_or_expired_commands_never_enter_handler() {
         let (entered, mut events) = mpsc::channel(1);

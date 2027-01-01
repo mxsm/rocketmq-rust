@@ -333,7 +333,8 @@ impl DefaultLitePullConsumerBuilder {
         self
     }
 
-    /// Sets the delay when broker flow control is triggered (default: 20ms).
+    /// Stores the broker flow-control delay in milliseconds (default 20 ms).
+    /// The current LitePull scheduler does not use this setting to delay pulls.
     pub fn pull_time_delay_millis_when_broker_flow_control(mut self, delay: u64) -> Self {
         self.pull_time_delay_millis_when_broker_flow_control = delay;
         self

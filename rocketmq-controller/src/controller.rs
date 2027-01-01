@@ -290,7 +290,10 @@ pub trait Controller: Send + Sync {
 
     /// Apply for a specific broker ID
     ///
-    /// Used when a broker restarts and wants to reclaim its previous ID.
+    /// A broker can request its first ID or reclaim an existing one. In
+    /// OpenRaft, the first broker in a new set must request ID `1`. In an
+    /// existing set, an unused nonnegative ID can be assigned. Reusing an
+    /// assigned ID requires a matching `register_check_code`.
     ///
     /// # Arguments
     ///
@@ -424,14 +427,16 @@ pub trait Controller: Send + Sync {
 
     /// Get controller metadata
     ///
-    /// Returns information about the controller cluster itself, including:
-    /// - Leader node address
-    /// - Cluster topology
-    /// - Raft/DLedger status
+    /// The OpenRaft controller reads peer endpoints from configuration and
+    /// reports local Raft metrics when available.
     ///
     /// # Returns
     ///
-    /// RemotingCommand with controller metadata
+    /// Without a running node, the response header omits the leader ID, leader
+    /// address, leader flag, and log indices. With a running node, local Raft
+    /// metrics supply the leader ID and log indices when available. If the leader
+    /// ID is known, the flag indicates whether the local node is the leader. The
+    /// leader address also requires a matching configured endpoint.
     ///
     /// # Note
     ///

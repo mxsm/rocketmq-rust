@@ -1298,44 +1298,7 @@ impl MQClientInstance {
         topic: &CheetahString,
         deadline: RequestDeadline,
     ) -> Result<Option<TopicPublishInfo>, RetryInput> {
-        self.route_refresh_state.metrics.record_attempt();
-        let started = Instant::now();
-        let Some(mq_client_api_impl) = self.mq_client_api_impl.load_full() else {
-            self.route_refresh_state.metrics.record_failure();
-            self.record_topic_route_refresh_finish(
-                TopicRouteRefreshKind::RouteMiss,
-                started,
-                TopicRouteApplyStatus::Unchanged,
-            );
-            return Err(RetryInput::BusinessError(ClientError::not_started()));
-        };
-        let (request_version, _turn) = match self.take_route_miss_turn(topic, deadline).await {
-            RouteMissTurn::Query { request_version, turn } => (request_version, turn),
-            RouteMissTurn::Applied => return Ok(self.reuse_applied_route(topic, started)),
-            RouteMissTurn::TimedOut => {
-                self.record_single_route_refresh_failure(started);
-                return Err(route_miss_turn_timed_out(deadline));
-            }
-        };
-
-        let topic_route_data = match mq_client_api_impl
-            .get_topic_route_info_once(topic, deadline, true)
-            .await
-        {
-            Ok(Some(topic_route_data)) => topic_route_data,
-            Ok(None) => {
-                self.record_single_route_refresh_failure(started);
-                return Ok(None);
-            }
-            Err(input) => {
-                self.record_single_route_refresh_failure(started);
-                return Err(input);
-            }
-        };
-
-        Ok(self
-            .apply_topic_publish_info_once(topic, topic_route_data, request_version, started)
-            .await)
+        self.lookup_topic_publish_info_once(topic, deadline, None).await
     }
 
     /// Performs initial producer route preparation without creating a second retry authority.
@@ -1348,6 +1311,16 @@ impl MQClientInstance {
         topic: &CheetahString,
         producer_config: &ProducerConfig,
         deadline: RequestDeadline,
+    ) -> Result<Option<TopicPublishInfo>, RetryInput> {
+        self.lookup_topic_publish_info_once(topic, deadline, Some(producer_config.default_topic_queue_nums()))
+            .await
+    }
+
+    async fn lookup_topic_publish_info_once(
+        &self,
+        topic: &CheetahString,
+        deadline: RequestDeadline,
+        default_topic_queue_nums: Option<u32>,
     ) -> Result<Option<TopicPublishInfo>, RetryInput> {
         self.route_refresh_state.metrics.record_attempt();
         let started = Instant::now();
@@ -1364,28 +1337,22 @@ impl MQClientInstance {
             }
         };
 
-        let topic_route_data = match mq_client_api_impl
+        let mut route = mq_client_api_impl
             .get_topic_route_info_once(topic, deadline, true)
-            .await
-        {
+            .await;
+        if let (Ok(None), Some(limit)) = (&route, default_topic_queue_nums) {
+            route = mq_client_api_impl.get_default_topic_route_info_once(deadline).await;
+            if let Ok(Some(default_route)) = &mut route {
+                cap_default_topic_route_queue_nums(default_route, limit);
+            }
+        }
+
+        let topic_route_data = match route {
             Ok(Some(topic_route_data)) => topic_route_data,
-            Ok(None) => match mq_client_api_impl.get_default_topic_route_info_once(deadline).await {
-                Ok(Some(mut topic_route_data)) => {
-                    cap_default_topic_route_queue_nums(
-                        &mut topic_route_data,
-                        producer_config.default_topic_queue_nums(),
-                    );
-                    topic_route_data
-                }
-                Ok(None) => {
-                    self.record_single_route_refresh_failure(started);
-                    return Ok(None);
-                }
-                Err(input) => {
-                    self.record_single_route_refresh_failure(started);
-                    return Err(input);
-                }
-            },
+            Ok(None) => {
+                self.record_single_route_refresh_failure(started);
+                return Ok(None);
+            }
             Err(input) => {
                 self.record_single_route_refresh_failure(started);
                 return Err(input);
@@ -2005,6 +1972,17 @@ impl MQClientInstance {
             }
         }
         message_queue.broker_name().clone()
+    }
+
+    pub(crate) async fn resolve_queue_master_address(&self, mq: &MessageQueue) -> Option<CheetahString> {
+        let broker_name = self.get_broker_name_from_message_queue(mq).await;
+        if let Some(addr) = self.find_broker_address_in_publish(&broker_name) {
+            return Some(addr);
+        }
+
+        self.update_topic_route_info_from_name_server_topic(mq.topic()).await;
+        let broker_name = self.get_broker_name_from_message_queue(mq).await;
+        self.find_broker_address_in_publish(&broker_name)
     }
 
     pub fn find_broker_address_in_publish(&self, broker_name: &CheetahString) -> Option<CheetahString> {
@@ -3214,6 +3192,14 @@ mod tests {
         )
     }
 
+    fn test_instance_without_namesrv_addr(client_id: &'static str) -> Arc<MQClientInstance> {
+        let client_config = ClientConfig {
+            namesrv_addr: None,
+            ..Default::default()
+        };
+        test_instance(client_config, client_id)
+    }
+
     fn default_topic_route_response(write_queues: u32) -> RemotingCommand {
         let broker_name = CheetahString::from_static_str("broker-a");
         let route = TopicRouteData {
@@ -4081,23 +4067,14 @@ mod tests {
 
     #[test]
     fn new_arc_without_tokio_runtime_initializes_client_without_spawn_panic() {
-        let client_config = ClientConfig {
-            namesrv_addr: None,
-            ..Default::default()
-        };
-
-        let instance = test_instance(client_config, "explicit-runtime-client-test");
+        let instance = test_instance_without_namesrv_addr("explicit-runtime-client-test");
 
         assert!(instance.get_mq_client_api_impl().is_ok());
     }
 
     #[test]
     fn delayed_rebalance_without_tokio_runtime_does_not_spawn_panic() {
-        let client_config = ClientConfig {
-            namesrv_addr: None,
-            ..Default::default()
-        };
-        let instance = test_instance(client_config, "explicit-runtime-rebalance-test");
+        let instance = test_instance_without_namesrv_addr("explicit-runtime-rebalance-test");
 
         instance.re_balance_later(Duration::from_millis(1));
         instance.rebalance_later(1);
@@ -4107,11 +4084,7 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_waits_for_scheduled_tasks_to_exit() {
-        let client_config = ClientConfig {
-            namesrv_addr: None,
-            ..Default::default()
-        };
-        let instance = test_instance(client_config, "scheduled-shutdown-test");
+        let instance = test_instance_without_namesrv_addr("scheduled-shutdown-test");
         instance.set_service_state(ServiceState::Running);
         assert!(instance.connection_event_task_count() > 0);
         instance
@@ -4135,11 +4108,7 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_before_start_stops_connection_event_listener() {
-        let client_config = ClientConfig {
-            namesrv_addr: None,
-            ..Default::default()
-        };
-        let instance = test_instance(client_config, "pre-start-shutdown-test");
+        let instance = test_instance_without_namesrv_addr("pre-start-shutdown-test");
 
         assert_eq!(instance.service_state(), ServiceState::CreateJust);
         assert!(instance.connection_event_task_count() > 0);
@@ -4171,11 +4140,7 @@ mod tests {
 
     #[test]
     fn periodic_route_refresh_batches_large_topic_sets() {
-        let client_config = ClientConfig {
-            namesrv_addr: None,
-            ..Default::default()
-        };
-        let instance = test_instance(client_config, "route-refresh-batch-test");
+        let instance = test_instance_without_namesrv_addr("route-refresh-batch-test");
         let topics = route_refresh_probe_topics(1_000);
 
         let (first_batch, first_skipped) = instance.select_periodic_route_refresh_batch(&topics);
@@ -4219,11 +4184,7 @@ mod tests {
 
     #[tokio::test]
     async fn route_update_applies_producer_and_consumer_views_outside_commit_lock() {
-        let client_config = ClientConfig {
-            namesrv_addr: None,
-            ..Default::default()
-        };
-        let instance = test_instance(client_config, "route-refresh-apply-test");
+        let instance = test_instance_without_namesrv_addr("route-refresh-apply-test");
         let topic = CheetahString::from_static_str("route-refresh-topic");
 
         let producer = Arc::new(DefaultMQProducerImpl::new(
@@ -4341,11 +4302,7 @@ mod tests {
 
     #[tokio::test]
     async fn heartbeat_route_index_updates_on_route_refresh() {
-        let client_config = ClientConfig {
-            namesrv_addr: None,
-            ..Default::default()
-        };
-        let instance = test_instance(client_config, "heartbeat-route-index-test");
+        let instance = test_instance_without_namesrv_addr("heartbeat-route-index-test");
         let topic = CheetahString::from_static_str("heartbeat-route-index-topic");
         let mut first_route = heartbeat_route_with_addr("broker-a", "127.0.0.1:10911");
         let mut second_route = heartbeat_route_with_addr("broker-b", "127.0.0.2:10911");
@@ -4365,11 +4322,7 @@ mod tests {
 
     #[tokio::test]
     async fn heartbeat_route_index_keeps_shared_broker_ref_counts() {
-        let client_config = ClientConfig {
-            namesrv_addr: None,
-            ..Default::default()
-        };
-        let instance = test_instance(client_config, "heartbeat-route-refcount-test");
+        let instance = test_instance_without_namesrv_addr("heartbeat-route-refcount-test");
         let topic_a = CheetahString::from_static_str("heartbeat-route-refcount-a");
         let topic_b = CheetahString::from_static_str("heartbeat-route-refcount-b");
         let mut shared_a = heartbeat_route_with_addr("broker-shared", "127.0.0.9:10911");
@@ -4396,11 +4349,7 @@ mod tests {
 
     #[tokio::test]
     async fn heartbeat_clean_offline_broker_removes_addr_without_dirty_route_index() {
-        let client_config = ClientConfig {
-            namesrv_addr: None,
-            ..Default::default()
-        };
-        let instance = test_instance(client_config, "heartbeat-clean-index-test");
+        let instance = test_instance_without_namesrv_addr("heartbeat-clean-index-test");
         let broker_name = CheetahString::from_static_str("heartbeat-offline-broker");
         let broker_addr = CheetahString::from_static_str("127.0.0.12:10911");
         let mut broker_addrs = HashMap::new();
@@ -4436,11 +4385,7 @@ mod tests {
 
     #[tokio::test]
     async fn channel_active_without_matching_broker_is_safe() {
-        let client_config = ClientConfig {
-            namesrv_addr: None,
-            ..Default::default()
-        };
-        let instance = test_instance(client_config, "channel-event-test");
+        let instance = test_instance_without_namesrv_addr("channel-event-test");
 
         instance.on_channel_active("127.0.0.1:10911").await;
     }
@@ -4518,22 +4463,14 @@ mod tests {
 
     #[tokio::test]
     async fn rebalance_immediately_alias_matches_existing_wakeup_path() {
-        let client_config = ClientConfig {
-            namesrv_addr: None,
-            ..Default::default()
-        };
-        let instance = test_instance(client_config, "rebalance-alias-test");
+        let instance = test_instance_without_namesrv_addr("rebalance-alias-test");
 
         instance.rebalance_immediately();
     }
 
     #[tokio::test]
     async fn parse_offset_table_from_broker_removes_namespace_like_java() {
-        let client_config = ClientConfig {
-            namesrv_addr: None,
-            ..Default::default()
-        };
-        let instance = test_instance(client_config, "parse-offset-test");
+        let instance = test_instance_without_namesrv_addr("parse-offset-test");
         let mut offsets = HashMap::new();
         offsets.insert(MessageQueue::from_parts("ns%topic-a", "broker-a", 0), 42);
 
@@ -4548,11 +4485,7 @@ mod tests {
 
     #[tokio::test]
     async fn find_broker_address_in_admin_returns_any_known_broker_like_java() {
-        let client_config = ClientConfig {
-            namesrv_addr: None,
-            ..Default::default()
-        };
-        let instance = test_instance(client_config, "admin-broker-test");
+        let instance = test_instance_without_namesrv_addr("admin-broker-test");
         let broker_name = CheetahString::from_static_str("broker-a");
         let broker_addr = CheetahString::from_static_str("127.0.0.1:10912");
         let mut addrs = HashMap::new();
@@ -4574,11 +4507,7 @@ mod tests {
 
     #[tokio::test]
     async fn query_topic_route_data_returns_cached_route_before_nameserver_lookup() {
-        let client_config = ClientConfig {
-            namesrv_addr: None,
-            ..Default::default()
-        };
-        let instance = test_instance(client_config, "query-route-test");
+        let instance = test_instance_without_namesrv_addr("query-route-test");
         let topic = CheetahString::from_static_str("topic-a");
         let route = TopicRouteData {
             order_topic_conf: Some(CheetahString::from_static_str("broker-a:1")),

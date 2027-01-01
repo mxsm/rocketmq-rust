@@ -95,18 +95,89 @@ fn properties_decoder_rejects_a_length_extending_into_the_following_frame() {
 
 #[test]
 fn index_timestamp_reads_one_record_without_validating_property_text() {
-    use rocketmq_protocol::message::frame::frame_store_timestamp;
+    use rocketmq_protocol::message::frame::{frame_store_timestamp, parse_frame};
 
     let record = message_frame(MESSAGE_MAGIC_CODE, 0, 0, b"body", b"topic", b"key\x01\xff\x02");
     assert_eq!(frame_store_timestamp(&record).unwrap(), 19);
+    let valid = Bytes::from(frozen_message_frame().to_vec());
+    let view = FrameView::parse(&valid).unwrap();
+    assert_eq!(parse_frame(&valid).unwrap(), (view.layout().clone(), *view.meta()));
+    assert_eq!(parse_frame(&record).unwrap().1.store_timestamp, 19);
+    assert!(parse_frame(&record[..record.len() - 1]).is_err());
     assert!(frame_store_timestamp(&record[..record.len() - 1]).is_err());
     let joined = [record.as_ref(), record.as_ref()].concat();
+    assert!(parse_frame(&joined).is_err());
     assert!(frame_store_timestamp(&joined).is_err());
     let bad_topic = message_frame(MESSAGE_MAGIC_CODE_V2, 0, 0, b"", b"\xff", b"");
     assert!(matches!(
         frame_store_timestamp(&bad_topic),
         Err(FrameError::InvalidUtf8("topic"))
     ));
+}
+
+#[test]
+fn index_frame_matches_full_parse_and_rejects_every_invalid_record() {
+    use rocketmq_protocol::message::frame::{parse_frame, parse_index_frame};
+
+    let valid = Bytes::from(frozen_message_frame().to_vec());
+    let (layout, meta) = parse_frame(&valid).unwrap();
+    let index = parse_index_frame(&valid).unwrap();
+    assert_eq!(
+        (
+            index.store_size,
+            index.commit_log_offset,
+            index.store_timestamp,
+            index.properties
+        ),
+        (
+            meta.store_size,
+            meta.commit_log_offset,
+            meta.store_timestamp,
+            layout.properties
+        )
+    );
+    for record in [
+        message_frame(MESSAGE_MAGIC_CODE_V2, 0, 0, b"body", &[b't'; 300], b"key\x01\xff\x02"),
+        message_frame(MESSAGE_MAGIC_CODE, 0, 0, b"body", b"topic", b""),
+    ] {
+        let (layout, meta) = parse_frame(&record).unwrap();
+        let index = parse_index_frame(&record).unwrap();
+        assert_eq!(
+            (
+                index.store_size,
+                index.commit_log_offset,
+                index.store_timestamp,
+                index.properties
+            ),
+            (
+                meta.store_size,
+                meta.commit_log_offset,
+                meta.store_timestamp,
+                layout.properties
+            )
+        );
+    }
+    let mut cases = vec![
+        valid[..valid.len() - 1].to_vec(),
+        Bytes::from([valid.as_ref(), valid.as_ref()].concat()).to_vec(),
+    ];
+    for (at, value) in [(52, 65_536_i32), (68, -1_i32)] {
+        let mut bad = valid.to_vec();
+        bad[at..at + 4].copy_from_slice(&value.to_be_bytes());
+        cases.push(bad);
+    }
+    let mut bad_props = valid.to_vec();
+    let length_offset = bad_props.len() - b"k\x01value\x02".len() - 2;
+    let len = i16::from_be_bytes([bad_props[length_offset], bad_props[length_offset + 1]]);
+    bad_props[length_offset..length_offset + 2].copy_from_slice(&(len + 1).to_be_bytes());
+    cases.push(bad_props);
+    let mut bad_magic = valid.to_vec();
+    bad_magic[4..8].copy_from_slice(&0x1234_i32.to_be_bytes());
+    cases.push(bad_magic);
+    for case in cases {
+        assert!(parse_frame(&case).is_err());
+        assert!(parse_index_frame(&case).is_err());
+    }
 }
 
 #[test]

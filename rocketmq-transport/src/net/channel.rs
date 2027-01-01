@@ -269,7 +269,8 @@ impl Channel {
     ///
     /// # Errors
     ///
-    /// Returns a deadline, frame-encoding, unsupported embedded-channel, or socket-write error.
+    /// Returns an error if the deadline expires, frame encoding or writer admission
+    /// fails, or a file read or socket write fails.
     pub async fn send_file_region_command(
         &self,
         command_without_body: RemotingCommand,
@@ -463,7 +464,7 @@ type ChannelMessage = (
 ///
 /// - **Connection**: Low-level TCP I/O
 /// - **Send Queue**: Queued channels only. Async message queueing to decouple caller from I/O backpressure
-/// - **Response Table**: Tracks pending request-response pairs (opaque ID → future)
+/// - **Response Table**: Tracks pending requests by connection owner and opaque ID.
 ///
 /// ## Threading Model
 ///
@@ -482,15 +483,9 @@ type ChannelMessage = (
 ///    requests for the session owner, if present.
 pub struct ChannelInner {
     // === Message Queue ===
-    /// Sender half of the high-performance message queue channel.
-    ///
-    /// Uses `flume` instead of `tokio::mpsc` for:
-    /// - 40-60% better throughput (lock-free for most operations)
-    /// - Lower latency under contention
-    /// - Better backpressure handling
-    ///
-    /// Callers use this to enqueue commands for asynchronous sending.
-    /// The receive half is owned by the background `handle_send` task.
+    /// Optional sender for the bounded queue consumed by `handle_send`.
+    /// Queued sends clone the sender under the mutex. Closing the channel removes
+    /// the sender from this slot. Direct network sends bypass the queue.
     outbound_queue_tx: parking_lot::Mutex<Option<Sender<ChannelMessage>>>,
 
     // === I/O Transport ===
@@ -501,9 +496,10 @@ pub struct ChannelInner {
     connection_state: ConnectionStateHandle,
 
     // === Response Tracking ===
-    /// Map of pending request opaque IDs to their response futures.
+    /// Tracks pending requests for connection owners sharing the table.
     ///
-    /// - **Key**: Request opaque ID (unique per request)
+    /// - **Key**: The connection owner ID and the request opaque ID. Different
+    ///   owners can use the same opaque ID.
     /// - **Value**: owned pending completion and its resource reservation
     ///
     /// The caller registers a pending request for the connection owner and
@@ -1025,8 +1021,8 @@ impl ChannelInner {
     ///
     /// # Returns
     ///
-    /// - `true`: Connection is operational
-    /// - `false`: Connection has failed, channel should be discarded
+    /// - `true` if the last published state is `Healthy`. This check performs no I/O.
+    /// - `false` for `Degraded` or `Closed`, including an explicit channel close.
     #[inline]
     pub fn is_healthy(&self) -> bool {
         self.connection_state.is_healthy()

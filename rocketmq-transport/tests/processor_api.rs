@@ -163,9 +163,12 @@ fn assert_error_contract<T: std::error::Error>() {}
 
 fn assert_debug_contract<T: std::fmt::Debug>() {}
 
-fn assert_embedded_dispatch_contract(outcome: Option<EmbeddedDispatchResult>, error: Option<TransportError>) {
-    if let Some(outcome) = outcome {
-        match outcome {
+fn assert_embedded_dispatch_contract(
+    maybe_dispatch_result: Option<EmbeddedDispatchResult>,
+    error: Option<TransportError>,
+) {
+    if let Some(dispatch_result) = maybe_dispatch_result {
+        match dispatch_result {
             EmbeddedDispatchResult::Reply(plan) => assert_remoting_response_contract(Some(plan)),
             EmbeddedDispatchResult::OneWay { request_id } | EmbeddedDispatchResult::Deferred { request_id } => {
                 let _: RequestId = request_id;
@@ -271,7 +274,7 @@ fn assert_deferred_registry_contract<R, E, F>(
     id: Option<DeferredId>,
     parts: Option<DeferredParts>,
     request: Option<DeferredRequest<R>>,
-    outcome: Option<DeferredRegistrationResult<R, E, F>>,
+    maybe_registration_result: Option<DeferredRegistrationResult<R, E, F>>,
 ) where
     R: Send + 'static,
     E: std::error::Error + Send + Sync + 'static,
@@ -294,8 +297,8 @@ fn assert_deferred_registry_contract<R, E, F>(
         let _: &mut R = request.resume_mut();
         let _: (R, DeferredParts) = request.into_resume_and_parts();
     }
-    if let Some(outcome) = outcome {
-        match outcome {
+    if let Some(registration_result) = maybe_registration_result {
+        match registration_result {
             DeferredRegistrationResult::Registered(registration) => {
                 let _: DeferredId = registration.deferred_id();
                 let _: RequestId = registration.request_id();
@@ -532,14 +535,14 @@ fn api_exposes_only_remoting_response_metadata_and_file_region_construction_dtos
 }
 
 #[test]
-fn api_exposes_the_affine_embedded_outcome_and_redacted_error_facades() {
+fn api_exposes_embedded_dispatch_result_and_transport_error() {
     assert_debug_contract::<EmbeddedDispatchResult>();
     assert_error_contract::<TransportError>();
     assert_embedded_dispatch_contract(None, None);
 }
 
 #[test]
-fn api_exposes_exactly_three_exhaustive_affine_handler_outcomes() {
+fn api_exposes_reply_deferred_and_no_reply_actions() {
     assert_debug_contract::<ResponseAction>();
     assert_debug_contract::<DeferredRegistration>();
     assert_debug_contract::<ProtocolNoResponse>();

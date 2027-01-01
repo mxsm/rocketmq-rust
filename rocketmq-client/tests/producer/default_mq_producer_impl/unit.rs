@@ -62,6 +62,7 @@ struct ProducerRoutePreparationProcessor {
     topics: std::sync::Mutex<Vec<CheetahString>>,
     primary_sends: AtomicUsize,
     send_requests: std::sync::Mutex<Vec<RemotingCommand>>,
+    end_transaction_topics: std::sync::Mutex<Vec<CheetahString>>,
     batch_ack_gate: std::sync::Mutex<Option<Arc<BatchAckGate>>>,
 }
 
@@ -79,6 +80,20 @@ impl rocketmq_transport::test_support::SessionProcessor for ProducerRoutePrepara
         Box<dyn std::future::Future<Output = Result<RemotingCommand, rocketmq_error::SharedError>> + Send + '_>,
     > {
         Box::pin(async move {
+            if request.code() == rocketmq_protocol::code::request_code::RequestCode::EndTransaction.to_i32() {
+                let header = request.decode_command_custom_header::<
+                    rocketmq_protocol::protocol::header::end_transaction_request_header::EndTransactionRequestHeader,
+                >()?;
+                self.end_transaction_topics.lock().unwrap().push(header.topic);
+                return Ok(RemotingCommand::create_success_response_command().set_opaque(request.opaque()));
+            }
+            if matches!(
+                request.code(),
+                code if code == rocketmq_protocol::code::request_code::RequestCode::UnregisterClient.to_i32()
+                    || code == rocketmq_protocol::code::request_code::RequestCode::HeartBeat.to_i32()
+            ) {
+                return Ok(RemotingCommand::create_success_response_command().set_opaque(request.opaque()));
+            }
             if request.code() != rocketmq_protocol::code::request_code::RequestCode::GetRouteinfoByTopic.to_i32() {
                 self.primary_sends.fetch_add(1, Ordering::SeqCst);
                 let gate = self.batch_ack_gate.lock().unwrap().clone();
@@ -310,26 +325,35 @@ async fn running_is_published_only_after_async_start_initialization() {
     assert_eq!(producer.service_state(), ServiceState::Running);
 }
 
-#[test]
-fn request_cause_from_error_uses_typed_error() {
+#[tokio::test]
+async fn request_preserves_the_send_failure_before_and_after_the_deadline() {
+    let producer = running_producer_without_client();
+    let holder = &producer.request_future_holder;
     let source = ClientError::from_shared(Arc::new(rocketmq_error::Error::caused_by(
         &rocketmq_error::TRANSPORT_CONNECTION_FAILED,
         std::io::Error::other("send failed"),
     )));
-    let error = DefaultMQProducerImpl::request_cause_from_error(&source);
+    for elapsed in [2_999, 3_000, 3_001] {
+        let future = Arc::new(RequestResponseFuture::new("id".into(), 3_000, None));
+        holder.put_request("id".into(), future.clone()).await;
+        DefaultMQProducerImpl::request_send_callback(future.clone()).on_exception(&source);
 
-    assert_error(&error, &rocketmq_error::PROTOCOL_RESPONSE_FAILED);
-    assert_context_field(
-        &error,
-        "operation",
-        rocketmq_error::ViewValueRef::Text("request_response_callback"),
-    );
-    let retained = error.source_ref::<ClientError>().expect("retained client error");
-    assert!(Arc::ptr_eq(source.shared_error(), retained.shared_error()));
-    assert_eq!(
-        error.source_ref::<std::io::Error>().expect("retained I/O cause").kind(),
-        std::io::ErrorKind::Other
-    );
+        let error = producer.finish_request(&future, Ok(None), elapsed).await.unwrap_err();
+        assert!(holder.get_request("id").await.is_none());
+
+        assert_error(&error, &rocketmq_error::PROTOCOL_RESPONSE_FAILED);
+        assert_context_field(
+            &error,
+            "operation",
+            rocketmq_error::ViewValueRef::Text("request_response_callback"),
+        );
+        let retained = error.source_ref::<ClientError>().expect("retained client error");
+        assert!(Arc::ptr_eq(source.shared_error(), retained.shared_error()));
+        assert_eq!(
+            error.source_ref::<std::io::Error>().expect("retained I/O cause").kind(),
+            std::io::ErrorKind::Other
+        );
+    }
 }
 
 #[test]
@@ -1384,17 +1408,22 @@ fn async_remaining_timeout_requires_positive_budget_like_java() {
     assert_eq!(DefaultMQProducerImpl::remaining_async_timeout(3_000, 3_001), None);
 }
 
-#[test]
-fn request_remaining_timeout_returns_typed_error_instead_of_underflow() {
-    assert_eq!(
-        DefaultMQProducerImpl::remaining_request_timeout(3_000, 2_999).expect("one ms remains"),
-        1
-    );
+#[tokio::test]
+async fn request_at_deadline_returns_a_buffered_reply_or_a_typed_timeout_and_cleans_up() {
+    let producer = running_producer_without_client();
+    let holder = &producer.request_future_holder;
+    let reply = Arc::new(RequestResponseFuture::new("reply".into(), 3_000, None));
+    holder.put_request("reply".into(), reply.clone()).await;
+    reply.set_response_msg(Box::new(StoredMessage::default()));
+    producer.finish_request(&reply, Ok(None), 3_000).await.unwrap();
+    assert!(holder.get_request("reply").await.is_none());
 
     for elapsed in [3_000, 3_001] {
-        let error = DefaultMQProducerImpl::remaining_request_timeout(3_000, elapsed)
-            .expect_err("exhausted request budget should be a typed timeout");
+        let missing = Arc::new(RequestResponseFuture::new("missing".into(), 3_000, None));
+        holder.put_request("missing".into(), missing.clone()).await;
+        let error = producer.finish_request(&missing, Ok(None), elapsed).await.unwrap_err();
         assert!(error.is(&rocketmq_error::CORE_OPERATION_TIMED_OUT));
+        assert!(holder.get_request("missing").await.is_none());
     }
 }
 
@@ -1541,6 +1570,65 @@ async fn async_send_with_callback_reports_kernel_error_to_callback() {
         .error_message()
         .unwrap()
         .contains("MQClientInstance is not available"));
+}
+
+async fn rejected_selector_send_error(message: Message) -> ClientError {
+    let producer = DefaultMQProducer::builder(test_runtime())
+        .producer_group("selector-errors")
+        .build();
+    let inner = producer.default_mq_producer_impl().unwrap();
+    inner.store_state(ProducerState::Running, Ordering::SeqCst);
+    inner.set_service_state(ServiceState::Running);
+    let client = test_client_instance(ClientConfig::default(), "selector-errors-client");
+    inner.client_instance.set(Arc::downgrade(&client)).unwrap();
+    inner.topic_publish_info_table.insert(
+        "TopicTest".into(),
+        Arc::new(TopicPublishInfo {
+            have_topic_router_info: true,
+            message_queue_list: vec![MessageQueue::from_parts("TopicTest", "broker-a", 0)],
+            ..Default::default()
+        }),
+    );
+
+    // Closing the last callback drops the only sender, so a missing or duplicate notification is observable.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let callback: ArcSendCallback = Arc::new(move |result: Option<&SendResult>, error: Option<&ClientError>| {
+        tx.send((result.is_some(), error.cloned())).unwrap();
+    });
+    producer
+        .send_with_selector_callback_timeout(message, |_, _, _| None, (), Some(callback), 3_000)
+        .await
+        .expect("selector send should be admitted");
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (success, error) = rx.recv().await.expect("accepted send dropped its callback");
+        assert!(!success);
+        assert!(rx.recv().await.is_none(), "one completion per send");
+        error.expect("the callback should receive the original send error")
+    })
+    .await
+    .expect("selector send should complete")
+}
+
+#[tokio::test]
+async fn async_selector_send_reports_validation_failure_once() {
+    let message = Message::builder().topic("TopicTest").empty_body().build_unchecked();
+    let error = rejected_selector_send_error(message).await;
+    let detail = client_exception(&error).error_message().unwrap();
+    assert!(detail.contains("message body is null") || detail.contains("message body length is zero"));
+}
+
+#[tokio::test]
+async fn async_selector_send_reports_no_selected_queue_once() {
+    let message = Message::builder()
+        .topic("TopicTest")
+        .body_slice(b"selector")
+        .build_unchecked();
+    let error = rejected_selector_send_error(message).await;
+    assert_eq!(
+        client_exception(&error).error_message(),
+        Some("select message queue return null.")
+    );
 }
 
 #[tokio::test]

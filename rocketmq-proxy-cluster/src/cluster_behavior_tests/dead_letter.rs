@@ -56,18 +56,14 @@ async fn forward(
     client: &Arc<ScriptedClientIo>,
     request: ForwardMessageToDeadLetterQueueRequest,
 ) -> ProxyResult<ForwardMessageToDeadLetterQueuePlan> {
-    let mut state = ClusterWorkerState::new();
-    state.client = Some(client.clone());
-    forward_message_to_dead_letter_queue_inner(&ClusterConfig::default(), &mut state, request, None).await
+    forward_message_to_dead_letter_queue_inner(&ClusterConfig::default(), client.as_ref(), request, None).await
 }
 
 #[tokio::test]
 async fn public_receive_id_is_resolved_from_the_exact_receipt_message_before_explicit_dlq() {
     for requested_id in [CLIENT_ID, BROKER_ID] {
         let client = client_with_message(Some(original_message()));
-        let mut state = ClusterWorkerState::new();
-        state.client = Some(client.clone());
-        forward_message_to_dead_letter_queue_inner(&ClusterConfig::default(), &mut state, request(requested_id), None)
+        forward(&client, request(requested_id))
             .await
             .expect("public and legacy IDs must refer to the same exact receipt source");
         assert_eq!(client.pull_calls.load(Ordering::Acquire), 1);
@@ -118,16 +114,7 @@ async fn missing_or_foreign_receipt_source_never_writes_a_dead_letter_message() 
         Some(wrong_storage_identity),
     ] {
         let client = client_with_message(message);
-        let mut state = ClusterWorkerState::new();
-        state.client = Some(client.clone());
-        assert!(forward_message_to_dead_letter_queue_inner(
-            &ClusterConfig::default(),
-            &mut state,
-            request(CLIENT_ID),
-            None
-        )
-        .await
-        .is_err());
+        assert!(forward(&client, request(CLIENT_ID)).await.is_err());
         assert_eq!(client.pull_calls.load(Ordering::Acquire), 1);
         assert!(client.send_back_messages.lock().unwrap().is_empty());
     }
@@ -140,11 +127,9 @@ async fn receipt_source_read_cannot_extend_the_original_deadline_or_start_a_late
     scripted.push_pull(PullResponse::new(PullStatus::Found, 8, 0, 8, vec![original_message()]));
     scripted.send_backs.lock().unwrap().push_back(Ok(()));
     let client = Arc::new(scripted);
-    let mut state = ClusterWorkerState::new();
-    state.client = Some(client.clone());
     assert!(forward_message_to_dead_letter_queue_inner(
         &ClusterConfig::default(),
-        &mut state,
+        client.as_ref(),
         request(CLIENT_ID),
         Some(Duration::from_millis(100)),
     )
@@ -256,11 +241,19 @@ fn client_popping_an_undecodable_record() -> Arc<ScriptedClientIo> {
 }
 
 async fn receive(client: &Arc<ScriptedClientIo>, deadline: Option<Duration>) -> Vec<i64> {
-    let mut state = ClusterWorkerState::new();
-    state.client = Some(client.clone());
-    let plan = receive_message_inner(&ClusterConfig::default(), &mut state, receive_request(), deadline)
-        .await
-        .expect("an undecodable record must not fail the receive");
+    let broker = BrokerTarget {
+        broker_name: "broker-a".into(),
+        broker_addr: "127.0.0.1:10911".into(),
+    };
+    let plan = receive_message_inner(
+        &ClusterConfig::default(),
+        client.as_ref(),
+        receive_request(),
+        broker,
+        deadline,
+    )
+    .await
+    .expect("an undecodable record must not fail the receive");
     assert!(plan.status.is_ok());
     plan.messages
         .iter()

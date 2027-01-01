@@ -737,11 +737,14 @@ impl BrokerRuntime {
         );
 
         //QueryMessageProcessor
-        let query_message_processor = Arc::new(QueryMessageProcessor::new_with_factory(
-            self.composition.state.message_store_config().default_query_max_num,
-            QueryMessageStoreCapability::new(&self.composition.data_plane.escape_bridge_owner),
-            self.composition.state.command_factory(),
-        ));
+        let query_message_processor = Arc::new(
+            QueryMessageProcessor::new_with_factory(
+                self.composition.state.message_store_config().default_query_max_num,
+                QueryMessageStoreCapability::new(&self.composition.data_plane.escape_bridge_owner),
+                self.composition.state.command_factory(),
+            )
+            .with_auth_runtime(self.composition.request_pipeline.auth_runtime.clone()),
+        );
         broker_request_processor.register_processor(
             RequestCode::QueryMessage as i32,
             BrokerProcessorType::QueryMessage(query_message_processor.clone()),

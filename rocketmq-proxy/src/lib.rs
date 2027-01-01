@@ -93,6 +93,7 @@ pub use observability::ProxyRpcMetricsSnapshot;
 pub use processor::AckMessagePlan;
 pub use processor::AckMessageRequest;
 pub use processor::AckMessageResultEntry;
+pub use processor::AssignmentSource;
 pub use processor::ChangeInvisibleDurationPlan;
 pub use processor::ChangeInvisibleDurationRequest;
 pub use processor::ConsumerFilterExpression;

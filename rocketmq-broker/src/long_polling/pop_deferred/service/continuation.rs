@@ -22,6 +22,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use cheetah_string::CheetahString;
+use rocketmq_runtime::common::time_utils::current_millis;
 
 use crate::long_polling::pending_arrival_latch::PendingArrivalValue;
 use crate::long_polling::pop_deferred::index::PopArrivalView;
@@ -90,6 +91,8 @@ impl PopPendingArrivalKey {
 
 pub(crate) struct PopPendingArrival {
     arrival: OwnedPopArrival,
+    /// The only group that is told, or `None` for every group that waits.
+    consumer_group: Option<CheetahString>,
     cursor: PopFanoutCursor,
     retained_bytes: usize,
 }
@@ -119,9 +122,26 @@ impl PopPendingArrival {
         )?;
         Ok(Self {
             arrival,
+            consumer_group: None,
             cursor,
             retained_bytes,
         })
+    }
+
+    /// Messages of the queue that are already stored, for one group.
+    pub(super) fn backlog(
+        topic: &CheetahString,
+        queue_id: i32,
+        consumer_group: &CheetahString,
+    ) -> Result<Self, PopContinuationError> {
+        let now = current_millis() as i64;
+        let mut pending = Self::new(topic, queue_id, None, now, None, None, PopFanoutCursor::new())?;
+        pending.retained_bytes = pending
+            .retained_bytes
+            .checked_add(allocation_bound(consumer_group.len())?)
+            .ok_or(PopContinuationError::SizeOverflow)?;
+        pending.consumer_group = Some(consumer_group.clone());
+        Ok(pending)
     }
 
     pub(crate) fn view<'a>(&'a self, consumer_group: &'a CheetahString) -> PopArrivalView<'a> {
@@ -129,6 +149,9 @@ impl PopPendingArrival {
     }
 
     pub(super) fn next_batch(&mut self, index: &PopCriteriaIndex, limit: NonZeroUsize) -> PopFanoutBatch {
+        if let Some(consumer_group) = &self.consumer_group {
+            return self.cursor.only(consumer_group);
+        }
         index.consumer_group_batch(&self.arrival.topic, self.arrival.queue_id, &mut self.cursor, limit)
     }
 }

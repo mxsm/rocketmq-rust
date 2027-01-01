@@ -461,7 +461,10 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
     /// Get number of the bytes that have been stored in commit log and not yet dispatched.
     fn dispatch_behind_bytes(&self) -> i64;
 
-    /// Flush the message store to persist all data.
+    /// Attempts to flush the CommitLog and returns the durable offset.
+    ///
+    /// On failure, the local file store logs the error and returns the current
+    /// flushed offset. Use [`Self::try_flush`] to receive the error.
     fn flush(&self) -> i64;
 
     /// Flush the message store without discarding the typed failure cause.
@@ -566,8 +569,8 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
         is_file_end: bool,
     ) -> Result<(), StoreError>;
 
-    /// Only used in rocksdb mode, because we build consumeQueue in batch
-    /// It will be triggered when batch dispatch is finished
+    /// Hook for the end of CommitLog dispatch. The local file store does no work
+    /// here. The RocksDB store delegates to the same no-op hook.
     fn finish_commit_log_dispatch(&self);
 
     /// Get the message store config
@@ -650,7 +653,11 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
         master_store_in_process: Arc<M>,
     );
 
-    /// Use FileChannel to get data
+    /// Appends `size` bytes from the CommitLog at `offset` to `byte_buffer`.
+    ///
+    /// The local file store returns `true` after copying the full range from
+    /// a mapped file. If the range is unavailable, it returns `false` and
+    /// leaves the buffer unchanged.
     fn get_data(&self, offset: i64, size: i32, byte_buffer: &mut BytesMut) -> bool;
 
     /// Set the number of alive replicas in group.

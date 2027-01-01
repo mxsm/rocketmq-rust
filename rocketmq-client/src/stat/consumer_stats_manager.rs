@@ -121,10 +121,10 @@ impl ConsumerStatsManager {
         }
     }
 
-    /// Starts background sampling tasks.
-    ///
-    /// Spawns three background tasks that advance the sliding-window snapshots used
-    /// by [`consume_status`](Self::consume_status):
+    /// Starts three sampling tasks unless task handles already exist. Each task
+    /// samples before its first sleep. [`consume_status`](Self::consume_status)
+    /// reads the minute and hour windows. The hourly task maintains a separate
+    /// day window.
     ///
     /// - every 10 s: `cs_list_minute` (drives per-minute stats)
     /// - every 10 min: `cs_list_hour` (drives per-hour stats)
@@ -138,68 +138,30 @@ impl ConsumerStatsManager {
 
         self.shutdown_signal.store(false, Ordering::Release);
 
-        // 10-second tick drives cs_list_minute on each StatsItem.
-        let sets_sec = [
-            self.topic_and_group_consume_ok_tps.clone(),
-            self.topic_and_group_consume_rt.clone(),
-            self.topic_and_group_consume_failed_tps.clone(),
-            self.topic_and_group_pull_tps.clone(),
-            self.topic_and_group_pull_rt.clone(),
-        ];
-        let shutdown_signal = self.shutdown_signal.clone();
-        let shutdown_notify = self.shutdown_notify.clone();
-        if let Some(task) = spawn_stats_task(
-            &self.service_context,
+        task_handles.extend(self.spawn_sampling_task(
             "rocketmq-client-consumer-stats-seconds",
-            async move {
-                loop {
-                    if shutdown_signal.load(Ordering::Acquire) {
-                        break;
-                    }
-                    for set in &sets_sec {
-                        set.sampling_in_seconds();
-                    }
-                    if !sleep_or_shutdown(&shutdown_signal, &shutdown_notify, Duration::from_secs(10)).await {
-                        break;
-                    }
-                }
-            },
-        ) {
-            task_handles.push(task);
-        }
-
-        // 10-minute tick drives cs_list_hour on each StatsItem.
-        let sets_min = [
-            self.topic_and_group_consume_ok_tps.clone(),
-            self.topic_and_group_consume_rt.clone(),
-            self.topic_and_group_consume_failed_tps.clone(),
-            self.topic_and_group_pull_tps.clone(),
-            self.topic_and_group_pull_rt.clone(),
-        ];
-        let shutdown_signal = self.shutdown_signal.clone();
-        let shutdown_notify = self.shutdown_notify.clone();
-        if let Some(task) = spawn_stats_task(
-            &self.service_context,
+            Duration::from_secs(10),
+            StatsItemSet::sampling_in_seconds,
+        ));
+        task_handles.extend(self.spawn_sampling_task(
             "rocketmq-client-consumer-stats-minutes",
-            async move {
-                loop {
-                    if shutdown_signal.load(Ordering::Acquire) {
-                        break;
-                    }
-                    for set in &sets_min {
-                        set.sampling_in_minutes();
-                    }
-                    if !sleep_or_shutdown(&shutdown_signal, &shutdown_notify, Duration::from_secs(10 * 60)).await {
-                        break;
-                    }
-                }
-            },
-        ) {
-            task_handles.push(task);
-        }
+            Duration::from_secs(10 * 60),
+            StatsItemSet::sampling_in_minutes,
+        ));
+        task_handles.extend(self.spawn_sampling_task(
+            "rocketmq-client-consumer-stats-hours",
+            Duration::from_secs(3600),
+            StatsItemSet::sampling_in_hours,
+        ));
+    }
 
-        // 1-hour tick drives cs_list_day on each StatsItem.
-        let sets_hour = [
+    fn spawn_sampling_task(
+        &self,
+        name: &'static str,
+        interval: Duration,
+        sample: fn(&StatsItemSet),
+    ) -> Option<ConsumerStatsTask> {
+        let sets = [
             self.topic_and_group_consume_ok_tps.clone(),
             self.topic_and_group_consume_rt.clone(),
             self.topic_and_group_consume_failed_tps.clone(),
@@ -208,25 +170,16 @@ impl ConsumerStatsManager {
         ];
         let shutdown_signal = self.shutdown_signal.clone();
         let shutdown_notify = self.shutdown_notify.clone();
-        if let Some(task) = spawn_stats_task(
-            &self.service_context,
-            "rocketmq-client-consumer-stats-hours",
-            async move {
-                loop {
-                    if shutdown_signal.load(Ordering::Acquire) {
-                        break;
-                    }
-                    for set in &sets_hour {
-                        set.sampling_in_hours();
-                    }
-                    if !sleep_or_shutdown(&shutdown_signal, &shutdown_notify, Duration::from_secs(3600)).await {
-                        break;
-                    }
+        spawn_stats_task(&self.service_context, name, async move {
+            while !shutdown_signal.load(Ordering::Acquire) {
+                for set in &sets {
+                    sample(set);
                 }
-            },
-        ) {
-            task_handles.push(task);
-        }
+                if !sleep_or_shutdown(&shutdown_signal, &shutdown_notify, interval).await {
+                    break;
+                }
+            }
+        })
     }
 
     /// Shuts down the stats manager.

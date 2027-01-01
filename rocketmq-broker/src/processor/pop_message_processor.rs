@@ -68,6 +68,7 @@ use tracing::warn;
 use crate::long_polling::pop_deferred::service::PopDeferredService;
 use crate::long_polling::pop_deferred::service::PopWakeupCompletion;
 use crate::offset::manager::consumer_offset_manager::ConsumerLagAdjustment;
+use crate::offset::manager::order_lock_timer::OrderQueue;
 #[cfg(feature = "rocksdb_store")]
 use crate::pop::profile_store::PopConsumerProfileStore;
 #[cfg(feature = "rocksdb_store")]
@@ -95,6 +96,7 @@ pub struct PopMessageProcessor<MS: BrokerReadWriteStore> {
     pop_deferred_service: OnceLock<Arc<PopDeferredService>>,
     pub(crate) embedded_arrivals: Arc<OnceLock<crate::long_polling::embedded_pop::EmbeddedPopArrivals>>,
     lag_refresh_producer: Mutex<Option<Arc<PopLagRefreshProducer>>>,
+    order_wakeups: Mutex<Option<TaskGroup>>,
     #[cfg(feature = "rocksdb_store")]
     profile_store: Option<Arc<PopConsumerProfileStore>>,
     lifecycle: AsyncMutex<()>,
@@ -218,6 +220,7 @@ impl<MS: BrokerReadWriteStore> PopMessageProcessor<MS> {
             pop_deferred_service: OnceLock::new(),
             embedded_arrivals: Arc::new(OnceLock::new()),
             lag_refresh_producer: Mutex::new(None),
+            order_wakeups: Mutex::new(None),
             #[cfg(feature = "rocksdb_store")]
             profile_store,
             lifecycle: AsyncMutex::new(()),
@@ -240,6 +243,68 @@ impl<MS: BrokerReadWriteStore> PopMessageProcessor<MS> {
         self.pop_deferred_service.get()
     }
 
+    /// Wakes one in-process POP of the group for messages that are already stored.
+    pub(crate) fn wake_embedded_pop(&self, topic: &CheetahString, queue_id: i32, group: &CheetahString) {
+        if let Some(arrivals) = self.embedded_arrivals.get() {
+            arrivals.backlog(topic, (queue_id >= 0).then_some(queue_id), group);
+        }
+    }
+
+    /// Wakes one POP of the group that waits on the network path, for messages that are already stored.
+    fn wake_deferred_pop(&self, topic: &CheetahString, queue_id: i32, group: &CheetahString) {
+        if let Some(service) = self.pop_deferred_service() {
+            service.wake_for_backlog(topic, queue_id, group);
+        }
+    }
+
+    /// Passes an ordered queue on to a waiting POP once its messages are visible again.
+    ///
+    /// No arrival and no acknowledgement announces them when their consumer is gone.
+    fn wake_ordered_pop(&self, queue: &OrderQueue) {
+        let OrderQueue { topic, group, queue_id } = queue;
+        let consumed = self.context.offsets.query_offset(group, topic, *queue_id);
+        let drained = self
+            .context
+            .store
+            .max_offset(topic, *queue_id)
+            .is_ok_and(|end| end <= consumed);
+        if !drained && !self.context.order.is_still_blocked(queue) {
+            self.wake_embedded_pop(topic, *queue_id, group);
+            self.wake_deferred_pop(topic, *queue_id, group);
+        }
+    }
+
+    fn start_order_wakeups(self: &Arc<Self>) {
+        let mut running = self.order_wakeups.lock();
+        let Some(timer) = self.context.order.lock_timer().filter(|_| running.is_none()) else {
+            return;
+        };
+        let task_group = self
+            .queue_lock_manager
+            .service_context
+            .component("rocketmq-broker.pop.order-wakeup")
+            .task_group()
+            .clone();
+        let cancelled = task_group.cancellation_token();
+        let processor = Arc::downgrade(self);
+        let wakeups = async move {
+            loop {
+                let queue = select! {
+                    _ = cancelled.cancelled() => return,
+                    queue = timer.due() => queue,
+                };
+                let Some(processor) = processor.upgrade() else {
+                    return;
+                };
+                processor.wake_ordered_pop(&queue);
+            }
+        };
+        match task_group.spawn_service("broker.pop.order-wakeup", wakeups) {
+            Ok(_) => *running = Some(task_group),
+            Err(error) => warn!(?error, "failed to start the wake-ups of ordered POPs"),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn pop_deferred_service_is_installed_for_test(&self) -> bool {
         self.pop_deferred_service.get().is_some()
@@ -249,10 +314,11 @@ impl<MS: BrokerReadWriteStore> PopMessageProcessor<MS> {
         self.context.policy.retry_policy(group)
     }
 
-    pub async fn start(&self) {
+    pub async fn start(self: &Arc<Self>) {
         let _lifecycle = self.lifecycle.lock().await;
         PopBufferMergeService::start(self.pop_buffer_merge_service.clone());
         self.queue_lock_manager.start();
+        self.start_order_wakeups();
     }
 
     pub(crate) async fn remove_consumer_profile(
@@ -459,10 +525,15 @@ where
             )
             .await;
         let is_order = request_header.order.unwrap_or(false);
-        if !self.queue_lock_manager().try_lock_with_key(lock_key.clone()).await {
+        // The lease releases the queue on every return, and when the request is dropped.
+        let Some(_queue_lock) = self.queue_lock_manager().try_acquire_with_key(lock_key.clone()).await else {
             // The queue is in use, and its backlog cannot be popped in order until that ends. Counting
-            // it would wake the waiting ordered POPs over and over; the ack notifies them instead.
+            // it would wake the waiting ordered POPs over and over; the ack notifies them instead, or
+            // the timer does when there is none.
             if is_order {
+                self.context
+                    .order
+                    .queue_in_use(topic, &request_header.consumer_group, queue_id);
                 return rest_num;
             }
             let max_offset = match self.context.store.max_offset(topic, queue_id) {
@@ -476,7 +547,7 @@ where
                 }
             };
             return max_offset - offset + rest_num;
-        }
+        };
         if self.is_pop_should_stop(topic, &request_header.consumer_group, queue_id) {
             let max_offset = match self.context.store.max_offset(topic, queue_id) {
                 Ok(offset) => offset,
@@ -489,7 +560,6 @@ where
                 }
             };
             let result = max_offset - offset + rest_num;
-            self.queue_lock_manager().unlock_with_key(lock_key.clone()).await;
             return result;
         }
         let offset = self
@@ -511,7 +581,6 @@ where
                 queue_id,
                 request_header.invisible_time,
             ) {
-                self.queue_lock_manager().unlock_with_key(lock_key.clone()).await;
                 return rest_num;
             }
             self.context
@@ -527,12 +596,10 @@ where
                         "Message store not initialized, topic={}, group={}",
                         topic, request_header.consumer_group
                     );
-                    self.queue_lock_manager().unlock_with_key(lock_key.clone()).await;
                     return rest_num;
                 }
             };
             let result = max_offset - offset + rest_num;
-            self.queue_lock_manager().unlock_with_key(lock_key.clone()).await;
             return result;
         }
         let get_message_result_inner = match self
@@ -554,7 +621,6 @@ where
                     "Message store not initialized, topic={}, group={}",
                     topic, request_header.consumer_group
                 );
-                self.queue_lock_manager().unlock_with_key(lock_key.clone()).await;
                 return rest_num;
             }
         };
@@ -649,7 +715,6 @@ where
                             queue_id,
                             "cannot encode POP retry response; leaving the checkpoint unchanged"
                         );
-                        self.queue_lock_manager().unlock_with_key(lock_key).await;
                         return atomic_rest_num.load(Ordering::Acquire) + i64::from(result_inner.message_count());
                     };
                     Some(buffers)
@@ -703,7 +768,6 @@ where
                         )
                         .await
                     {
-                        self.queue_lock_manager().unlock_with_key(lock_key).await;
                         return atomic_rest_num.load(Ordering::Acquire) + result_inner.message_count() as i64;
                     }
                     ExtraInfoUtil::build_start_offset_info(start_offset_info, topic, queue_id, final_offset);
@@ -724,6 +788,10 @@ where
                         );
                     }
                 } else if let Some(status) = result_inner.status() {
+                    if status == GetMessageStatus::NoMatchedMessage && result_inner.next_begin_offset() > final_offset {
+                        // Tells the caller that the filter skipped messages of this queue.
+                        get_message_result.set_status(Some(status));
+                    }
                     if matches!(
                         status,
                         GetMessageStatus::NoMatchedMessage
@@ -776,7 +844,6 @@ where
             }
         }
 
-        self.queue_lock_manager().unlock_with_key(lock_key).await;
         atomic_rest_num.load(Ordering::Acquire)
     }
 
@@ -889,21 +956,22 @@ where
         init_mode: i32,
         init: bool,
     ) -> i64 {
-        let mut offset;
         let policy = self.context.policy.snapshot();
-        if init_mode == ConsumeInitMode::MIN || topic.starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX) {
-            offset = self.context.store.min_offset(topic, queue_id).unwrap_or(0);
-        } else if policy.init_pop_offset_by_check_msg_in_mem
-            && self.context.store.min_offset(topic, queue_id).unwrap_or(0) <= 0
-            && self.context.store.check_in_mem(topic, queue_id).unwrap_or(false)
-        {
-            offset = 0;
+        let offset = if init_mode == ConsumeInitMode::MIN || topic.starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX) {
+            self.context.store.min_offset(topic, queue_id).unwrap_or(0)
         } else {
-            offset = self.context.store.max_offset(topic, queue_id).unwrap_or(1) - 1;
-            if offset < 0 {
-                offset = 0;
+            // Read before the in-memory check: messages that arrive in an empty queue after the
+            // check would otherwise move the start past the first of them.
+            let max_offset = self.context.store.max_offset(topic, queue_id).unwrap_or(0);
+            let starts_at_zero = policy.init_pop_offset_by_check_msg_in_mem
+                && self.context.store.min_offset(topic, queue_id).unwrap_or(0) <= 0
+                && self.context.store.check_in_mem(topic, queue_id).unwrap_or(false);
+            if starts_at_zero {
+                0
+            } else {
+                (max_offset - 1).max(0)
             }
-        }
+        };
 
         // whichever initMode
         if init {
@@ -1017,6 +1085,13 @@ where
 
     pub(crate) async fn shutdown_auxiliary(&self) {
         let _lifecycle = self.lifecycle.lock().await;
+        let order_wakeups = self.order_wakeups.lock().take();
+        if let Some(task_group) = order_wakeups {
+            let report = task_group.shutdown(QUEUE_LOCK_SHUTDOWN_TIMEOUT).await;
+            if !report.is_healthy() {
+                warn!(report = %report.to_json(), "the wake-ups of ordered POPs did not stop cleanly");
+            }
+        }
         self.pop_buffer_merge_service.shutdown();
         if let Err(error) = self
             .pop_buffer_merge_service
@@ -1485,13 +1560,69 @@ mod tests {
         runtime.finish_commit_log_readback_test().await;
     }
 
-    async fn pop_from_queue<MS: BrokerReadWriteStore>(
-        processor: &PopMessageProcessor<MS>,
-        topic: &CheetahString,
-        group: &CheetahString,
-        order: bool,
-    ) -> (GetMessageResult, i64, String) {
+    #[tokio::test]
+    async fn pop_across_queues_keeps_distinct_queue_and_start_offset_pairs() {
+        let topic = CheetahString::from_static_str("orders");
+        let group = CheetahString::from_static_str("group");
+        let mut runtime = BrokerRuntime::new_commit_log_readback_test("pop-queue-offset-pairs").await;
+        runtime.seed_pop_topic_and_group_for_test(&topic, &group);
+        runtime.start_message_store_for_test().await.unwrap();
+        let admin = runtime.admin_runtime_for_test();
+        // Both queues share the POP time. Concatenating the queue ID and start offset gives "123" for both.
+        let queues = [(1, 23), (12, 3)];
+        for (queue_id, offset) in queues {
+            for _ in 0..=offset {
+                let mut message = crate::test_support::append_message(topic.clone(), Bytes::from_static(b"body"));
+                message.metadata_mut().queue_id = queue_id;
+                assert!(admin.put_message(message).await.unwrap().is_ok());
+            }
+        }
+        runtime.reput_message_store_once_for_test().await;
+        let processor = runtime.pop_message_processor_for_test();
+        let mut expected_starts = String::new();
+        for (queue_id, offset) in queues {
+            processor
+                .context
+                .offsets
+                .commit_offset("test".into(), &group, &topic, queue_id, offset);
+            ExtraInfoUtil::build_start_offset_info(&mut expected_starts, &topic, queue_id, offset);
+        }
         let header = PopMessageRequestHeader {
+            queue_id: -1,
+            ..pop_header(&topic, &group, false)
+        };
+        let mut result = GetMessageResult::new();
+        let mut starts = String::new();
+        let remaining = processor
+            .pop_msg_from_topic(
+                &TopicConfig::with_queues("orders", 13, 13),
+                false,
+                &mut result,
+                &header,
+                0,
+                PopCallerHost::Retained(&"test".into()),
+                current_millis(),
+                None,
+                &mut starts,
+                &mut String::new(),
+                &mut String::new(),
+                0,
+                None,
+                0,
+            )
+            .await;
+        let delivered = result.message_count();
+        drop(result);
+        drop(processor);
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
+
+        assert_eq!(delivered, 2);
+        assert_eq!(remaining, 0);
+        assert_eq!(starts, expected_starts);
+    }
+    fn pop_header(topic: &CheetahString, group: &CheetahString, order: bool) -> PopMessageRequestHeader {
+        PopMessageRequestHeader {
             consumer_group: group.clone(),
             topic: topic.clone(),
             queue_id: 0,
@@ -1505,7 +1636,16 @@ mod tests {
             order: Some(order),
             attempt_id: None,
             topic_request_header: None,
-        };
+        }
+    }
+
+    async fn pop_from_queue<MS: BrokerReadWriteStore>(
+        processor: &PopMessageProcessor<MS>,
+        topic: &CheetahString,
+        group: &CheetahString,
+        order: bool,
+    ) -> (GetMessageResult, i64, String) {
+        let header = pop_header(topic, group, order);
         let mut result = GetMessageResult::new();
         let mut start_offset_info = String::new();
         let rest_num = processor

@@ -1,0 +1,13 @@
+6a15b581269c0e06d9508d284c84c05a8578ffa1b16db3e60ce837c97f684b97  org/apache/rocketmq/rocketmq-common/5.5.1/rocketmq-common-5.5.1.jar
+a8694e3cf7ea956de1c3a42638e59c4d676f16efb18b11a486f95bfa5b978121  org/apache/rocketmq/rocketmq-remoting/5.5.1/rocketmq-remoting-5.5.1.jar
+320a2f311f46401d84ad5dfe2ac146987c02b439852141ccb40540a289b25f91  org/apache/rocketmq/rocketmq-store/5.5.1/rocketmq-store-5.5.1.jar
+13e2c4540da6a3ecec1fb975ad4e75ceb5231b2ef5e2ffb860c7345bf35fb593  org/apache/rocketmq/rocketmq-tiered-store/5.5.1/rocketmq-tiered-store-5.5.1.jar
+6ebbefd23c89e5617577100585e2205fe6d91413f7fae7af75e4eb397b1ee895  io/github/aliyunmq/rocketmq-slf4j-api/1.0.1/rocketmq-slf4j-api-1.0.1.jar
+68ddcda65300ff8097ad1a096d7cd2fb06cef25193887cec3f2690e01bdbf421  org/slf4j/slf4j-api/2.0.3/slf4j-api-2.0.3.jar
+69e5c9fa35da7a51a5fd2099dfe56a2d8d32cf233e2f6d770e796146440263f4  org/apache/commons/commons-lang3/3.20.0/commons-lang3-3.20.0.jar
+53921f28dd5a352b1bed0e1cbcc54d013dc60ffebeae9b2b1e53eabef317e581  io/netty/netty-common/4.1.130.Final/netty-common-4.1.130.Final.jar
+00a522b67ea35cb7b4dd9cf27f85c6c58f5e306785aa045302e5f6b2d4944a87  io/netty/netty-buffer/4.1.130.Final/netty-buffer-4.1.130.Final.jar
+d9343b8a1fbefdd3fbf62efc335d051de0b0767844eea8722af9a9deeb78127e  com/alibaba/fastjson2/fastjson2/2.0.63/fastjson2-2.0.63.jar
+bd7fa227591fb8509677d0d1122cf95158f3b8a9f45653f58281d879f6dc48c5  com/google/guava/guava/32.0.1-jre/guava-32.0.1-jre.jar
+1f38af54e06c6e6f6dbf39ba2c052b952dea5dddb4871127b34639ddeb11bdbe  net/java/dev/jna/jna/4.2.2/jna-4.2.2.jar
+2482684fe34ee43ff05d9efe3c14e4c3cb2bc8c042f9d4d323047749f85204b3  org/rocksdb/rocksdbjni/8.4.4/rocksdbjni-8.4.4.jar

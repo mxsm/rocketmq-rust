@@ -125,8 +125,9 @@ pub trait SubscriptionControl: Send + Sync {
 
     /// Removes the subscription for the specified topic.
     ///
-    /// Messages for this topic will no longer be fetched after the next rebalance cycle.
-    /// This function does not block the calling thread.
+    /// The initialized default Lite Pull consumer cancels pull work for the
+    /// topic, removes its queue assignments and discards queued batches for
+    /// dropped queues before returning. Cleanup does not wait for a rebalance.
     ///
     /// # Arguments
     ///
@@ -307,8 +308,8 @@ pub trait AssignmentControl: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if the expression is blank, the consumer has already started, or
-    /// the subscription cannot be switched to manual assignment mode.
+    /// Returns an error if the tag expression is blank or invalid, the consumer has already
+    /// started, or the subscription cannot be switched to manual assignment mode.
     async fn set_sub_expression_for_assign(&self, topic: &str, sub_expression: &str) -> crate::ClientResult<()>;
 
     /// Seeks the fetch position of the specified [`MessageQueue`] to the given offset.
@@ -598,9 +599,10 @@ pub trait ConsumerOffsetControl: Send + Sync {
 
     /// Enables or disables automatic offset commit.
     ///
-    /// When auto-commit is enabled, offsets are committed periodically without explicit calls
-    /// to [`commit`] or [`commit_sync`]. When disabled, the caller is responsible for committing
-    /// offsets.
+    /// With auto-commit enabled, the default LitePull consumer checks the deadline
+    /// at the start of each poll and attempts to commit offsets when due. The interval
+    /// alone does not trigger a commit while polling is idle. With auto-commit
+    /// disabled, call [`commit`] or [`commit_sync`] explicitly.
     ///
     /// This function does not block the calling thread.
     ///

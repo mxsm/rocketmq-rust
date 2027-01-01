@@ -22,7 +22,6 @@ use crate::broker_error::BrokerResult as Result;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mix_all::MASTER_ID;
-use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
 use rocketmq_protocol::protocol::body::broker_body::broker_member_group::BrokerMemberGroup;
 use rocketmq_protocol::protocol::DataVersion;
 use rocketmq_runtime::task::service_task::ServiceTask;
@@ -262,31 +261,29 @@ where
         }
 
         match self.context.broker_outer_api.get_delay_offset(&broker_addr).await {
-            Ok(Some(delay_offset)) => {
-                match SerdeJsonUtils::from_json_str::<DelayOffsetSerializeWrapper>(delay_offset.as_str()) {
-                    Ok(delay_offset_wrapper) => {
-                        if let Some(schedule_message_service) = self.context.schedule.upgrade() {
-                            let local_version = schedule_message_service.get_data_version();
-                            if should_sync_from_peer(&local_version, delay_offset_wrapper.data_version()) {
-                                if let Err(e) = schedule_message_service
-                                    .sync_delay_offset_from_peer(delay_offset.as_str(), &delay_offset_wrapper)
-                                    .await
-                                {
-                                    error!("Sync reverse delay offset error, {}: {:?}", broker_addr, e);
-                                    success = false;
-                                }
+            Ok(Some(delay_offset)) => match DelayOffsetSerializeWrapper::decode_table(delay_offset.as_str()) {
+                Ok(delay_offset_wrapper) => {
+                    if let Some(schedule_message_service) = self.context.schedule.upgrade() {
+                        let local_version = schedule_message_service.get_data_version();
+                        if should_sync_from_peer(&local_version, delay_offset_wrapper.data_version()) {
+                            if let Err(e) = schedule_message_service
+                                .sync_delay_offset_from_peer(delay_offset.as_str(), &delay_offset_wrapper)
+                                .await
+                            {
+                                error!("Sync reverse delay offset error, {}: {:?}", broker_addr, e);
+                                success = false;
                             }
-                        } else {
-                            error!("ScheduleMessageService is unavailable during reverse metadata sync");
-                            success = false;
                         }
-                    }
-                    Err(e) => {
-                        error!("Decode reverse delay offset failed, {}: {:?}", broker_addr, e);
+                    } else {
+                        error!("ScheduleMessageService is unavailable during reverse metadata sync");
                         success = false;
                     }
                 }
-            }
+                Err(e) => {
+                    error!("Decode reverse delay offset failed, {}: {:?}", broker_addr, e);
+                    success = false;
+                }
+            },
             Ok(None) => {
                 warn!("GetDelayOffset return null, {}", broker_addr);
             }

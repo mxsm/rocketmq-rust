@@ -39,7 +39,15 @@ serde = []
 rocketmq-store-integration = []
 otel-metrics = ["rocketmq-observability/otel-metrics"]
 
+tiered-opendal = ["dep:opendal"]
+tiered-s3 = ["tiered-opendal", "opendal/services-s3", "opendal/http-transport-reqwest", "opendal/reqsign-rustcrypto", "dep:futures", "dep:rand", "dep:url"]
+
 [dependencies]
+opendal = { version = "=0.60.0", default-features = false, optional = true }
+sha2 = "0.11"
+url = { version = "2.5", optional = true }
+rand = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
 rocketmq-error = { workspace = true }
 rocketmq-model = { workspace = true }
 rocketmq-observability = { workspace = true }
@@ -78,3 +86,7 @@ required-features = ["serde"]
 name              = "tieredstore_dispatch_bench"
 harness           = false
 required-features = ["serde"]
+
+[[example]]
+name              = "tiered_object_inspect"
+required-features = ["tiered-s3"]

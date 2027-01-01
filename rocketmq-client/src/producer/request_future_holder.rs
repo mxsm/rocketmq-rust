@@ -140,9 +140,10 @@ impl RequestFutureHolder {
         }
 
         for rf in rf_list {
-            let cause = crate::ClientError::timeout("request_reply", rf.get_timeout_millis());
-            rf.set_cause(cause);
-            rf.execute_request_callback();
+            rf.record_timeout("request_reply", rf.get_timeout_millis());
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rf.execute_request_callback())).is_err() {
+                error!("Producer request timeout callback panicked");
+            }
         }
     }
 
@@ -474,12 +475,45 @@ mod tests {
         );
         let request = Arc::new(RequestResponseFuture::new("corr-timeout".into(), 0, Some(callback)));
 
+        let failed = Arc::new(RequestResponseFuture::new("failed".into(), 0, None));
+        failed.fail_send(crate::ClientError::response_process_failed(
+            "request_response_callback",
+            "send failed",
+        ));
+        holder.put_request("failed".into(), failed.clone()).await;
         holder.put_request("corr-timeout".to_string(), request).await;
         tokio::time::sleep(Duration::from_millis(1)).await;
         holder.scan_expired_request().await;
 
+        assert!(holder.get_request("failed").await.is_none());
+        assert!(failed
+            .get_cause()
+            .unwrap()
+            .is(&rocketmq_error::PROTOCOL_RESPONSE_FAILED));
         assert!(holder.get_request("corr-timeout").await.is_none());
         assert!(callback_called.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn scan_expired_request_continues_after_callback_panics() {
+        let holder = RequestFutureHolder::new(crate::runtime::test_service_context("request-future-holder-test"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        for id in ["first", "second"] {
+            let tx = tx.clone();
+            let callback: crate::producer::request_callback::RequestCallbackFn = Arc::new(move |_, _| {
+                tx.send(id).unwrap();
+                if id == "first" {
+                    panic!("request timeout callback panicked");
+                }
+            });
+            let request = Arc::new(RequestResponseFuture::new(id.into(), 0, Some(callback)));
+            holder.put_request(id.to_string(), request).await;
+        }
+
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        holder.scan_expired_request().await;
+
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["first", "second"]);
     }
 
     #[tokio::test]

@@ -500,7 +500,7 @@ impl Render for TopologyView {
         let gutter = page_gutter(window);
         let width = ShellLayout::for_window(window).content_width(window, cx);
         // The summary of the selection stays visible below the canvas in a usual window.
-        let height = (window.viewport_size().height - px(480.)).max(px(400.)).min(px(760.));
+        let height = (window.viewport_size().height - px(480.)).max(px(400.));
         let main = topology_panels::panel(cx)
             .child(self.render_view_header(cx))
             .child(

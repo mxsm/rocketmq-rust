@@ -545,8 +545,10 @@ impl PendingRequestTable {
         }
     }
 
-    /// Registers like [`Self::register_for_owner_with_bytes`], but a full table makes the call
-    /// wait for a pending request to release capacity, until `deadline`.
+    /// Registers like [`Self::register_for_owner_with_bytes`], waiting up to `deadline`
+    /// when a limit is reached. Count and byte limits wait for capacity to be released.
+    /// A rate-limited request also retries after a short interval because the rate
+    /// budget can refill without a request completing.
     ///
     /// A wait that reaches the deadline reports
     /// [`PendingRequestRegistrationResult::QueueSaturated`], the result an immediate rejection

@@ -1573,6 +1573,10 @@ impl<C> ClientSessionRegistry<C> {
         summary
     }
 
+    /// Returns the key under which the receipt is tracked, if it is tracked.
+    ///
+    /// Only a request without a message ID searches by its receipt handle. That search reads all
+    /// tracked receipts, and a client that renews its receipts itself has none here.
     fn resolve_receipt_handle_key(
         &self,
         client_id: &str,
@@ -1583,15 +1587,12 @@ impl<C> ClientSessionRegistry<C> {
     ) -> Option<ReceiptHandleKey> {
         let trimmed_message_id = message_id.trim();
         if !trimmed_message_id.is_empty() {
-            let key = ReceiptHandleKey::new(
-                client_id.to_owned(),
+            return Some(ReceiptHandleKey::new(
+                client_id,
                 group.clone(),
                 topic.clone(),
-                trimmed_message_id.to_owned(),
-            );
-            if self.receipt_handles.contains_key(&key) {
-                return Some(key);
-            }
+                trimmed_message_id,
+            ));
         }
 
         let receipt_handle = receipt_handle?;
@@ -2002,6 +2003,31 @@ mod tests {
             .expect("the current exact receipt remains removable");
         assert!(removed.cancellation.is_cancelled());
         assert_eq!(registry.receipt_renewal_metrics_snapshot().live, 0);
+    }
+
+    #[test]
+    fn a_receipt_of_another_message_id_is_not_searched_by_its_handle() {
+        let registry = ClientSessionRegistry::default();
+        registry.track_receipt_handle(tracked_handle("client-a", "msg-1", "handle-1"));
+        let group = ResourceIdentity::new("", "GroupA");
+        let topic = ResourceIdentity::new("", "TopicA");
+        let update = |message_id| {
+            let duration = Duration::from_secs(45);
+            registry.update_receipt_handle_matching(
+                "client-a", &group, &topic, message_id, "handle-1", "handle-2", duration,
+            )
+        };
+        let remove =
+            |message_id| registry.remove_receipt_handle_matching("client-a", &group, &topic, message_id, "handle-1");
+
+        assert!(remove("msg-2").is_none());
+        assert!(update("msg-2").is_none());
+        assert_eq!(registry.tracked_handle_count(), 1);
+
+        // A request that names no message is matched by its handle.
+        assert_eq!(update(" ").expect("the handle is tracked").message_id, "msg-1");
+        assert_eq!(remove("").expect("the handle is tracked").message_id, "msg-1");
+        assert_eq!(registry.tracked_handle_count(), 0);
     }
 
     #[test]

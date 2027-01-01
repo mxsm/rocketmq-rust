@@ -213,13 +213,13 @@ pub trait AuthorizationMetadataProvider: Sync {
 
     /// List ACLs with optional filtering.
     ///
-    /// This method supports filtering by subject name pattern and resource pattern.
-    /// Both filters are optional and use substring matching.
+    /// The local provider matches case-sensitive substrings of subject and
+    /// resource keys. Both filters are optional.
     ///
     /// # Arguments
     ///
-    /// * `subject_filter` - Optional subject name filter (substring match)
-    /// * `resource_filter` - Optional resource name filter (substring match)
+    /// * `subject_filter` - Substring of a subject key, such as `User:alice`.
+    /// * `resource_filter` - Substring of a resource key, such as `Topic:test`.
     ///
     /// # Returns
     ///
@@ -237,13 +237,13 @@ pub trait AuthorizationMetadataProvider: Sync {
     /// let all_acls = provider.list_acl(None, None).await?;
     ///
     /// // Filter by subject
-    /// let user_acls = provider.list_acl(Some("user:"), None).await?;
+    /// let user_acls = provider.list_acl(Some("User:"), None).await?;
     ///
     /// // Filter by resource
     /// let topic_acls = provider.list_acl(None, Some("Topic:test")).await?;
     ///
     /// // Both filters
-    /// let filtered = provider.list_acl(Some("user:alice"), Some("Topic:")).await?;
+    /// let filtered = provider.list_acl(Some("User:alice"), Some("Topic:")).await?;
     /// ```
     async fn list_acl(
         &self,

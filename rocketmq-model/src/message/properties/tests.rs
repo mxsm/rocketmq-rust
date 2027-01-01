@@ -38,6 +38,29 @@ fn malformed_and_duplicate_entries_have_distinct_wire_and_read_views() {
 }
 
 #[test]
+fn one_pass_lookup_equals_single_lookups_for_every_short_text() {
+    // Every text of up to seven symbols, alone and across an eight-byte word boundary.
+    const SYMBOLS: [char; 4] = ['K', 'U', NAME_VALUE_SEPARATOR, PROPERTY_SEPARATOR];
+    let keys = ["K", "U", "", "KU"];
+    for length in 0..=7u32 {
+        for mut code in 0..4usize.pow(length) {
+            let mut text = String::new();
+            for _ in 0..length {
+                text.push(SYMBOLS[code % 4]);
+                code /= 4;
+            }
+            for text in [text.clone(), format!("K\u{1}\u{e9}\u{2}{text}")] {
+                assert_eq!(
+                    Properties::get_all_from_text(&text, keys),
+                    keys.map(|key| Properties::get_from_text(&text, key)),
+                    "{text:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn rejected_writes_preserve_original_bytes_and_both_property_views() {
     let frame = format!("k\u{1}{}", "x".repeat(MAX_TEXT - 2));
     let mut properties = Properties::from_frame(CheetahText::copy_from_str(&frame)).unwrap();

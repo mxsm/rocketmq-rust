@@ -36,10 +36,11 @@ pub(crate) enum MappedFileFailure {
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
 
-    /// Attempted to access memory outside the valid bounds of the mapped file.
+    /// A mapped-file operation failed a contract check.
     ///
-    /// This error occurs when trying to read or write at an offset + size that
-    /// exceeds the file's mapped region.
+    /// [`MappedFileViolation`] identifies the reason, such as an out-of-bounds
+    /// access, an invalid write position or commit length, an invalid lease,
+    /// or an invalid configuration.
     #[error("{0}")]
     Violation(MappedFileViolation),
 

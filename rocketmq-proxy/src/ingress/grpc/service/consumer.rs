@@ -12,17 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 // Consumer gRPC ingress planning.
 
+use cheetah_string::CheetahString;
+use rocketmq_model::common::filter::expression_type::ExpressionType;
+use rocketmq_protocol::protocol::filter::filter_api::FilterAPI;
+use rocketmq_proxy_core::AckMessageEntry;
 use rocketmq_proxy_core::AckMessagePlan;
 use rocketmq_proxy_core::AckMessageRequest;
 use rocketmq_proxy_core::ChangeInvisibleDurationRequest;
 use rocketmq_proxy_core::ClientSessionRegistry;
 use rocketmq_proxy_core::ClientSettingsSnapshot;
+use rocketmq_proxy_core::ConsumerFilterExpression;
 use rocketmq_proxy_core::ForwardMessageToDeadLetterQueueRequest;
 use rocketmq_proxy_core::ProxyContextWithPrincipal;
+use rocketmq_proxy_core::ProxyMessageExt;
 use rocketmq_proxy_core::ProxyResult;
 use rocketmq_proxy_core::ReceiptHandleRegistration;
 use rocketmq_proxy_core::ReceiveMessagePlan;
@@ -31,6 +38,53 @@ use rocketmq_proxy_core::ResourceIdentity;
 use rocketmq_proxy_core::SessionConfig;
 
 const POP_RECEIPT_HANDLE_PROPERTY: &str = "POP_CK";
+const LITE_TOPIC_PROPERTY: &str = "__LITE_TOPIC";
+
+/// The tags a consumer subscribed to.
+///
+/// The Broker compares the hash codes of tags only, so a message whose tag has the same hash code as a
+/// subscribed one reaches the Proxy. A gRPC client does not check tags itself.
+pub struct SubscribedTags(BTreeSet<CheetahString>);
+
+impl SubscribedTags {
+    /// Returns `None` when the filter is not a tag filter or takes every message.
+    pub fn new(filter: &ConsumerFilterExpression) -> Option<Self> {
+        if !ExpressionType::is_tag_type(Some(&filter.expression_type)) {
+            return None;
+        }
+        let expression = CheetahString::from_slice(&filter.expression);
+        let subscription = FilterAPI::build_subscription_data(&CheetahString::empty(), &expression).ok()?;
+        (!subscription.tags_set.is_empty()).then_some(Self(subscription.tags_set))
+    }
+
+    pub fn contain(&self, message: &ProxyMessageExt) -> bool {
+        message.properties().tags().is_some_and(|tag| self.0.contains(tag))
+    }
+
+    /// Removes untagged messages and messages whose tags are not subscribed.
+    /// Returns an acknowledgement entry for each removed message that has a
+    /// `POP_CK` receipt handle. The caller sends the acknowledgements.
+    pub fn take_others(&self, plan: &mut ReceiveMessagePlan) -> Vec<AckMessageEntry> {
+        let mut others = Vec::new();
+        plan.messages.retain(|received| {
+            let message = &received.message;
+            let subscribed = self.contain(message);
+            if !subscribed {
+                others.extend(
+                    message
+                        .property(POP_RECEIPT_HANDLE_PROPERTY)
+                        .map(|receipt_handle| AckMessageEntry {
+                            message_id: message.msg_id().to_owned(),
+                            receipt_handle: receipt_handle.to_owned(),
+                            lite_topic: message.property(LITE_TOPIC_PROPERTY).map(ToOwned::to_owned),
+                        }),
+                );
+            }
+            subscribed
+        });
+        others
+    }
+}
 
 pub fn effective_receive_request<C, P>(
     sessions: &ClientSessionRegistry<C>,

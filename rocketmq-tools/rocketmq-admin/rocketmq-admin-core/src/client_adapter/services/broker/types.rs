@@ -188,8 +188,6 @@ impl BrokerConfigQueryRequest {
         cluster_name: Option<String>,
         key_pattern: Option<String>,
     ) -> CanonicalResult<Self> {
-        let broker_addr = trim_optional_string(broker_addr);
-        let cluster_name = trim_optional_string(cluster_name);
         let key_pattern = trim_optional_string(key_pattern);
 
         if let Some(pattern) = &key_pattern {
@@ -198,22 +196,7 @@ impl BrokerConfigQueryRequest {
             })?;
         }
 
-        let target = match (broker_addr, cluster_name) {
-            (Some(addr), None) => BrokerTarget::BrokerAddr(trim_required_cheetah("brokerAddr", addr)?),
-            (None, Some(cluster)) => BrokerTarget::ClusterName(trim_required_cheetah("clusterName", cluster)?),
-            (None, None) => {
-                return Err(crate::client_adapter::services::errors::admin_validation_failed(
-                    "target",
-                    "either brokerAddr or clusterName must be provided",
-                ));
-            }
-            (Some(_), Some(_)) => {
-                return Err(crate::client_adapter::services::errors::admin_validation_failed(
-                    "target",
-                    "brokerAddr and clusterName cannot be provided together",
-                ));
-            }
-        };
+        let target = broker_target_from_options(broker_addr, cluster_name)?;
 
         Ok(Self {
             target,
@@ -308,24 +291,7 @@ impl BrokerConfigUpdateRequest {
             ));
         }
 
-        let broker_addr = trim_optional_string(broker_addr);
-        let cluster_name = trim_optional_string(cluster_name);
-        let target = match (broker_addr, cluster_name) {
-            (Some(addr), None) => BrokerTarget::BrokerAddr(trim_required_cheetah("brokerAddr", addr)?),
-            (None, Some(cluster)) => BrokerTarget::ClusterName(trim_required_cheetah("clusterName", cluster)?),
-            (None, None) => {
-                return Err(crate::client_adapter::services::errors::admin_validation_failed(
-                    "target",
-                    "either brokerAddr or clusterName must be provided",
-                ));
-            }
-            (Some(_), Some(_)) => {
-                return Err(crate::client_adapter::services::errors::admin_validation_failed(
-                    "target",
-                    "brokerAddr and clusterName cannot be provided together",
-                ));
-            }
-        };
+        let target = broker_target_from_options(broker_addr, cluster_name)?;
 
         let mut update_entries = BTreeMap::new();
         for (key, value) in entries {
@@ -453,24 +419,7 @@ pub struct BrokerRuntimeStatsQueryRequest {
 
 impl BrokerRuntimeStatsQueryRequest {
     pub fn try_new(broker_addr: Option<String>, cluster_name: Option<String>) -> CanonicalResult<Self> {
-        let broker_addr = trim_optional_string(broker_addr);
-        let cluster_name = trim_optional_string(cluster_name);
-        let target = match (broker_addr, cluster_name) {
-            (Some(addr), None) => BrokerTarget::BrokerAddr(trim_required_cheetah("brokerAddr", addr)?),
-            (None, Some(cluster)) => BrokerTarget::ClusterName(trim_required_cheetah("clusterName", cluster)?),
-            (None, None) => {
-                return Err(crate::client_adapter::services::errors::admin_validation_failed(
-                    "target",
-                    "either brokerAddr or clusterName must be provided",
-                ));
-            }
-            (Some(_), Some(_)) => {
-                return Err(crate::client_adapter::services::errors::admin_validation_failed(
-                    "target",
-                    "brokerAddr and clusterName cannot be provided together",
-                ));
-            }
-        };
+        let target = broker_target_from_options(broker_addr, cluster_name)?;
 
         Ok(Self {
             target,
@@ -686,24 +635,7 @@ impl SwitchTimerEngineRequest {
         cluster_name: Option<String>,
         engine_type: impl Into<String>,
     ) -> CanonicalResult<Self> {
-        let broker_addr = trim_optional_string(broker_addr);
-        let cluster_name = trim_optional_string(cluster_name);
-        let target = match (broker_addr, cluster_name) {
-            (Some(addr), None) => BrokerTarget::BrokerAddr(trim_required_cheetah("brokerAddr", addr)?),
-            (None, Some(cluster)) => BrokerTarget::ClusterName(trim_required_cheetah("clusterName", cluster)?),
-            (None, None) => {
-                return Err(crate::client_adapter::services::errors::admin_validation_failed(
-                    "target",
-                    "either brokerAddr or clusterName must be provided",
-                ));
-            }
-            (Some(_), Some(_)) => {
-                return Err(crate::client_adapter::services::errors::admin_validation_failed(
-                    "target",
-                    "brokerAddr and clusterName cannot be provided together",
-                ));
-            }
-        };
+        let target = broker_target_from_options(broker_addr, cluster_name)?;
 
         let engine_type = engine_type.into();
         let engine_type = engine_type.trim();

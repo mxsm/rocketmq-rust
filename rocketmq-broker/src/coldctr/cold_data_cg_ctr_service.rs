@@ -182,7 +182,9 @@ impl ColdDataCgCtrService {
         self.add_cg_cold_read_threshold(consumer_group, threshold);
     }
 
-    /// Remove a consumer group from cold data flow control
+    /// Removes the group's custom cold-read threshold and keeps its byte count.
+    /// When flow control applies, subsequent checks use the default group
+    /// threshold and continue to enforce the global limit.
     pub fn remove_cg_cold_read_threshold(&self, consumer_group: &str) {
         let mut threshold_map = self.cg_cold_read_threshold.write();
         threshold_map.remove(consumer_group);

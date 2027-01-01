@@ -459,12 +459,12 @@ fn underreported_permit_is_rejected_before_id_index_and_builder_with_exact_parts
     let registry = DeferredRegistry::<u64>::with_test_sequence(Arc::clone(&sequence));
     let called = Arc::new(AtomicBool::new(false));
     let called_by_builder = Arc::clone(&called);
-    let outcome = registry.register_with(parts, move |_| {
+    let builder_registration_result = registry.register_with(parts, move |_| {
         called_by_builder.store(true, Ordering::SeqCst);
         Ok::<_, std::io::Error>(7)
     });
     assert!(!called.load(Ordering::SeqCst));
-    let DeferredRegistrationResult::ContractViolation { violation, recovery } = outcome else {
+    let DeferredRegistrationResult::ContractViolation { violation, recovery } = builder_registration_result else {
         panic!("underreported permit must be a contract violation");
     };
     assert_eq!(violation, TransportContractViolation::DeferredRetainedSizeUnderreported);
@@ -554,11 +554,12 @@ fn duplicate_register_with_recovers_the_uninvoked_builder_and_exact_parts() {
         .expect("first request wins");
     let builder_called = Arc::new(AtomicBool::new(false));
     let observed = Arc::clone(&builder_called);
-    let outcome = registry.register_with(harness.parts::<u64>(original), move |_| {
+    let duplicate_registration_result = registry.register_with(harness.parts::<u64>(original), move |_| {
         observed.store(true, Ordering::SeqCst);
         Ok::<_, BuilderFailure>(2)
     });
-    let DeferredRegistrationResult::DuplicateRequest(DeferredRegistryRecovery::Builder { builder, parts }) = outcome
+    let DeferredRegistrationResult::DuplicateRequest(DeferredRegistryRecovery::Builder { builder, parts }) =
+        duplicate_registration_result
     else {
         panic!("duplicate builder registration must return the uninvoked builder and parts")
     };
@@ -581,11 +582,12 @@ fn identity_exhaustion_recovers_the_uninvoked_builder_and_exact_parts() {
     let registry = DeferredRegistry::<u64>::with_test_sequence(Arc::new(AtomicU64::new(u64::MAX)));
     let builder_called = Arc::new(AtomicBool::new(false));
     let observed = Arc::clone(&builder_called);
-    let outcome = registry.register_with(harness.parts::<u64>(original), move |_| {
+    let registration_result_with_exhausted_ids = registry.register_with(harness.parts::<u64>(original), move |_| {
         observed.store(true, Ordering::SeqCst);
         Ok::<_, BuilderFailure>(3)
     });
-    let DeferredRegistrationResult::IdentityExhausted(DeferredRegistryRecovery::Builder { builder, parts }) = outcome
+    let DeferredRegistrationResult::IdentityExhausted(DeferredRegistryRecovery::Builder { builder, parts }) =
+        registration_result_with_exhausted_ids
     else {
         panic!("identity exhaustion must return the uninvoked builder and parts")
     };
@@ -617,10 +619,11 @@ fn typed_builder_failure_preserves_source_and_parts_while_outer_formatting_is_re
     let registry = DeferredRegistry::<u64>::new();
     let original = harness.identity(4);
     let cleanup = crate::dispatch::DeferredSessionCleanupOwner::new(harness.session.view().id());
-    let outcome = registry.register_with(harness.parts_with_cleanup::<u64>(original, &cleanup), |_| {
-        Err(BuilderFailure("secret business key"))
-    });
-    let DeferredRegistrationResult::BuilderRejected { error: source, parts } = outcome else {
+    let initial_registration_result = registry
+        .register_with(harness.parts_with_cleanup::<u64>(original, &cleanup), |_| {
+            Err(BuilderFailure("secret business key"))
+        });
+    let DeferredRegistrationResult::BuilderRejected { error: source, parts } = initial_registration_result else {
         panic!("builder failure must retain its error and exact parts");
     };
     assert_eq!(source.0, "secret business key");
@@ -1083,11 +1086,11 @@ async fn duplicate_claim_drops_its_upgraded_marker_after_releasing_the_registry_
     upgraded.wait();
     drop(claimed);
     release.wait();
-    let outcome = result_rx
+    let duplicate_claim_result = result_rx
         .await
         .expect("duplicate task publishes its result")
         .expect("the upgraded marker returns a normal outcome");
-    assert!(matches!(outcome, DeferredClaimResult::AlreadyCompleted));
+    assert!(matches!(duplicate_claim_result, DeferredClaimResult::AlreadyCompleted));
     assert_eq!(registry.inner.claim_marker_count(), 0);
     assert_eq!(harness.admission.snapshot().waiting_count(), 0);
 }
@@ -1124,11 +1127,15 @@ fn lifecycle_stop_after_builder_takes_priority_and_consumes_source_and_parts() {
     let harness = Harness::new("deferred-registry-lifecycle-builder", 8108);
     let registry = DeferredRegistry::<u64>::new();
     let parent = harness.parent.clone();
-    let outcome = registry.register_with(harness.parts::<u64>(harness.identity(8)), move |_| {
-        parent.cancel();
-        Err(BuilderFailure("must be consumed"))
-    });
-    assert!(matches!(outcome, DeferredRegistrationResult::ParentCancelled));
+    let registration_result_after_parent_cancel =
+        registry.register_with(harness.parts::<u64>(harness.identity(8)), move |_| {
+            parent.cancel();
+            Err(BuilderFailure("must be consumed"))
+        });
+    assert!(matches!(
+        registration_result_after_parent_cancel,
+        DeferredRegistrationResult::ParentCancelled
+    ));
     assert_eq!(registry.inner.index_counts(), (0, 0, 0));
     assert_eq!(harness.admission.snapshot().waiting_count(), 0);
 }
@@ -1156,8 +1163,12 @@ fn simultaneous_lifecycle_stops_report_parent_before_session_and_deadline() {
     harness.session.close();
     harness.parent.cancel();
 
-    let outcome = registry.register_with(DeferredParts::new(responder, permit), |_| Ok::<_, BuilderFailure>(23));
-    assert!(matches!(outcome, DeferredRegistrationResult::ParentCancelled));
+    let registration_with_competing_stops =
+        registry.register_with(DeferredParts::new(responder, permit), |_| Ok::<_, BuilderFailure>(23));
+    assert!(matches!(
+        registration_with_competing_stops,
+        DeferredRegistrationResult::ParentCancelled
+    ));
     assert_eq!(registry.inner.index_counts(), (0, 0, 0));
     assert_eq!(harness.admission.snapshot().waiting_count(), 0);
 }
@@ -1370,14 +1381,17 @@ fn closed_cleanup_owner_rejects_before_id_allocation_and_builder_execution() {
     let registry = DeferredRegistry::<u64>::with_test_sequence(Arc::clone(&sequence));
     let called = Arc::new(AtomicBool::new(false));
     let builder_called = Arc::clone(&called);
-    let outcome = registry.register_with(
+    let registration_with_closed_cleanup_owner = registry.register_with(
         harness.parts_with_cleanup::<u64>(harness.identity(207), &cleanup),
         move |_| {
             builder_called.store(true, Ordering::SeqCst);
             Ok::<_, BuilderFailure>(13)
         },
     );
-    assert!(matches!(outcome, DeferredRegistrationResult::SessionClosed));
+    assert!(matches!(
+        registration_with_closed_cleanup_owner,
+        DeferredRegistrationResult::SessionClosed
+    ));
     assert!(!called.load(Ordering::SeqCst));
     assert_eq!(sequence.load(Ordering::SeqCst), 900);
     assert_eq!(registry.inner.index_counts(), (0, 0, 0));
@@ -1804,7 +1818,7 @@ async fn resume_without_an_owned_processor_terminalizes_as_processor_unavailable
     );
     let handler_calls = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&handler_calls);
-    let outcome = claim
+    let resume_result_without_processor = claim
         .resume(DeferredResumeRetainedSize::new(0), move |_, _| async move {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(
@@ -1814,7 +1828,7 @@ async fn resume_without_an_owned_processor_terminalizes_as_processor_unavailable
         })
         .await
         .expect("missing processor is a normal lifecycle outcome");
-    assert_eq!(outcome, DeferredResumeResult::Cancelled);
+    assert_eq!(resume_result_without_processor, DeferredResumeResult::Cancelled);
     assert_eq!(
         state.terminal_reason(),
         Some(crate::dispatch::DeferredTerminalReason::ProcessorUnavailable)
@@ -1854,7 +1868,7 @@ async fn claimed_owner_cutoff_cancels_without_reentering_the_handler() {
     tokio::time::advance(Duration::from_secs(20)).await;
     let handler_calls = Arc::new(AtomicUsize::new(0));
     let calls = Arc::clone(&handler_calls);
-    let outcome = claim
+    let resume_result_at_owner_deadline = claim
         .resume(DeferredResumeRetainedSize::new(0), move |_, _| async move {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(
@@ -1864,7 +1878,7 @@ async fn claimed_owner_cutoff_cancels_without_reentering_the_handler() {
         })
         .await
         .expect("owner cutoff is a normal cancellation outcome");
-    assert_eq!(outcome, DeferredResumeResult::Cancelled);
+    assert_eq!(resume_result_at_owner_deadline, DeferredResumeResult::Cancelled);
     assert_eq!(
         state.terminal_reason(),
         Some(crate::dispatch::DeferredTerminalReason::OwnerDeadline)

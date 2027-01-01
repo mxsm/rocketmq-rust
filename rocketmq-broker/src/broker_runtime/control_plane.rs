@@ -650,8 +650,11 @@ impl BrokerRuntime {
         }
     }
 
-    /// Copies topic configs, consumer offsets, delay offsets, subscription groups and the timer
-    /// checkpoint from the master every 10 s, while `scope` holds and a master address is set.
+    /// Schedules non-overlapping replica sync checks every three seconds after a
+    /// ten-second initial delay. While `scope` permits synchronization, a full
+    /// sync is due once more than ten seconds have elapsed since scheduling or
+    /// the previous full sync finished. With the timer wheel enabled, each
+    /// eligible check also attempts to sync the timer checkpoint.
     fn schedule_slave_synchronize(&mut self, scope: SlaveSyncScope) {
         let slave_sync_shutdown = Arc::clone(&self.composition.state.shutdown);
         let slave_synchronize = self.composition.state.slave_synchronize.clone();

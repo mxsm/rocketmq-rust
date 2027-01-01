@@ -243,9 +243,9 @@ impl RemotingResponse {
     ///
     /// # Errors
     ///
-    /// Returns [`TransportContractViolation`] when the head is invalid, the sequence
-    /// length overflows, or the aggregate body exceeds the protocol's absolute
-    /// limit.
+    /// Returns [`TransportContractViolation`] if the head is invalid, the cached
+    /// body length exceeds the protocol limit, or the length does not fit in `usize`.
+    /// [`FileRegionSequence::try_new`] checks for overflow when summing region lengths.
     pub fn file_regions(
         head: RemotingCommand,
         regions: FileRegionSequence,

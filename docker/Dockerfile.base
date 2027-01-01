@@ -155,10 +155,11 @@ ARG ROCKETMQ_BROKER_BOLT=true
 # services keep the baseline: they are not on the message path, and RocksDB in the Controller
 # does not build for x86-64-v3 alone.
 ARG ROCKETMQ_BROKER_TARGET_CPU=
-# Builds the Proxy with PGO: an instrumented Proxy in cluster mode, in front of the final Broker,
-# is trained on loopback gRPC sends by scripts/pgo-train-proxy.sh and the merged profile guides
-# the release build. It measured 10%-17% less Proxy CPU per message. Set it to false for a faster
-# build without PGO.
+# Builds the Proxy with PGO: scripts/pgo-train-proxy.sh trains an instrumented Proxy on loopback
+# gRPC sends and consumption, in cluster mode in front of the instrumented Broker (the plain one
+# without the Broker's PGO) and in local mode, and the merged profile guides the release build. It
+# measured 10%-17% less Proxy CPU per message for sends in cluster mode and 17%-22% less in local
+# mode. Set it to false for a faster build without PGO.
 ARG ROCKETMQ_PROXY_PGO=true
 
 RUN <<EOF
@@ -207,98 +208,143 @@ case "${ROCKETMQ_BROKER_TARGET_CPU}" in
         exit 1
         ;;
 esac
-cargo build --locked --release --package rocketmq-namesrv --features observability,otlp-metrics,otlp-traces,otlp-logs,allocator-mimalloc --bin rocketmq-namesrv-rust
-cargo build --locked --release --package rocketmq-controller --features metrics-otlp,otlp-traces,otlp-logs,allocator-mimalloc --bin rocketmq-controller-rust
 case "${ROCKETMQ_BROKER_PGO}" in
-    true)
-        # The instrumented and the final Broker get their own target directories because their
-        # RUSTFLAGS differ; both use the release features, so the profile matches the code.
-        # Both use v0 symbol names: BOLT reads legacy names that contain `..cold` as split
-        # function fragments, and the PGO profile must name functions the way the final build
-        # does. BOLT also needs the final build's static relocations.
-        pgo=/tmp/rocketmq-pgo
-        mangling="-C symbol-mangling-version=v0"
-        relocations=""
-        if [ "${ROCKETMQ_BROKER_BOLT}" = true ]; then
-            relocations="-C link-arg=-Wl,--emit-relocs"
-        fi
-        RUSTFLAGS="${target_cpu} ${mangling} -Cprofile-generate=${pgo}/raw" cargo build --locked --release --target-dir /workspace/target/pgo-generate --package rocketmq-broker --features "${broker_features}" --bin rocketmq-broker-rust
-        cargo build --locked --release --package rocketmq-client-rust --example client-production-benchmark
-        bash scripts/pgo-train-broker.sh \
-            /workspace/target/pgo-generate/release/rocketmq-broker-rust \
-            /workspace/target/release/rocketmq-namesrv-rust \
-            /workspace/target/release/examples/client-production-benchmark \
-            "${pgo}/work" \
-            "${pgo}/raw"
-        host="$(rustc -vV | sed -n 's/^host: //p')"
-        "$(rustc --print sysroot)/lib/rustlib/${host}/bin/llvm-profdata" merge -o "${pgo}/broker.profdata" "${pgo}/raw"
-        RUSTFLAGS="${target_cpu} ${mangling} -Cprofile-use=${pgo}/broker.profdata ${relocations}" cargo build --locked --release --target-dir /workspace/target/pgo-use --package rocketmq-broker --features "${broker_features}" --bin rocketmq-broker-rust
-        broker_binary=/workspace/target/pgo-use/release/rocketmq-broker-rust
-        if [ "${ROCKETMQ_BROKER_BOLT}" = true ]; then
-            # Instrumentation instead of sampled branch records, which a build container cannot
-            # take; the instrumented Broker writes its profile when it exits after SIGTERM. The
-            # tools run from the LLVM prefix: llvm-bolt looks for its instrumentation runtime in
-            # the lib directory next to the directory it was started from, and Debian installs
-            # that runtime in /usr/lib/llvm-19/lib, not next to the /usr/bin/llvm-bolt-19 link.
-            bolt="${pgo}/bolt"
-            bolt_bin=/usr/lib/llvm-19/bin
-            mkdir -p "${bolt}"
-            "${bolt_bin}/llvm-bolt" "${broker_binary}" -instrument \
-                -instrumentation-file="${bolt}/raw/broker.fdata" -instrumentation-file-append-pid \
-                -o "${bolt}/rocketmq-broker-instrumented"
-            ROCKETMQ_TRAINING_PROFILE_GLOB='*.fdata' bash scripts/pgo-train-broker.sh \
-                "${bolt}/rocketmq-broker-instrumented" \
-                /workspace/target/release/rocketmq-namesrv-rust \
-                /workspace/target/release/examples/client-production-benchmark \
-                "${bolt}/work" \
-                "${bolt}/raw"
-            "${bolt_bin}/merge-fdata" "${bolt}"/raw/*.fdata > "${bolt}/broker.fdata"
-            "${bolt_bin}/llvm-bolt" "${broker_binary}" -o "${bolt}/rocketmq-broker-rust" -data="${bolt}/broker.fdata" \
-                -reorder-blocks=ext-tsp -reorder-functions=cdsort -split-functions -split-all-cold -split-eh \
-                -icf=1 -use-gnu-stack
-            broker_binary="${bolt}/rocketmq-broker-rust"
-        fi
-        ;;
-    false)
-        if [ "${ROCKETMQ_BROKER_BOLT}" = true ]; then
-            echo "ROCKETMQ_BROKER_BOLT applies only with ROCKETMQ_BROKER_PGO=true; building without BOLT"
-        fi
-        RUSTFLAGS="${target_cpu}" cargo build --locked --release --package rocketmq-broker --features "${broker_features}" --bin rocketmq-broker-rust
-        broker_binary=/workspace/target/release/rocketmq-broker-rust
-        ;;
+    true|false) ;;
     *)
         echo "ROCKETMQ_BROKER_PGO must be true or false" >&2
         exit 1
         ;;
 esac
-case "${ROCKETMQ_PROXY_PGO}" in
-    true)
-        # The Proxy is trained in front of the final Broker. Its instrumented and final builds
-        # get their own target directories: their RUSTFLAGS differ from the release build and,
-        # without the Broker's target CPU, from the Broker's PGO builds.
-        proxy_pgo=/tmp/rocketmq-pgo-proxy
-        proxy_mangling="-C symbol-mangling-version=v0"
-        RUSTFLAGS="${proxy_mangling} -Cprofile-generate=${proxy_pgo}/raw" cargo build --locked --release --target-dir /workspace/target/pgo-generate-proxy --package rocketmq-proxy --features "${proxy_features}" --bin rocketmq-proxy-rust
+if [ "${ROCKETMQ_BROKER_PGO}" = false ] && [ "${ROCKETMQ_BROKER_BOLT}" = true ]; then
+    echo "ROCKETMQ_BROKER_BOLT applies only with ROCKETMQ_BROKER_PGO=true; building without BOLT"
+fi
+
+# The link-time optimization of a service takes most of its build and uses one CPU, so two builds
+# run at the same time. Three would not fit into the 16 GB of a GitHub runner.
+run_both() {
+    "$1" &
+    other=$!
+    "$2"
+    wait "${other}"
+}
+
+# The instrumented and the final build of a service get target directories of their own because
+# their RUSTFLAGS differ; both use the release features, so the profile matches the code. Both use
+# v0 symbol names: BOLT reads legacy names that contain `..cold` as split function fragments, and
+# a PGO profile must name functions the way the final build does. The Proxy is built without the
+# target CPU of the Broker.
+pgo=/tmp/rocketmq-pgo
+proxy_pgo=/tmp/rocketmq-pgo-proxy
+mangling="-C symbol-mangling-version=v0"
+release=/workspace/target/release
+profdata="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-profdata"
+
+build_release() {
+    cargo build --locked --release --package rocketmq-namesrv --features observability,otlp-metrics,otlp-traces,otlp-logs,allocator-mimalloc --bin rocketmq-namesrv-rust
+    cargo build --locked --release --package rocketmq-controller --features metrics-otlp,otlp-traces,otlp-logs,allocator-mimalloc --bin rocketmq-controller-rust
+    if [ "${ROCKETMQ_BROKER_PGO}" = true ]; then
         cargo build --locked --release --package rocketmq-client-rust --example client-production-benchmark
-        cargo build --locked --release --package rocketmq-proxy --example grpc_send_benchmark
-        bash scripts/pgo-train-proxy.sh \
-            /workspace/target/pgo-generate-proxy/release/rocketmq-proxy-rust \
-            /workspace/target/release/rocketmq-namesrv-rust \
-            "${broker_binary}" \
-            /workspace/target/release/examples/client-production-benchmark \
-            /workspace/target/release/examples/grpc_send_benchmark \
-            "${proxy_pgo}/work" \
-            "${proxy_pgo}/raw"
-        host="$(rustc -vV | sed -n 's/^host: //p')"
-        "$(rustc --print sysroot)/lib/rustlib/${host}/bin/llvm-profdata" merge -o "${proxy_pgo}/proxy.profdata" "${proxy_pgo}/raw"
-        RUSTFLAGS="${proxy_mangling} -Cprofile-use=${proxy_pgo}/proxy.profdata" cargo build --locked --release --target-dir /workspace/target/pgo-use-proxy --package rocketmq-proxy --features "${proxy_features}" --bin rocketmq-proxy-rust
-        proxy_binary=/workspace/target/pgo-use-proxy/release/rocketmq-proxy-rust
-        ;;
-    false)
+    else
+        RUSTFLAGS="${target_cpu}" cargo build --locked --release --package rocketmq-broker --features "${broker_features}" --bin rocketmq-broker-rust
+    fi
+    if [ "${ROCKETMQ_PROXY_PGO}" = true ]; then
+        cargo build --locked --release --package rocketmq-proxy --example grpc_send_benchmark --example grpc_consume_benchmark
+    else
         cargo build --locked --release --package rocketmq-proxy --features "${proxy_features}" --bin rocketmq-proxy-rust
-        proxy_binary=/workspace/target/release/rocketmq-proxy-rust
-        ;;
-esac
+    fi
+}
+
+build_instrumented() {
+    if [ "${ROCKETMQ_BROKER_PGO}" = true ]; then
+        RUSTFLAGS="${target_cpu} ${mangling} -Cprofile-generate=${pgo}/raw" cargo build --locked --release --target-dir /workspace/target/pgo-generate --package rocketmq-broker --features "${broker_features}" --bin rocketmq-broker-rust
+    fi
+    if [ "${ROCKETMQ_PROXY_PGO}" = true ]; then
+        RUSTFLAGS="${mangling} -Cprofile-generate=${proxy_pgo}/raw" cargo build --locked --release --target-dir /workspace/target/pgo-generate-proxy --package rocketmq-proxy --features "${proxy_features}" --bin rocketmq-proxy-rust
+    fi
+}
+
+run_both build_release build_instrumented
+
+training_broker="${release}/rocketmq-broker-rust"
+if [ "${ROCKETMQ_BROKER_PGO}" = true ]; then
+    training_broker=/workspace/target/pgo-generate/release/rocketmq-broker-rust
+    bash scripts/pgo-train-broker.sh \
+        "${training_broker}" \
+        "${release}/rocketmq-namesrv-rust" \
+        "${release}/examples/client-production-benchmark" \
+        "${pgo}/work" \
+        "${pgo}/raw"
+    "${profdata}" merge -o "${pgo}/broker.profdata" "${pgo}/raw"
+fi
+if [ "${ROCKETMQ_PROXY_PGO}" = true ]; then
+    # The Broker behind the Proxy is the instrumented one, because the final one does not exist
+    # yet. It must not write a profile: the script names a file only for the Proxy.
+    LLVM_PROFILE_FILE=/dev/null bash scripts/pgo-train-proxy.sh \
+        /workspace/target/pgo-generate-proxy/release/rocketmq-proxy-rust \
+        "${release}/rocketmq-namesrv-rust" \
+        "${training_broker}" \
+        "${release}/examples/grpc_send_benchmark" \
+        "${release}/examples/grpc_consume_benchmark" \
+        "${proxy_pgo}/work" \
+        "${proxy_pgo}/raw"
+    "${profdata}" merge -o "${proxy_pgo}/proxy.profdata" "${proxy_pgo}/raw"
+fi
+
+broker_binary="${release}/rocketmq-broker-rust"
+if [ "${ROCKETMQ_BROKER_PGO}" = true ]; then
+    broker_binary=/workspace/target/pgo-use/release/rocketmq-broker-rust
+fi
+proxy_binary="${release}/rocketmq-proxy-rust"
+if [ "${ROCKETMQ_PROXY_PGO}" = true ]; then
+    proxy_binary=/workspace/target/pgo-use-proxy/release/rocketmq-proxy-rust
+fi
+
+build_final_broker() {
+    if [ "${ROCKETMQ_BROKER_PGO}" = true ]; then
+        # BOLT needs the static relocations of the final build.
+        relocations=""
+        if [ "${ROCKETMQ_BROKER_BOLT}" = true ]; then
+            relocations="-C link-arg=-Wl,--emit-relocs"
+        fi
+        RUSTFLAGS="${target_cpu} ${mangling} -Cprofile-use=${pgo}/broker.profdata ${relocations}" cargo build --locked --release --target-dir /workspace/target/pgo-use --package rocketmq-broker --features "${broker_features}" --bin rocketmq-broker-rust
+    fi
+}
+
+build_final_proxy() {
+    if [ "${ROCKETMQ_PROXY_PGO}" = true ]; then
+        RUSTFLAGS="${mangling} -Cprofile-use=${proxy_pgo}/proxy.profdata" cargo build --locked --release --target-dir /workspace/target/pgo-use-proxy --package rocketmq-proxy --features "${proxy_features}" --bin rocketmq-proxy-rust
+    fi
+}
+
+run_both build_final_broker build_final_proxy
+
+# BOLT runs after both builds: together with the link-time optimization of the Proxy it needs more
+# than 14 GB of memory, and its training should not compete with a build for the CPUs.
+if [ "${ROCKETMQ_BROKER_PGO}" = true ] && [ "${ROCKETMQ_BROKER_BOLT}" = true ]; then
+    # Instrumentation instead of sampled branch records, which a build container cannot take; the
+    # instrumented Broker writes its profile when it exits after SIGTERM. The tools run from the
+    # LLVM prefix: llvm-bolt looks for its instrumentation runtime in the lib directory next to
+    # the directory it was started from, and Debian installs that runtime in /usr/lib/llvm-19/lib,
+    # not next to the /usr/bin/llvm-bolt-19 link.
+    bolt="${pgo}/bolt"
+    bolt_bin=/usr/lib/llvm-19/bin
+    mkdir -p "${bolt}"
+    "${bolt_bin}/llvm-bolt" "${broker_binary}" -instrument \
+        -instrumentation-file="${bolt}/raw/broker.fdata" -instrumentation-file-append-pid \
+        -o "${bolt}/rocketmq-broker-instrumented"
+    ROCKETMQ_TRAINING_PROFILE_GLOB='*.fdata' bash scripts/pgo-train-broker.sh \
+        "${bolt}/rocketmq-broker-instrumented" \
+        "${release}/rocketmq-namesrv-rust" \
+        "${release}/examples/client-production-benchmark" \
+        "${bolt}/work" \
+        "${bolt}/raw"
+    "${bolt_bin}/merge-fdata" "${bolt}"/raw/*.fdata > "${bolt}/broker.fdata"
+    "${bolt_bin}/llvm-bolt" "${broker_binary}" -o "${bolt}/rocketmq-broker-rust" -data="${bolt}/broker.fdata" \
+        -reorder-blocks=ext-tsp -reorder-functions=cdsort -split-functions -split-all-cold -split-eh \
+        -icf=1 -use-gnu-stack
+    broker_binary="${bolt}/rocketmq-broker-rust"
+fi
+
 install -d /opt/rocketmq-binaries
 install -m 0555 "${broker_binary}" /opt/rocketmq-binaries/rocketmq-broker-rust
 install -m 0555 "${proxy_binary}" /opt/rocketmq-binaries/rocketmq-proxy-rust
@@ -307,7 +353,7 @@ for binary in \
     rocketmq-namesrv-rust \
     rocketmq-controller-rust
 do
-    install -m 0555 "/workspace/target/release/${binary}" "/opt/rocketmq-binaries/${binary}"
+    install -m 0555 "${release}/${binary}" "/opt/rocketmq-binaries/${binary}"
 done
 EOF
 

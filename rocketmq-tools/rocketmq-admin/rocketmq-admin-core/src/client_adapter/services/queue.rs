@@ -22,6 +22,7 @@ use rocketmq_runtime::common::time_utils::current_millis;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::client_adapter::services::admin::admin_builder_with_credentials;
 use crate::client_adapter::services::admin::AdminBuilder;
 use crate::client_adapter::services::errors;
 use crate::client_adapter::services::stable_error_code;
@@ -361,18 +362,6 @@ async fn resolve_topic_master_broker(
         .get(&0u64)
         .cloned()
         .ok_or_else(|| errors::broker_not_found(format!("master broker for topic {topic}")))
-}
-
-fn admin_builder_with_credentials(
-    builder: AdminBuilder,
-    credentials: Option<crate::core::security::AdminCredentials>,
-    client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
-) -> AdminBuilder {
-    let builder = builder.client_runtime(client_runtime);
-    match credentials {
-        Some(hook) => builder.credentials(hook),
-        None => builder,
-    }
 }
 
 #[cfg(test)]

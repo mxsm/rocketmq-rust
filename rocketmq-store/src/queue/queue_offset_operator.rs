@@ -140,7 +140,8 @@ const STACK_QUEUE_KEY_BYTES: usize = 192;
 
 /// Calls `f` with the `topic-queueId` offset table key of `topic`'s queue `queue_id`.
 ///
-/// The key is formatted on the stack, so looking up an existing queue allocates nothing.
+/// Formats the full key in a 192-byte stack buffer when it fits. Longer keys
+/// use a temporary owned string before the lookup.
 fn with_queue_key<R>(topic: &str, queue_id: i32, f: impl FnOnce(&str) -> R) -> R {
     use std::io::Write as _;
 
@@ -211,7 +212,8 @@ impl QueueOffsetOperator {
     }
 
     /// Returns the slot of `topic`'s queue `queue_id`, as [`Self::queue_offset_slot`] does for its
-    /// `topic-queueId` key. The key is allocated only when the slot is created.
+    /// `topic-queueId` key. A hit avoids allocating the lookup key when it fits in the stack buffer.
+    /// A miss constructs an owned key for the table entry.
     fn queue_offset_slot_for_queue(&self, table: QueueOffsetTable, topic: &str, queue_id: i32) -> Arc<QueueOffsetSlot> {
         with_queue_key(topic, queue_id, |key| {
             let slots = self.slots(table);

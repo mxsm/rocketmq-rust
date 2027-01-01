@@ -65,8 +65,8 @@ use crate::write_strategy::QueuedWriteCancellation;
 use crate::write_strategy::QueuedWriteProgress;
 use crate::write_strategy::ResponseQueueWaitObservation;
 
-fn expect_enqueued(outcome: WriterEnqueueResult, context: &str) {
-    match outcome {
+fn expect_enqueued(enqueue_result: WriterEnqueueResult, context: &str) {
+    match enqueue_result {
         WriterEnqueueResult::Enqueued => {}
         WriterEnqueueResult::Full(write) => {
             drop(write);

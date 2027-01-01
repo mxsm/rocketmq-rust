@@ -37,9 +37,10 @@ type TopicGroupKey = CheetahString;
 ///
 /// # Thread Safety
 ///
-/// Access to either map uses shard locks. Each counter increment or decrement
-/// is atomic. Looking up entries, updating a counter, and removing empty queue
-/// or group entries are separate operations.
+/// Access to either map uses shard locks. A counter is incremented under the
+/// write lock of its queue entry, and a decrement removes an emptied entry under
+/// the same lock. Removing an empty group entry is a separate operation, so it
+/// checks again that the entry is still empty.
 #[derive(Clone)]
 pub(crate) struct PopInflightMessageCounter {
     /// Timestamp threshold: messages popped before this time are ignored during decrement
@@ -123,7 +124,7 @@ impl PopInflightMessageCounter {
         if pop_time < self.should_start_time.load(Ordering::SeqCst) as i64 {
             return;
         }
-        self.decrement_in_flight_message_num_internal(topic, group, queue_id, delta);
+        self.decrement_in_flight_message_num_internal(topic, group, queue_id, delta, || {});
     }
 
     /// Decrements the in-flight message count using a PopCheckPoint.
@@ -132,60 +133,58 @@ impl PopInflightMessageCounter {
     /// * `check_point` - PopCheckPoint containing message metadata
     ///
     /// # Behavior
-    /// - Extracts topic, group, queueId from checkpoint
-    /// - Validates checkpoint.pop_time >= should_start_time
-    /// - Always decrements by 1 (represents single message ACK)
+    /// - Ignores checkpoints with `pop_time` earlier than `should_start_time`.
+    /// - Otherwise, subtracts one from the counter for the checkpoint's topic,
+    ///   consumer group and queue ID if that counter exists.
     pub fn decrement_in_flight_message_num_checkpoint(&self, check_point: &PopCheckPoint) {
         if check_point.pop_time < self.should_start_time.load(Ordering::SeqCst) as i64 {
             return;
         }
-        self.decrement_in_flight_message_num_internal(&check_point.topic, &check_point.cid, check_point.queue_id, 1);
+        self.decrement_in_flight_message_num_internal(
+            &check_point.topic,
+            &check_point.cid,
+            check_point.queue_id,
+            1,
+            || {},
+        );
     }
 
     /// Internal method to decrement counter with automatic cleanup.
     ///
     /// # Behavior
-    /// - Uses atomic fetch_sub for thread-safe decrement
+    /// - Decrements and removes an emptied queue entry as one operation under the lock of that entry
     /// - Prevents negative counts (removes entry if count <= 0)
     /// - Auto-cleanup: removes empty queue maps and topic@group entries
+    ///
+    /// `after_decrement` runs while that lock is held. Only tests pass more than a no-op.
     fn decrement_in_flight_message_num_internal(
         &self,
         topic: &CheetahString,
         group: &CheetahString,
         queue_id: QueueId,
         delta: i64,
+        after_decrement: impl FnOnce(),
     ) {
         let key = Self::build_key(topic, group);
 
-        // Step 1: Decrement and check if should remove
-        let should_remove_queue = {
-            if let Some(queue_map) = self.topic_in_flight_message_num.get(&key) {
-                if let Some(counter_ref) = queue_map.get(&queue_id) {
-                    let old_value = counter_ref.fetch_sub(delta, Ordering::SeqCst);
-                    old_value - delta <= 0
-                } else {
-                    false
-                }
-            } else {
+        let is_empty = {
+            let Some(queue_map) = self.topic_in_flight_message_num.get(&key) else {
                 return; // Key doesn't exist, nothing to do
-            }
+            };
+            // The predicate holds the write lock of the entry, so a POP cannot count messages
+            // between the decrement and the removal, even when `delta` exceeds the count.
+            let removed = queue_map.remove_if(&queue_id, |_, counter| {
+                let left = counter.fetch_sub(delta, Ordering::SeqCst) - delta;
+                after_decrement();
+                left <= 0
+            });
+            // `is_empty` locks every shard of the map, so only a removal pays for it.
+            removed.is_some() && queue_map.is_empty()
         };
 
-        // Step 2: Remove queue entry if count <= 0 (no locks held)
-        if should_remove_queue {
-            let is_empty = {
-                if let Some(queue_map) = self.topic_in_flight_message_num.get(&key) {
-                    queue_map.remove(&queue_id);
-                    queue_map.is_empty()
-                } else {
-                    false
-                }
-            };
-
-            // Step 3: Remove topic@group entry if no queues remain
-            if is_empty {
-                self.topic_in_flight_message_num.remove(&key);
-            }
+        // Remove topic@group entry if no queues remain
+        if is_empty {
+            self.remove_group_without_queues(&key);
         }
     }
 
@@ -273,8 +272,14 @@ impl PopInflightMessageCounter {
         };
 
         if should_remove_key {
-            self.topic_in_flight_message_num.remove(&key);
+            self.remove_group_without_queues(&key);
         }
+    }
+
+    /// Removes a topic@group entry, but only while it has no queues.
+    fn remove_group_without_queues(&self, key: &TopicGroupKey) {
+        self.topic_in_flight_message_num
+            .remove_if(key, |_, queue_map| queue_map.is_empty());
     }
 
     /// Gets the current in-flight message count for a specific queue.
@@ -710,6 +715,46 @@ mod tests {
     }
 
     // ============ Edge Cases Tests ============
+
+    #[test]
+    fn removing_an_empty_entry_keeps_messages_counted_meanwhile() {
+        let counter = setup_counter();
+        let topic = CheetahString::from("test_topic");
+        let group = CheetahString::from("test_group");
+
+        thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..20_000 {
+                        counter.increment_in_flight_message_num(&topic, &group, 1, 1);
+                        // This thread has a message in flight until it decrements the count.
+                        assert!(counter.get_group_pop_in_flight_message_num(&topic, &group, 1) >= 1);
+                        counter.decrement_in_flight_message_num(&topic, &group, 0, 1, 1);
+                    }
+                });
+            }
+        });
+
+        assert_eq!(counter.get_group_pop_in_flight_message_num(&topic, &group, 1), 0);
+    }
+
+    #[test]
+    fn pop_during_an_excess_decrement_is_counted() {
+        let counter = setup_counter();
+        let topic = CheetahString::from("test_topic");
+        let group = CheetahString::from("test_group");
+        counter.increment_in_flight_message_num(&topic, &group, 1, 1);
+
+        thread::scope(|scope| {
+            counter.decrement_in_flight_message_num_internal(&topic, &group, 1, 2, || {
+                scope.spawn(|| counter.increment_in_flight_message_num(&topic, &group, 1, 1));
+                // Give the POP time to reach the entry while the decrement still holds it.
+                thread::sleep(std::time::Duration::from_millis(50));
+            });
+        });
+
+        assert_eq!(counter.get_group_pop_in_flight_message_num(&topic, &group, 1), 1);
+    }
 
     #[test]
     fn get_nonexistent_entry_returns_zero() {

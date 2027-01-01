@@ -15,11 +15,13 @@
 //! Pure read-only Producer catalog and applied-query state.
 
 use rocketmq_dashboard_common::{
-    ConsumerClientIdentity, ConsumerObservation, ProducerConnectionQuery, ProducerConnectionQueryDraft,
-    ProducerConnections, ProducerFilterDraft, ProducerInventory, ProducerPage, filter_page_producers,
+    ConsumerClientIdentity, ConsumerObservation, PRODUCER_PAGE_SIZE, ProducerConnectionQuery,
+    ProducerConnectionQueryDraft, ProducerConnections, ProducerFilterDraft, ProducerInventory, ProducerPage,
+    filter_page_producers,
 };
 
 use crate::{
+    components::list_panel::page_after_resize,
     features::dashboard_store::{ResourceRequest, ResourceSlot},
     services::consumers::ConsumerRequestScope,
     state::{Loadable, UiError},
@@ -49,6 +51,7 @@ pub struct ProducersStore {
     pub topics: ResourceSlot<rocketmq_dashboard_common::ProducerTopicCandidates>,
     pub filter: ProducerFilterDraft,
     pub page: usize,
+    pub page_size: usize,
     /// The filtered and sorted page. Computing it for each frame is too slow for a large list.
     listed: ProducerPage,
     pub draft_query: ProducerConnectionQueryDraft,
@@ -65,7 +68,8 @@ impl Default for ProducersStore {
             topics: ResourceSlot::default(),
             filter: ProducerFilterDraft::default(),
             page: 1,
-            listed: filter_page_producers(&[], &ProducerFilterDraft::default(), 1),
+            page_size: PRODUCER_PAGE_SIZE,
+            listed: filter_page_producers(&[], &ProducerFilterDraft::default(), 1, PRODUCER_PAGE_SIZE),
             draft_query: ProducerConnectionQueryDraft::default(),
             applied_query: None,
             connections: ResourceSlot::default(),
@@ -111,8 +115,15 @@ impl ProducersStore {
             .state
             .value()
             .map_or(&[][..], |inventory| inventory.groups.as_slice());
-        self.listed = filter_page_producers(groups, &self.filter, self.page);
+        self.listed = filter_page_producers(groups, &self.filter, self.page, self.page_size);
         self.page = self.listed.page;
+    }
+
+    /// Shows `rows` on a page and keeps the first row of the current page visible.
+    pub fn set_page_size(&mut self, rows: usize) {
+        let page = page_after_resize(self.page, self.page_size, rows);
+        self.page_size = rows;
+        self.set_page(page);
     }
 
     pub fn search(&mut self, keyword: String) {

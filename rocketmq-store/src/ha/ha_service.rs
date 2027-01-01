@@ -42,8 +42,9 @@ pub trait HAService: Sync {
     /// controller mode.
     fn epoch_log(&self) -> EpochLog;
 
-    /// Prepares this replica to follow a new master: cuts off what the master's log does not hold
-    /// and takes over its terms. Replication from the old master stops first.
+    /// In auto-switch mode, the service stops replication from the old master,
+    /// trims any divergent CommitLog tail and adopts the new master's terms.
+    /// The default HA service returns `Ok(())` without changing replication or the log.
     ///
     /// # Parameters
     /// * `master` - The master's terms
@@ -51,9 +52,9 @@ pub trait HAService: Sync {
     ///
     /// # Errors
     ///
-    /// Returns a storage error when the logs share no known point, when Reput does not come to
-    /// rest for the cut, or when the log, what was dispatched from it, or the terms cannot be
-    /// written. Until a later join succeeds, the client stays off any master.
+    /// The auto-switch service returns a storage error if the logs share no
+    /// known point, dispatch cannot pause for the cut, the cut fails or the
+    /// terms cannot be saved. The client stays detached until a join succeeds.
     async fn join_master(&self, master: &EpochLog, master_end: i64) -> Result<(), StoreError>;
 
     /// Changes this node to master state.
@@ -182,7 +183,8 @@ pub trait HAService: Sync {
     /// which represents the client used for high availability operations.
     ///
     /// # Returns
-    /// A reference to an `Option<GeneralHAClient>` instance.
+    /// Returns `Some(client)` with a shared reference to the HA client, or `None`
+    /// if the service has no client.
     fn get_ha_client(&self) -> Option<&GeneralHAClient>;
 
     /// Returns a snapshot of the highest offset acknowledged by a slave so far.

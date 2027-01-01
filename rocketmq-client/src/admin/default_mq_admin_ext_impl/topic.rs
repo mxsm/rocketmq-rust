@@ -15,6 +15,7 @@
 use super::group::offset_to_java_long;
 use super::group::sync_pull_result_missing;
 use super::*;
+use crate::implementation::mq_client_api_impl::admin_message_matches_query;
 use crate::utils::java_long_to_u64_field;
 use crate::utils::timestamp_to_java_long;
 
@@ -288,6 +289,8 @@ impl DefaultMQAdminExtImpl {
             .await?
             .ok_or_else(|| admin_route_not_found(&route_topic))?;
 
+        let mut first_error = None;
+        let mut had_successful_query = false;
         let mut message_list: Vec<StoredMessage> = Vec::new();
         let mut index_last_update_timestamp: u64 = 0;
 
@@ -314,9 +317,16 @@ impl DefaultMQAdminExtImpl {
                 .await
             {
                 Ok(Some((response_header, body))) => {
+                    had_successful_query = true;
                     if let Some(body_bytes) = body {
                         let msgs = crate::implementation::decode_stored_batch(&body_bytes, true, true)?;
-                        message_list.extend(msgs);
+                        // Broker indexes return candidates. Check the requested field on each decoded message.
+                        message_list.extend(msgs.into_iter().filter(|msg| match key_type.as_str() {
+                            MessageConst::INDEX_TAG_TYPE => msg.topic() == &topic && msg.tags() == Some(key.as_str()),
+                            MessageConst::INDEX_UNIQUE_TYPE => admin_message_matches_query(&topic, &key, msg, true),
+                            MessageConst::INDEX_KEY_TYPE => admin_message_matches_query(&topic, &key, msg, false),
+                            _ => true,
+                        }));
                     }
                     let response_index_timestamp = java_long_to_u64_field(
                         "queryMessage",
@@ -327,12 +337,18 @@ impl DefaultMQAdminExtImpl {
                         index_last_update_timestamp = response_index_timestamp;
                     }
                 }
-                Ok(None) => {
-                    // No messages found on this broker, continue
-                }
+                Ok(None) => had_successful_query = true,
                 Err(e) => {
                     tracing::warn!("Failed to query message by key from broker {}: {}", broker_addr, e);
+                    first_error.get_or_insert(e);
                 }
+            }
+        }
+
+        // QueryNotFound is a successful lookup even when another broker failed.
+        if !had_successful_query {
+            if let Some(error) = first_error {
+                return Err(error);
             }
         }
 

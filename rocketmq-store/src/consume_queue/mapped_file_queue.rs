@@ -1509,11 +1509,14 @@ impl MappedFileQueue {
     /// This is a critical method for disk space management.
     ///
     /// # Arguments
-    /// * `expired_time` - Maximum time a file can exist (milliseconds)
-    /// * `delete_files_interval` - Interval between deleting files (milliseconds)
-    /// * `interval_forcibly` - Force deletion interval (milliseconds)
-    /// * `clean_immediately` - Whether to clean immediately
-    /// * `delete_file_batch_max` - Maximum files to delete in one batch
+    /// * `expired_time` - Retention in milliseconds since the last modification.
+    ///   A negative value skips cleanup even when `clean_immediately` is set.
+    /// * `delete_files_interval` - Milliseconds between legacy deletion attempts.
+    /// * `interval_forcibly` - Force interval in milliseconds for legacy deletion.
+    /// * `clean_immediately` - Skip the age check. The newest file is still retained
+    ///   and the batch limit still applies.
+    /// * `delete_file_batch_max` - Maximum candidates per batch. A nonpositive
+    ///   value skips cleanup.
     ///
     /// # Returns
     /// Legacy namespace removals, or accepted retirement tickets in managed mode.
@@ -1844,16 +1847,14 @@ impl MappedFileQueue {
         self.storage.mapped_file_size()
     }
 
-    /// Retry deleting the first file
-    ///
-    /// Attempts to delete the first file if it's not available.
-    /// This is used for cleanup when a file is destroyed but still in the list.
+    /// Retries deletion of an unavailable first file in a legacy queue.
+    /// Managed queues leave retries to the durable reaper and return `false`.
     ///
     /// # Arguments
-    /// * `interval_forcibly` - Force deletion timeout (milliseconds)
+    /// * `interval_forcibly` - Force interval in milliseconds. A negative value skips the retry.
     ///
     /// # Returns
-    /// true if deletion succeeded, false otherwise
+    /// `true` only when the legacy retry reports removal from the file namespace.
     pub fn retry_delete_first_file(&self, interval_forcibly: i64) -> bool {
         self.cleanup_handle().retry_delete_first_file(interval_forcibly)
     }

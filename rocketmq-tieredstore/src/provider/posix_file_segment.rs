@@ -12,13 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::fs::OpenOptions;
+use std::io::Read;
+use std::io::Seek;
 use std::io::SeekFrom;
+use std::io::Write;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 
 #[cfg(windows)]
 use std::ffi::OsStr;
@@ -28,12 +33,11 @@ use std::iter;
 use std::os::windows::ffi::OsStrExt;
 
 use bytes::Bytes;
+use rocketmq_runtime::BlockingExecutor;
+use rocketmq_runtime::BlockingPoolPolicy;
+use rocketmq_runtime::TaskGroup;
 use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
-use tokio::fs::OpenOptions;
-use tokio::io::AsyncReadExt;
-use tokio::io::AsyncSeekExt;
-use tokio::io::AsyncWriteExt;
 
 use crate::error;
 use crate::file::FileSegmentType;
@@ -41,12 +45,35 @@ use crate::file::TieredFileSegment;
 use crate::metadata::FileSegmentMetadata;
 use crate::provider::TieredStoreProvider;
 
+/// Stores tiered segments as files below one root directory.
+///
+/// Every operation checks the path, opens the file and transfers the data in one
+/// blocking call. A [`TieredStore`](crate::TieredStore) runs these calls on its own
+/// [`BlockingExecutor`]. A provider that no store has bound runs them on the calling
+/// thread.
 #[derive(Clone)]
 pub struct PosixProvider {
-    root: PathBuf,
-    pub(crate) layout: Option<Arc<crate::service::layout_migration::Layout>>,
-    io_counters: Arc<PosixProviderIoCounters>,
+    files: Arc<PosixFiles>,
+    executor: Option<BlockingExecutor>,
 }
+
+/// The synchronous half of the provider. Its methods block.
+struct PosixFiles {
+    root: PathBuf,
+    layout: Option<Arc<crate::service::layout_migration::Layout>>,
+    io_counters: PosixProviderIoCounters,
+}
+
+/// Concurrent file operations of one store. They share the runtime's blocking threads
+/// with admitted lane work, so a slow tiered disk must not occupy all of them.
+const MAX_CONCURRENT_IO: usize = 8;
+
+/// Reads queue behind a slow disk instead of failing.
+const MAX_QUEUED_IO: usize = 65_536;
+
+/// A call that has started cannot be interrupted. Giving up on it would let a retry race
+/// with the write still in progress, so callers wait and apply their own read timeouts.
+const IO_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Default)]
 struct PosixProviderIoCounters {
@@ -86,11 +113,33 @@ pub struct PosixProviderIoSnapshot {
 
 impl PosixProvider {
     pub fn new(root: PathBuf) -> Self {
+        Self::with_layout(root, None)
+    }
+
+    pub(crate) fn with_layout(root: PathBuf, layout: Option<Arc<crate::service::layout_migration::Layout>>) -> Self {
         Self {
-            root,
-            layout: None,
-            io_counters: Arc::new(PosixProviderIoCounters::default()),
+            files: Arc::new(PosixFiles {
+                root,
+                layout,
+                io_counters: PosixProviderIoCounters::default(),
+            }),
+            executor: None,
         }
+    }
+
+    async fn run<T, F>(&self, operation: StoreOperation, name: &'static str, work: F) -> Result<T, StoreError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&PosixFiles) -> Result<T, StoreError> + Send + 'static,
+    {
+        let Some(executor) = &self.executor else {
+            return work(&self.files);
+        };
+        let files = self.files.clone();
+        executor
+            .spawn_io(name, move || work(&files))
+            .await
+            .map_err(|source| error::runtime_error(operation, source))?
     }
 
     pub(crate) fn validate_root(root: &Path, operation: StoreOperation) -> Result<(), StoreError> {
@@ -122,8 +171,20 @@ impl PosixProvider {
         true
     }
 
+    /// Returns a clone-shared cumulative snapshot suitable for measured-window deltas.
+    pub fn io_snapshot(&self) -> PosixProviderIoSnapshot {
+        PosixProviderIoSnapshot {
+            read_operations: self.files.io_counters.read_operations.load(Ordering::Relaxed),
+            write_operations: self.files.io_counters.write_operations.load(Ordering::Relaxed),
+            bytes_read: self.files.io_counters.bytes_read.load(Ordering::Relaxed),
+            bytes_written: self.files.io_counters.bytes_written.load(Ordering::Relaxed),
+        }
+    }
+}
+
+impl PosixFiles {
     fn resolve_lexical(&self, operation: StoreOperation, path: &str) -> Result<(PathBuf, PathBuf), StoreError> {
-        Self::validate_root(&self.root, operation)?;
+        PosixProvider::validate_root(&self.root, operation)?;
         let physical;
         let path = if let Some(layout) = &self.layout {
             physical = crate::file::path_codec::encode(layout.prefix()?, path);
@@ -149,14 +210,14 @@ impl PosixProvider {
         Ok((relative, full_path))
     }
 
-    async fn resolve_existing(
+    fn resolve_existing(
         &self,
         operation: StoreOperation,
         path: &str,
         access: PathAccess,
     ) -> Result<PathBuf, StoreError> {
         let (relative, full_path) = self.resolve_lexical(operation, path)?;
-        let Some(canonical_root) = self.canonical_root(operation, false, access).await? else {
+        let Some(canonical_root) = self.canonical_root(operation, false, access)? else {
             return Ok(full_path);
         };
 
@@ -164,7 +225,7 @@ impl PosixProvider {
         let mut components = relative.components().peekable();
         while let Some(component) = components.next() {
             current.push(component.as_os_str());
-            let metadata = match tokio::fs::symlink_metadata(&current).await {
+            let metadata = match std::fs::symlink_metadata(&current) {
                 Ok(metadata) => metadata,
                 Err(source) if source.kind() == std::io::ErrorKind::NotFound => break,
                 Err(source) => return Err(access.io_error(operation, source)),
@@ -176,33 +237,30 @@ impl PosixProvider {
                 &canonical_root,
                 access,
                 operation,
-            )
-            .await?;
+            )?;
         }
         Ok(full_path)
     }
 
-    async fn resolve_for_write(&self, operation: StoreOperation, path: &str) -> Result<PathBuf, StoreError> {
+    fn resolve_for_write(&self, operation: StoreOperation, path: &str) -> Result<PathBuf, StoreError> {
         let (relative, full_path) = self.resolve_lexical(operation, path)?;
         let canonical_root = self
-            .canonical_root(operation, true, PathAccess::Write)
-            .await?
+            .canonical_root(operation, true, PathAccess::Write)?
             .ok_or_else(|| error::internal_failure(operation))?;
 
         let mut current = self.root.clone();
         if let Some(parent) = relative.parent() {
             for component in parent.components() {
                 current.push(component.as_os_str());
-                let metadata = match tokio::fs::symlink_metadata(&current).await {
+                let metadata = match std::fs::symlink_metadata(&current) {
                     Ok(metadata) => metadata,
                     Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
-                        match tokio::fs::create_dir(&current).await {
+                        match std::fs::create_dir(&current) {
                             Ok(()) => {}
                             Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {}
                             Err(source) => return Err(PathAccess::Write.io_error(operation, source)),
                         }
-                        tokio::fs::symlink_metadata(&current)
-                            .await
+                        std::fs::symlink_metadata(&current)
                             .map_err(|source| PathAccess::Write.io_error(operation, source))?
                     }
                     Err(source) => return Err(PathAccess::Write.io_error(operation, source)),
@@ -214,12 +272,11 @@ impl PosixProvider {
                     &canonical_root,
                     PathAccess::Write,
                     operation,
-                )
-                .await?;
+                )?;
             }
         }
 
-        match tokio::fs::symlink_metadata(&full_path).await {
+        match std::fs::symlink_metadata(&full_path) {
             Ok(metadata) => {
                 self.validate_existing_component(
                     &full_path,
@@ -228,8 +285,7 @@ impl PosixProvider {
                     &canonical_root,
                     PathAccess::Write,
                     operation,
-                )
-                .await?;
+                )?;
             }
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
             Err(source) => return Err(PathAccess::Write.io_error(operation, source)),
@@ -237,38 +293,30 @@ impl PosixProvider {
         Ok(full_path)
     }
 
-    async fn canonical_root(
+    fn canonical_root(
         &self,
         operation: StoreOperation,
         create: bool,
         access: PathAccess,
     ) -> Result<Option<PathBuf>, StoreError> {
-        Self::validate_root(&self.root, operation)?;
-        let metadata = match tokio::fs::symlink_metadata(&self.root).await {
+        PosixProvider::validate_root(&self.root, operation)?;
+        let metadata = match std::fs::symlink_metadata(&self.root) {
             Ok(metadata) => metadata,
             Err(source) if source.kind() == std::io::ErrorKind::NotFound && !create => return Ok(None),
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
-                tokio::fs::create_dir_all(&self.root)
-                    .await
-                    .map_err(|source| access.io_error(operation, source))?;
-                tokio::fs::symlink_metadata(&self.root)
-                    .await
-                    .map_err(|source| access.io_error(operation, source))?
+                std::fs::create_dir_all(&self.root).map_err(|source| access.io_error(operation, source))?;
+                std::fs::symlink_metadata(&self.root).map_err(|source| access.io_error(operation, source))?
             }
             Err(source) => return Err(access.io_error(operation, source)),
         };
         validate_path_metadata(&self.root, &metadata, true, operation)?;
-        let canonical_root = tokio::fs::canonicalize(&self.root)
-            .await
-            .map_err(|source| access.io_error(operation, source))?;
-        let confirmed = tokio::fs::symlink_metadata(&self.root)
-            .await
-            .map_err(|source| access.io_error(operation, source))?;
+        let canonical_root = std::fs::canonicalize(&self.root).map_err(|source| access.io_error(operation, source))?;
+        let confirmed = std::fs::symlink_metadata(&self.root).map_err(|source| access.io_error(operation, source))?;
         validate_path_metadata(&self.root, &confirmed, true, operation)?;
         Ok(Some(canonical_root))
     }
 
-    async fn validate_existing_component(
+    fn validate_existing_component(
         &self,
         path: &Path,
         metadata: &std::fs::Metadata,
@@ -278,19 +326,15 @@ impl PosixProvider {
         operation: StoreOperation,
     ) -> Result<(), StoreError> {
         validate_path_metadata(path, metadata, must_be_directory, operation)?;
-        let canonical = tokio::fs::canonicalize(path)
-            .await
-            .map_err(|source| access.io_error(operation, source))?;
+        let canonical = std::fs::canonicalize(path).map_err(|source| access.io_error(operation, source))?;
         if !canonical.starts_with(canonical_root) {
             return Err(error::request_invalid(operation));
         }
-        let confirmed = tokio::fs::symlink_metadata(path)
-            .await
-            .map_err(|source| access.io_error(operation, source))?;
+        let confirmed = std::fs::symlink_metadata(path).map_err(|source| access.io_error(operation, source))?;
         validate_path_metadata(path, &confirmed, must_be_directory, operation)
     }
 
-    async fn validate_directory_tree(
+    fn validate_directory_tree(
         &self,
         root: &Path,
         canonical_root: &Path,
@@ -299,20 +343,12 @@ impl PosixProvider {
     ) -> Result<(), StoreError> {
         let mut directories = vec![root.to_path_buf()];
         while let Some(directory) = directories.pop() {
-            let mut entries = tokio::fs::read_dir(&directory)
-                .await
-                .map_err(|source| access.io_error(operation, source))?;
-            while let Some(entry) = entries
-                .next_entry()
-                .await
-                .map_err(|source| access.io_error(operation, source))?
-            {
+            let entries = std::fs::read_dir(&directory).map_err(|source| access.io_error(operation, source))?;
+            for entry in entries {
+                let entry = entry.map_err(|source| access.io_error(operation, source))?;
                 let path = entry.path();
-                let metadata = tokio::fs::symlink_metadata(&path)
-                    .await
-                    .map_err(|source| access.io_error(operation, source))?;
-                self.validate_existing_component(&path, &metadata, false, canonical_root, access, operation)
-                    .await?;
+                let metadata = std::fs::symlink_metadata(&path).map_err(|source| access.io_error(operation, source))?;
+                self.validate_existing_component(&path, &metadata, false, canonical_root, access, operation)?;
                 if metadata.is_dir() {
                     directories.push(path);
                 }
@@ -321,73 +357,29 @@ impl PosixProvider {
         Ok(())
     }
 
-    /// Returns a clone-shared cumulative snapshot suitable for measured-window deltas.
-    pub fn io_snapshot(&self) -> PosixProviderIoSnapshot {
-        PosixProviderIoSnapshot {
-            read_operations: self.io_counters.read_operations.load(Ordering::Relaxed),
-            write_operations: self.io_counters.write_operations.load(Ordering::Relaxed),
-            bytes_read: self.io_counters.bytes_read.load(Ordering::Relaxed),
-            bytes_written: self.io_counters.bytes_written.load(Ordering::Relaxed),
-        }
-    }
-}
-
-impl TieredStoreProvider for PosixProvider {
-    async fn create_segment(
-        &self,
-        operation: StoreOperation,
-        path: String,
-        segment_type: FileSegmentType,
-        base_offset: u64,
-        max_size: u64,
-    ) -> Result<TieredFileSegment<Self>, StoreError>
-    where
-        Self: Sized,
-    {
-        self.resolve_lexical(operation, &path)?;
-        let metadata = FileSegmentMetadata::new(path.clone(), segment_type, base_offset);
-        Ok(TieredFileSegment::new(
-            path,
-            segment_type,
-            base_offset,
-            max_size,
-            metadata,
-            self.clone(),
-        ))
-    }
-
-    async fn segment_size(&self, operation: StoreOperation, path: String) -> Result<u64, StoreError> {
-        let full_path = self.resolve_existing(operation, &path, PathAccess::Read).await?;
-        match tokio::fs::metadata(full_path).await {
+    fn segment_size(&self, operation: StoreOperation, path: &str) -> Result<u64, StoreError> {
+        let full_path = self.resolve_existing(operation, path, PathAccess::Read)?;
+        match std::fs::metadata(full_path) {
             Ok(metadata) => Ok(metadata.len()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(0),
             Err(source) => Err(error::io_failed(operation, source)),
         }
     }
 
-    async fn read(
-        &self,
-        operation: StoreOperation,
-        path: String,
-        position: u64,
-        length: usize,
-    ) -> Result<Bytes, StoreError> {
-        let full_path = self.resolve_existing(operation, &path, PathAccess::Read).await?;
+    fn read(&self, operation: StoreOperation, path: &str, position: u64, length: usize) -> Result<Bytes, StoreError> {
+        let full_path = self.resolve_existing(operation, path, PathAccess::Read)?;
         self.io_counters.read_operations.fetch_add(1, Ordering::Relaxed);
         let mut file = OpenOptions::new()
             .read(true)
             .open(&full_path)
-            .await
             .map_err(|source| error::io_failed(operation, source))?;
         file.seek(SeekFrom::Start(position))
-            .await
             .map_err(|source| error::io_failed(operation, source))?;
         let mut buffer = vec![0_u8; length];
         let mut read = 0;
         while read < length {
             let chunk = file
                 .read(&mut buffer[read..])
-                .await
                 .map_err(|source| error::io_failed(operation, source))?;
             if chunk == 0 {
                 break;
@@ -399,118 +391,100 @@ impl TieredStoreProvider for PosixProvider {
         Ok(Bytes::from(buffer))
     }
 
-    async fn write(
-        &self,
-        operation: StoreOperation,
-        path: String,
-        position: u64,
-        data: Bytes,
-    ) -> Result<usize, StoreError> {
-        let full_path = self.resolve_for_write(operation, &path).await?;
+    fn write(&self, operation: StoreOperation, path: &str, position: u64, data: &[u8]) -> Result<usize, StoreError> {
+        let full_path = self.resolve_for_write(operation, path)?;
         self.io_counters.write_operations.fetch_add(1, Ordering::Relaxed);
         let mut file = OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(false)
             .open(&full_path)
-            .await
             .map_err(|source| error::io_failed(operation, source))?;
         file.seek(SeekFrom::Start(position))
-            .await
             .map_err(|source| error::io_failed(operation, source))?;
-        file.write_all(&data)
-            .await
+        file.write_all(data)
             .map_err(|source| error::io_failed(operation, source))?;
-        file.flush()
-            .await
-            .map_err(|source| error::io_failed(operation, source))?;
+        file.flush().map_err(|source| error::io_failed(operation, source))?;
         self.io_counters
             .bytes_written
             .fetch_add(data.len() as u64, Ordering::Relaxed);
         Ok(data.len())
     }
 
-    async fn delete(&self, operation: StoreOperation, path: String) -> Result<(), StoreError> {
-        let full_path = self.resolve_existing(operation, &path, PathAccess::Write).await?;
-        match tokio::fs::remove_file(&full_path).await {
+    fn delete(&self, operation: StoreOperation, path: &str) -> Result<(), StoreError> {
+        let full_path = self.resolve_existing(operation, path, PathAccess::Write)?;
+        match std::fs::remove_file(&full_path) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(source) => Err(error::io_failed(operation, source)),
         }
     }
 
-    async fn sync(&self, operation: StoreOperation, path: String) -> Result<(), StoreError> {
-        let full_path = self.resolve_existing(operation, &path, PathAccess::Write).await?;
-        let metadata = match tokio::fs::metadata(&full_path).await {
+    fn sync(&self, operation: StoreOperation, path: &str) -> Result<(), StoreError> {
+        let full_path = self.resolve_existing(operation, path, PathAccess::Write)?;
+        let metadata = match std::fs::metadata(&full_path) {
             Ok(metadata) => metadata,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(source) => return Err(error::io_failed(operation, source)),
         };
         if metadata.is_dir() {
-            return sync_directory(operation, &full_path).await;
+            return sync_directory(operation, &full_path);
         }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .open(&full_path)
-            .await
             .map_err(|source| error::io_failed(operation, source))?;
-        file.sync_all()
-            .await
-            .map_err(|source| error::io_failed(operation, source))
+        file.sync_all().map_err(|source| error::io_failed(operation, source))
     }
 
-    async fn rename(&self, operation: StoreOperation, source: String, destination: String) -> Result<(), StoreError> {
-        let source_path = self.resolve_existing(operation, &source, PathAccess::Write).await?;
-        let destination_path = self.resolve_for_write(operation, &destination).await?;
-        rename_path(&source_path, &destination_path)
-            .await
-            .map_err(|source| error::io_failed(operation, source))?;
+    fn rename(&self, operation: StoreOperation, source: &str, destination: &str) -> Result<(), StoreError> {
+        let source_path = self.resolve_existing(operation, source, PathAccess::Write)?;
+        let destination_path = self.resolve_for_write(operation, destination)?;
+        rename_path(&source_path, &destination_path).map_err(|source| error::io_failed(operation, source))?;
         if let Some(parent) = destination_path.parent() {
-            sync_directory(operation, parent).await?;
+            sync_directory(operation, parent)?;
         }
         Ok(())
     }
 
-    async fn list(&self, operation: StoreOperation, prefix: String) -> Result<Vec<String>, StoreError> {
+    fn list(&self, operation: StoreOperation, prefix: &str) -> Result<Vec<String>, StoreError> {
         let root = if self.layout.is_none() && prefix.is_empty() && operation == StoreOperation::Load {
-            Self::validate_root(&self.root, operation)?;
+            PosixProvider::validate_root(&self.root, operation)?;
             self.root.clone()
         } else {
-            self.resolve_existing(operation, &prefix, PathAccess::Read).await?
+            self.resolve_existing(operation, prefix, PathAccess::Read)?
         };
-        let metadata = match tokio::fs::symlink_metadata(&root).await {
+        let metadata = match std::fs::symlink_metadata(&root) {
             Ok(metadata) => metadata,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(source) => return Err(error::io_failed(operation, source)),
         };
         let canonical_root = self
-            .canonical_root(operation, false, PathAccess::Read)
-            .await?
+            .canonical_root(operation, false, PathAccess::Read)?
             .ok_or_else(|| error::internal_failure(operation))?;
-        self.validate_existing_component(&root, &metadata, false, &canonical_root, PathAccess::Read, operation)
-            .await?;
+        self.validate_existing_component(&root, &metadata, false, &canonical_root, PathAccess::Read, operation)?;
         if metadata.is_file() {
-            return Ok(vec![prefix]);
+            return Ok(vec![prefix.to_owned()]);
         }
 
         let mut directories = vec![root];
         let mut paths = Vec::new();
         while let Some(directory) = directories.pop() {
-            let mut entries = tokio::fs::read_dir(&directory)
-                .await
-                .map_err(|source| error::io_failed(operation, source))?;
-            while let Some(entry) = entries
-                .next_entry()
-                .await
-                .map_err(|source| error::io_failed(operation, source))?
-            {
+            let entries = std::fs::read_dir(&directory).map_err(|source| error::io_failed(operation, source))?;
+            for entry in entries {
+                let entry = entry.map_err(|source| error::io_failed(operation, source))?;
                 let path = entry.path();
-                let metadata = tokio::fs::symlink_metadata(&path)
-                    .await
-                    .map_err(|source| error::io_failed(operation, source))?;
-                self.validate_existing_component(&path, &metadata, false, &canonical_root, PathAccess::Read, operation)
-                    .await?;
+                let metadata =
+                    std::fs::symlink_metadata(&path).map_err(|source| error::io_failed(operation, source))?;
+                self.validate_existing_component(
+                    &path,
+                    &metadata,
+                    false,
+                    &canonical_root,
+                    PathAccess::Read,
+                    operation,
+                )?;
                 if metadata.is_dir() {
                     directories.push(path);
                 } else if metadata.is_file() {
@@ -529,16 +503,15 @@ impl TieredStoreProvider for PosixProvider {
         Ok(paths)
     }
 
-    async fn delete_prefix(&self, operation: StoreOperation, prefix: String) -> Result<(), StoreError> {
-        let full_path = self.resolve_existing(operation, &prefix, PathAccess::Write).await?;
-        let metadata = match tokio::fs::symlink_metadata(&full_path).await {
+    fn delete_prefix(&self, operation: StoreOperation, prefix: &str) -> Result<(), StoreError> {
+        let full_path = self.resolve_existing(operation, prefix, PathAccess::Write)?;
+        let metadata = match std::fs::symlink_metadata(&full_path) {
             Ok(metadata) => metadata,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(source) => return Err(error::io_failed(operation, source)),
         };
         let canonical_root = self
-            .canonical_root(operation, false, PathAccess::Write)
-            .await?
+            .canonical_root(operation, false, PathAccess::Write)?
             .ok_or_else(|| error::internal_failure(operation))?;
         self.validate_existing_component(
             &full_path,
@@ -547,46 +520,151 @@ impl TieredStoreProvider for PosixProvider {
             &canonical_root,
             PathAccess::Write,
             operation,
-        )
-        .await?;
+        )?;
         let result = if metadata.is_dir() {
-            self.validate_directory_tree(&full_path, &canonical_root, PathAccess::Write, operation)
-                .await?;
-            tokio::fs::remove_dir_all(&full_path).await
+            self.validate_directory_tree(&full_path, &canonical_root, PathAccess::Write, operation)?;
+            std::fs::remove_dir_all(&full_path)
         } else {
-            tokio::fs::remove_file(&full_path).await
+            std::fs::remove_file(&full_path)
         };
         result.map_err(|source| error::io_failed(operation, source))
     }
 
-    async fn atomic_write(&self, operation: StoreOperation, path: String, data: Bytes) -> Result<(), StoreError> {
-        let destination = self.resolve_for_write(operation, &path).await?;
-        let temporary_key = Path::new(&path).with_extension("atomic.tmp");
-        let temporary = self
-            .resolve_for_write(operation, &path_to_string(&temporary_key))
-            .await?;
+    fn atomic_write(&self, operation: StoreOperation, path: &str, data: &[u8]) -> Result<(), StoreError> {
+        let destination = self.resolve_for_write(operation, path)?;
+        let temporary_key = Path::new(path).with_extension("atomic.tmp");
+        let temporary = self.resolve_for_write(operation, &path_to_string(&temporary_key))?;
         let mut file = OpenOptions::new()
             .create(true)
             .truncate(true)
             .write(true)
             .open(&temporary)
-            .await
             .map_err(|source| error::io_failed(operation, source))?;
-        file.write_all(&data)
-            .await
+        file.write_all(data)
             .map_err(|source| error::io_failed(operation, source))?;
-        file.sync_all()
-            .await
-            .map_err(|source| error::io_failed(operation, source))?;
+        file.sync_all().map_err(|source| error::io_failed(operation, source))?;
         drop(file);
 
-        replace_file(&temporary, &destination)
-            .await
-            .map_err(|source| error::io_failed(operation, source))?;
+        replace_file(&temporary, &destination).map_err(|source| error::io_failed(operation, source))?;
         if let Some(parent) = destination.parent() {
-            sync_directory(operation, parent).await?;
+            sync_directory(operation, parent)?;
         }
         Ok(())
+    }
+}
+
+impl TieredStoreProvider for PosixProvider {
+    fn bind_task_group(&mut self, owner: &TaskGroup) -> Result<(), StoreError> {
+        let policy = BlockingPoolPolicy {
+            name: "rocketmq-tieredstore.posix-io".to_string(),
+            max_concurrency: MAX_CONCURRENT_IO,
+            max_queue_depth: MAX_QUEUED_IO,
+            queue_timeout: IO_WAIT,
+            task_timeout: IO_WAIT,
+            ..BlockingPoolPolicy::default()
+        };
+        let executor = BlockingExecutor::new_isolated(policy, owner.clone())
+            .map_err(|source| error::internal_failure_source(StoreOperation::Start, source))?;
+        self.executor = Some(executor);
+        Ok(())
+    }
+
+    async fn create_segment(
+        &self,
+        operation: StoreOperation,
+        path: String,
+        segment_type: FileSegmentType,
+        base_offset: u64,
+        max_size: u64,
+    ) -> Result<TieredFileSegment<Self>, StoreError>
+    where
+        Self: Sized,
+    {
+        self.files.resolve_lexical(operation, &path)?;
+        let metadata = FileSegmentMetadata::new(path.clone(), segment_type, base_offset);
+        Ok(TieredFileSegment::new(
+            path,
+            segment_type,
+            base_offset,
+            max_size,
+            metadata,
+            self.clone(),
+        ))
+    }
+
+    async fn segment_size(&self, operation: StoreOperation, path: String) -> Result<u64, StoreError> {
+        self.run(operation, "tiered-posix-size", move |files| {
+            files.segment_size(operation, &path)
+        })
+        .await
+    }
+
+    async fn read(
+        &self,
+        operation: StoreOperation,
+        path: String,
+        position: u64,
+        length: usize,
+    ) -> Result<Bytes, StoreError> {
+        self.run(operation, "tiered-posix-read", move |files| {
+            files.read(operation, &path, position, length)
+        })
+        .await
+    }
+
+    async fn write(
+        &self,
+        operation: StoreOperation,
+        path: String,
+        position: u64,
+        data: Bytes,
+    ) -> Result<usize, StoreError> {
+        self.run(operation, "tiered-posix-write", move |files| {
+            files.write(operation, &path, position, &data)
+        })
+        .await
+    }
+
+    async fn delete(&self, operation: StoreOperation, path: String) -> Result<(), StoreError> {
+        self.run(operation, "tiered-posix-delete", move |files| {
+            files.delete(operation, &path)
+        })
+        .await
+    }
+
+    async fn sync(&self, operation: StoreOperation, path: String) -> Result<(), StoreError> {
+        self.run(operation, "tiered-posix-sync", move |files| {
+            files.sync(operation, &path)
+        })
+        .await
+    }
+
+    async fn rename(&self, operation: StoreOperation, source: String, destination: String) -> Result<(), StoreError> {
+        self.run(operation, "tiered-posix-rename", move |files| {
+            files.rename(operation, &source, &destination)
+        })
+        .await
+    }
+
+    async fn list(&self, operation: StoreOperation, prefix: String) -> Result<Vec<String>, StoreError> {
+        self.run(operation, "tiered-posix-list", move |files| {
+            files.list(operation, &prefix)
+        })
+        .await
+    }
+
+    async fn delete_prefix(&self, operation: StoreOperation, prefix: String) -> Result<(), StoreError> {
+        self.run(operation, "tiered-posix-delete-prefix", move |files| {
+            files.delete_prefix(operation, &prefix)
+        })
+        .await
+    }
+
+    async fn atomic_write(&self, operation: StoreOperation, path: String, data: Bytes) -> Result<(), StoreError> {
+        self.run(operation, "tiered-posix-atomic-write", move |files| {
+            files.atomic_write(operation, &path, &data)
+        })
+        .await
     }
 }
 
@@ -634,15 +712,13 @@ fn relative_provider_path(operation: StoreOperation, root: &Path, path: &Path) -
 }
 
 #[cfg(unix)]
-pub(crate) async fn sync_directory(operation: StoreOperation, path: &Path) -> Result<(), StoreError> {
+fn sync_directory(operation: StoreOperation, path: &Path) -> Result<(), StoreError> {
     let directory = OpenOptions::new()
         .read(true)
         .open(path)
-        .await
         .map_err(|source| error::io_failed(operation, source))?;
     directory
         .sync_all()
-        .await
         .map_err(|source| error::io_failed(operation, source))
 }
 
@@ -653,23 +729,23 @@ impl std::fmt::Debug for PosixProvider {
 }
 
 #[cfg(windows)]
-pub(crate) async fn sync_directory(_operation: StoreOperation, _path: &Path) -> Result<(), StoreError> {
+fn sync_directory(_operation: StoreOperation, _path: &Path) -> Result<(), StoreError> {
     // MoveFileExW/ReplaceFileW with WRITE_THROUGH provide the Windows metadata durability boundary.
     Ok(())
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(crate) async fn sync_directory(_operation: StoreOperation, _path: &Path) -> Result<(), StoreError> {
+fn sync_directory(_operation: StoreOperation, _path: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
 #[cfg(not(windows))]
-pub(crate) async fn rename_path(source: &Path, destination: &Path) -> std::io::Result<()> {
-    tokio::fs::rename(source, destination).await
+fn rename_path(source: &Path, destination: &Path) -> std::io::Result<()> {
+    std::fs::rename(source, destination)
 }
 
 #[cfg(windows)]
-pub(crate) async fn rename_path(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_path(source: &Path, destination: &Path) -> std::io::Result<()> {
     let destination = wide_path(destination);
     let source = wide_path(source);
     // SAFETY: Both UTF-16 buffers are NUL-terminated and remain alive for the duration of MoveFileExW.
@@ -688,14 +764,14 @@ pub(crate) async fn rename_path(source: &Path, destination: &Path) -> std::io::R
 }
 
 #[cfg(not(windows))]
-async fn replace_file(source: &Path, destination: &Path) -> std::io::Result<()> {
-    tokio::fs::rename(source, destination).await
+pub(crate) fn replace_file(source: &Path, destination: &Path) -> std::io::Result<()> {
+    std::fs::rename(source, destination)
 }
 
 #[cfg(windows)]
-async fn replace_file(source: &Path, destination: &Path) -> std::io::Result<()> {
-    if !tokio::fs::try_exists(destination).await? {
-        return tokio::fs::rename(source, destination).await;
+pub(crate) fn replace_file(source: &Path, destination: &Path) -> std::io::Result<()> {
+    if !destination.try_exists()? {
+        return std::fs::rename(source, destination);
     }
     let destination = wide_path(destination);
     let source = wide_path(source);
@@ -816,6 +892,71 @@ mod tests {
         assert_eq!(after_failed_read.read_operations, 2);
         assert_eq!(after_failed_read.bytes_read, 4);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn binding_moves_posix_work_off_the_calling_thread() {
+        let root = tempfile::tempdir().unwrap();
+        let mut provider = PosixProvider::new(root.path().to_path_buf());
+        let owner = rocketmq_runtime::RuntimeContext::from_current("posix-io").service_context("tiered");
+        let caller = std::thread::current().id();
+
+        // A blocking worker can finish before the first poll returns. Observe the
+        // thread inside the same dispatch path used by the file operations.
+        let thread_id = |_: &super::PosixFiles| Ok(std::thread::current().id());
+        let inline = provider
+            .run(StoreOperation::Read, "posix-thread", thread_id)
+            .await
+            .unwrap();
+        assert_eq!(inline, caller);
+
+        provider.bind_task_group(owner.task_group()).unwrap();
+        let worker = provider
+            .run(StoreOperation::Read, "posix-thread", thread_id)
+            .await
+            .unwrap();
+        assert_ne!(worker, caller);
+    }
+
+    #[tokio::test]
+    async fn a_bound_provider_leaves_the_calling_thread_and_wrappers_forward_the_owner() {
+        const OP: StoreOperation = StoreOperation::AppendDerived;
+        for rate in [0, 1 << 30] {
+            let owner = rocketmq_runtime::RuntimeContext::from_current("posix-io").service_context("tiered");
+            let root = tempfile::tempdir().unwrap();
+            let config = crate::TieredStoreConfig {
+                storage_level: crate::TieredStorageLevel::Force,
+                storage_provider_id: "posix".into(),
+                store_path_root_dir: root.path().to_path_buf(),
+                upload_rate_limit_bytes_per_second: rate,
+                ..Default::default()
+            };
+            let mut provider = crate::provider::ProviderKind::from_config(&config).unwrap().unwrap();
+            let unbound = provider.clone();
+            provider.bind_task_group(owner.task_group()).unwrap();
+            let clone = provider.clone();
+            let written = clone
+                .write(OP, "a/b/0".into(), 0, Bytes::from_static(b"payload"))
+                .await
+                .unwrap();
+            assert_eq!(written, 7);
+            assert_eq!(provider.read(OP, "a/b/0".into(), 3, 64).await.unwrap(), "load");
+            let error = provider.read(OP, "a/b/1".into(), 0, 1).await.unwrap_err();
+            assert!(
+                crate::error::is_missing_object(&error),
+                "the I/O cause survives: {error:?}"
+            );
+            assert!(provider.write(OP, "../b".into(), 0, Bytes::new()).await.is_err());
+
+            // Only clones made after binding should stop admitting I/O with the owner.
+            owner.task_group().cancel();
+            let rejected = clone
+                .write(OP, "a/b/0".into(), 0, Bytes::from_static(b"x"))
+                .await
+                .unwrap_err();
+            assert_eq!(rejected.descriptor(), &rocketmq_error::STORAGE_UNAVAILABLE);
+            assert_eq!(unbound.read(OP, "a/b/0".into(), 0, 7).await.unwrap(), "payload");
+        }
     }
 
     #[tokio::test]

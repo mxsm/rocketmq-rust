@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub mod codec;
 pub mod config;
 mod crc;
 pub mod dispatcher;
@@ -22,6 +23,7 @@ pub mod file;
 mod index;
 pub mod lifecycle;
 pub mod metadata;
+pub mod object_store;
 pub mod provider;
 pub mod read_policy;
 pub(crate) mod runtime;

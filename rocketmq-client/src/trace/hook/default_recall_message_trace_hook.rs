@@ -124,50 +124,14 @@ fn build_recall_trace_context(
 
 #[cfg(test)]
 mod tests {
-    use std::any::Any;
     use std::collections::HashMap;
     use std::sync::Arc;
-    use std::sync::Mutex;
 
     use rocketmq_model::common::producer::recall_message_handle::HandleV1;
     use rocketmq_protocol::protocol::header::recall_message_response_header::RecallMessageResponseHeader;
 
     use super::*;
-    use crate::base::access_channel::AccessChannel;
-    use crate::trace::trace_dispatcher::TraceDispatcher;
-
-    #[derive(Default)]
-    struct CapturingTraceDispatcher {
-        contexts: Mutex<Vec<TraceContext>>,
-    }
-
-    impl TraceDispatcher for CapturingTraceDispatcher {
-        fn start(&self, _name_srv_addr: &str, _access_channel: AccessChannel) -> crate::ClientResult<()> {
-            Ok(())
-        }
-
-        fn append(&self, ctx: &dyn Any) -> bool {
-            let Some(trace_context) = ctx.downcast_ref::<TraceContext>() else {
-                return false;
-            };
-            self.contexts.lock().expect("capture lock").push(trace_context.clone());
-            true
-        }
-
-        fn flush(&self) -> crate::ClientResult<()> {
-            Ok(())
-        }
-
-        fn shutdown(&self) {}
-
-        fn as_any(&self) -> &dyn Any {
-            self
-        }
-
-        fn as_mut_any(&mut self) -> &mut dyn Any {
-            self
-        }
-    }
+    use crate::trace::hook::test_support::CapturingTraceDispatcher;
 
     #[test]
     fn recall_trace_hook_appends_java_compatible_context_when_enabled() {
@@ -193,7 +157,7 @@ mod tests {
         hook.do_after_response("127.0.0.1:10911".parse().expect("socket addr"), &request, &mut response)
             .expect("recall hook");
 
-        let contexts = dispatcher.contexts.lock().expect("capture lock");
+        let contexts = dispatcher.contexts();
         assert_eq!(contexts.len(), 1);
         let context = &contexts[0];
         assert_eq!(context.trace_type, Some(TraceType::Recall));
@@ -234,6 +198,6 @@ mod tests {
         hook.do_after_response("127.0.0.1:10911".parse().expect("socket addr"), &request, &mut response)
             .expect("recall hook");
 
-        assert!(dispatcher.contexts.lock().expect("capture lock").is_empty());
+        assert!(dispatcher.contexts().is_empty());
     }
 }

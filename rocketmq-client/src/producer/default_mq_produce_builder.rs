@@ -272,7 +272,9 @@ impl DefaultMQProducerBuilder {
         self
     }
 
-    /// Set the maximum message body size for a single batch (bytes).
+    /// Sets the per-batch flush threshold in message body bytes.
+    /// After each append, the accumulator requests a flush if the combined body
+    /// size exceeds this threshold. Equality alone does not trigger a flush.
     /// Omit this call to keep the accumulator's current setting. A new accumulator starts at 32 KiB.
     #[inline]
     pub fn batch_max_bytes(mut self, bytes: u64) -> Self {
