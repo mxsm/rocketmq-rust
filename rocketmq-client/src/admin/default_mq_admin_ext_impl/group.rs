@@ -244,64 +244,16 @@ impl DefaultMQAdminExtImpl {
             )
             .await?;
 
-        let mut rollback_stats_list = Vec::new();
-        let mut has_consumed = false;
-
-        for (queue, offset_wrapper) in &consume_stats.offset_table {
-            if queue.topic() == &topic {
-                has_consumed = true;
-                rollback_stats_list.push(
-                    self.reset_queue_offset(
-                        broker_addr.clone(),
-                        consumer_group.clone(),
-                        queue.clone(),
-                        offset_wrapper,
-                        timestamp,
-                        force,
-                    )
-                    .await?,
-                );
-            }
-        }
-
-        if !has_consumed {
-            let topic_status = self
-                .mq_client_api()?
-                .get_topic_stats_info(
-                    &broker_addr,
-                    GetTopicStatsInfoRequestHeader {
-                        topic: topic.clone(),
-                        topic_request_header: None,
-                    },
-                    self.remoting_timeout_millis()?,
-                )
-                .await?;
-
-            for queue_id in 0..queue_data.read_queue_nums() {
-                let queue = MessageQueue::from_parts(topic.clone(), queue_data.broker_name().clone(), queue_id as i32);
-                let mut offset_wrapper = OffsetWrapper::new();
-                let topic_offset = topic_status
-                    .get_offset_table()
-                    .get(&queue)
-                    .cloned()
-                    .unwrap_or_else(TopicOffset::new);
-                offset_wrapper.set_broker_offset(topic_offset.get_max_offset());
-                offset_wrapper.set_consumer_offset(topic_offset.get_min_offset());
-                rollback_stats_list.push(
-                    self.reset_queue_offset(
-                        broker_addr.clone(),
-                        consumer_group.clone(),
-                        queue,
-                        &offset_wrapper,
-                        timestamp,
-                        force,
-                    )
-                    .await?,
-                );
-            }
-        }
-
-        Ok(rollback_stats_list)
+        self.reset_legacy_queue_offsets(
+            broker_addr,
+            queue_data,
+            consumer_group,
+            topic,
+            timestamp,
+            force,
+            consume_stats,
+        )
+        .await
     }
 
     pub(super) async fn message_consumed_by_group(

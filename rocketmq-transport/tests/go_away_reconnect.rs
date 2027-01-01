@@ -325,8 +325,8 @@ async fn start_client_with_security(
     client
 }
 
-fn expect_response(outcome: OutboundRequestResult) -> RemotingCommand {
-    match outcome {
+fn expect_response(outbound_request_result: OutboundRequestResult) -> RemotingCommand {
+    match outbound_request_result {
         OutboundRequestResult::Response(response) => response,
         OutboundRequestResult::Rejected(rejection) => {
             panic!(

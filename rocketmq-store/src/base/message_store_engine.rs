@@ -461,7 +461,10 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
     /// Get number of the bytes that have been stored in commit log and not yet dispatched.
     fn dispatch_behind_bytes(&self) -> i64;
 
-    /// Flush the message store to persist all data.
+    /// Attempts to flush the CommitLog and returns the durable offset.
+    ///
+    /// On failure, the local file store logs the error and returns the current
+    /// flushed offset. Use [`Self::try_flush`] to receive the error.
     fn flush(&self) -> i64;
 
     /// Flush the message store without discarding the typed failure cause.

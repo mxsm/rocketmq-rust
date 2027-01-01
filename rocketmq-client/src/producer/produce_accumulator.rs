@@ -193,8 +193,8 @@ pub struct ProduceAccumulator {
     lifecycle: StdMutex<AccumulatorLifecycleState>,
     message_budget: ResourceBudget,
     flushes: Arc<BatchFlushService>,
-    guard_thread_for_sync_send: GuardForSyncSendService,
-    guard_thread_for_async_send: GuardForAsyncSendService,
+    guard_thread_for_sync_send: BatchGuardService,
+    guard_thread_for_async_send: BatchGuardService,
     currently_hold_size: Arc<AtomicU64>,
     sync_send_batchs: Arc<DashMap<AggregateKey, Arc<Mutex<MessageAccumulation>>>>,
     async_send_batchs: Arc<DashMap<AggregateKey, Arc<Mutex<MessageAccumulation>>>>,
@@ -272,12 +272,14 @@ impl ProduceAccumulator {
             lifecycle: StdMutex::new(AccumulatorLifecycleState::default()),
             message_budget,
             flushes,
-            guard_thread_for_async_send: GuardForAsyncSendService::new(
+            guard_thread_for_async_send: BatchGuardService::new(
+                BatchMode::Async,
                 service_context.component("async-batch-guard"),
                 instance_name,
                 resource_budget.clone(),
             ),
-            guard_thread_for_sync_send: GuardForSyncSendService::new(
+            guard_thread_for_sync_send: BatchGuardService::new(
+                BatchMode::Sync,
                 service_context.component("sync-batch-guard"),
                 instance_name,
                 resource_budget,
@@ -523,16 +525,11 @@ impl ProduceAccumulator {
     ) -> crate::ClientResult<Batch> {
         let batch = MessageAccumulation::new(key.clone(), producer.clone());
         let deadline = batch.deadline_ms(u64::from(hold_ms));
-        match mode {
-            BatchMode::Sync => {
-                self.guard_thread_for_sync_send
-                    .schedule_batch(key.clone(), batch.create_time, deadline)?
-            }
-            BatchMode::Async => {
-                self.guard_thread_for_async_send
-                    .schedule_batch(key.clone(), batch.create_time, deadline)?
-            }
-        }
+        let guard = match mode {
+            BatchMode::Sync => &self.guard_thread_for_sync_send,
+            BatchMode::Async => &self.guard_thread_for_async_send,
+        };
+        guard.schedule_batch(key.clone(), batch.create_time, deadline)?;
         Ok(Arc::new(Mutex::new(batch)))
     }
 
@@ -1685,7 +1682,8 @@ impl MessageAccumulation {
     }
 }
 
-struct GuardForSyncSendService {
+struct BatchGuardService {
+    mode: BatchMode,
     service_context: ChildServiceContext,
     service_name: String,
     resource_budget: ResourceBudget,
@@ -1931,9 +1929,15 @@ fn drain_due_batches(
     }
 }
 
-impl GuardForSyncSendService {
-    pub fn new(service_context: ChildServiceContext, service_name: &str, resource_budget: ResourceBudget) -> Self {
+impl BatchGuardService {
+    fn new(
+        mode: BatchMode,
+        service_context: ChildServiceContext,
+        service_name: &str,
+        resource_budget: ResourceBudget,
+    ) -> Self {
         Self {
+            mode,
             service_context,
             service_name: service_name.to_string(),
             resource_budget,
@@ -1943,11 +1947,22 @@ impl GuardForSyncSendService {
         }
     }
 
+    fn mode_name(&self) -> &'static str {
+        match self.mode {
+            BatchMode::Sync => "sync",
+            BatchMode::Async => "async",
+        }
+    }
+
     fn state(&self) -> StdMutexGuard<'_, GuardServiceState> {
         match self.state.lock() {
             Ok(state) => state,
             Err(poisoned) => {
-                tracing::warn!("{} sync batch guard lifecycle lock was poisoned", self.service_name);
+                tracing::warn!(
+                    "{} {} batch guard lifecycle lock was poisoned",
+                    self.service_name,
+                    self.mode_name()
+                );
                 poisoned.into_inner()
             }
         }
@@ -1962,63 +1977,65 @@ impl GuardForSyncSendService {
     ) -> crate::ClientResult<()> {
         let mut state = self.state();
         if state.stopping {
-            return Err(crate::mq_client_err!("sync batch guard is stopping"));
+            return Err(crate::mq_client_err!(format!(
+                "{} batch guard is stopping",
+                self.mode_name()
+            )));
         }
         if state.task_handle.as_ref().is_some_and(|handle| !handle.is_finished()) {
-            tracing::warn!("{} sync batch guard already started", self.service_name);
+            tracing::warn!("{} {} batch guard already started", self.service_name, self.mode_name());
             return Ok(());
         }
 
         let service_name = self.service_name.clone();
         let stopped = self.stopped.clone();
         let metrics = self.metrics.clone();
-        let schedule_queue = build_guard_schedule_queue(&self.resource_budget, "sync-batch-deadlines")?;
+        let mode = self.mode;
+        let (queue_name, task_name) = match mode {
+            BatchMode::Sync => ("sync-batch-deadlines", "rocketmq-client-sync-batch-guard"),
+            BatchMode::Async => ("async-batch-deadlines", "rocketmq-client-async-batch-guard"),
+        };
+        let schedule_queue = build_guard_schedule_queue(&self.resource_budget, queue_name)?;
         let task_schedule_queue = schedule_queue.clone();
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         self.stopped.store(false, Ordering::Release);
 
-        let task_handle = spawn_guard_task(
-            &self.service_context,
-            "rocketmq-client-sync-batch-guard",
-            shutdown_tx,
-            async move {
-                tracing::info!("{} service started", service_name);
+        let task_handle = spawn_guard_task(&self.service_context, task_name, shutdown_tx, async move {
+            tracing::info!("{} service started", service_name);
 
-                let mut deadlines = BinaryHeap::new();
-                let mut sequence = 0u64;
+            let mut deadlines = BinaryHeap::new();
+            let mut sequence = 0u64;
 
-                loop {
-                    if stopped.load(Ordering::Acquire) {
-                        break;
-                    }
-
-                    let next_deadline_ms = deadlines.peek().map(|deadline: &GuardDeadline| deadline.deadline_ms);
-                    match wait_guard_deadline_or_schedule(&mut shutdown_rx, &task_schedule_queue, next_deadline_ms)
-                        .await
-                    {
-                        GuardWakeEvent::Schedule(command) => {
-                            push_guard_deadline(&mut deadlines, *command, &mut sequence);
-                        }
-                        GuardWakeEvent::Deadline => {
-                            metrics.record_wakeup();
-                            drain_due_batches(
-                                &mut deadlines,
-                                &batches,
-                                &flushes,
-                                BatchMode::Sync,
-                                hold_size,
-                                hold_ms as u64,
-                                &metrics,
-                            );
-                        }
-                        GuardWakeEvent::Shutdown => break,
-                    }
+            loop {
+                if stopped.load(Ordering::Acquire) {
+                    break;
                 }
 
-                tracing::info!("{} service ended", service_name);
-            },
-        );
-        let task_handle = task_handle.ok_or_else(|| crate::mq_client_err!("failed to spawn sync batch guard"))?;
+                let next_deadline_ms = deadlines.peek().map(|deadline: &GuardDeadline| deadline.deadline_ms);
+                match wait_guard_deadline_or_schedule(&mut shutdown_rx, &task_schedule_queue, next_deadline_ms).await {
+                    GuardWakeEvent::Schedule(command) => {
+                        push_guard_deadline(&mut deadlines, *command, &mut sequence);
+                    }
+                    GuardWakeEvent::Deadline => {
+                        metrics.record_wakeup();
+                        drain_due_batches(
+                            &mut deadlines,
+                            &batches,
+                            &flushes,
+                            mode,
+                            hold_size,
+                            hold_ms as u64,
+                            &metrics,
+                        );
+                    }
+                    GuardWakeEvent::Shutdown => break,
+                }
+            }
+
+            tracing::info!("{} service ended", service_name);
+        });
+        let task_handle = task_handle
+            .ok_or_else(|| crate::mq_client_err!(format!("failed to spawn {} batch guard", self.mode_name())))?;
         state.schedule_queue = Some(schedule_queue);
         state.task_handle = Some(task_handle);
         Ok(())
@@ -2032,7 +2049,10 @@ impl GuardForSyncSendService {
     ) -> crate::ClientResult<()> {
         let schedule_queue = self.state().schedule_queue.clone();
         let Some(schedule_queue) = schedule_queue else {
-            return Err(crate::mq_client_err!("sync batch deadline scheduler is not running"));
+            return Err(crate::mq_client_err!(format!(
+                "{} batch deadline scheduler is not running",
+                self.mode_name()
+            )));
         };
         let command = GuardScheduleCommand {
             aggregate_key,
@@ -2041,9 +2061,10 @@ impl GuardForSyncSendService {
         };
         let retained_bytes = command.retained_bytes();
         match schedule_queue.try_push_data(command, retained_bytes) {
-            rocketmq_runtime::QueueEnqueueStatus::Rejected { .. } => {
-                Err(crate::mq_client_err!("sync batch deadline queue is full"))
-            }
+            rocketmq_runtime::QueueEnqueueStatus::Rejected { .. } => Err(crate::mq_client_err!(format!(
+                "{} batch deadline queue is full",
+                self.mode_name()
+            ))),
             rocketmq_runtime::QueueEnqueueStatus::Enqueued
             | rocketmq_runtime::QueueEnqueueStatus::Coalesced { .. }
             | rocketmq_runtime::QueueEnqueueStatus::DroppedStale { .. } => Ok(()),
@@ -2054,7 +2075,7 @@ impl GuardForSyncSendService {
         guard_metrics_snapshot(&self.metrics, self.state().schedule_queue.as_ref())
     }
 
-    pub fn shutdown(&self) {
+    fn shutdown(&self) {
         self.stopped.store(true, Ordering::Release);
         let handle = {
             let mut state = self.state();
@@ -2074,14 +2095,15 @@ impl GuardForSyncSendService {
         if let Some(handle) = handle {
             if !handle.shutdown_blocking(GUARD_TASK_SHUTDOWN_TIMEOUT) {
                 tracing::warn!(
-                    "{} sync batch guard did not stop before timeout; aborted",
-                    self.service_name
+                    "{} {} batch guard did not stop before timeout; aborted",
+                    self.service_name,
+                    self.mode_name()
                 );
             }
         }
     }
 
-    pub async fn shutdown_async(&self) {
+    async fn shutdown_async(&self) {
         self.stopped.store(true, Ordering::Release);
         let handle = {
             let mut state = self.state();
@@ -2101,204 +2123,9 @@ impl GuardForSyncSendService {
         if let Some(handle) = handle {
             if !handle.shutdown_async(GUARD_TASK_SHUTDOWN_TIMEOUT).await {
                 tracing::warn!(
-                    "{} sync batch guard did not stop before timeout; aborted",
-                    self.service_name
-                );
-            }
-        }
-    }
-
-    fn task_count(&self) -> usize {
-        self.state()
-            .task_handle
-            .as_ref()
-            .map(GuardTaskHandle::task_count)
-            .unwrap_or_default()
-    }
-}
-
-struct GuardForAsyncSendService {
-    service_context: ChildServiceContext,
-    service_name: String,
-    resource_budget: ResourceBudget,
-    stopped: Arc<AtomicBool>,
-    state: StdMutex<GuardServiceState>,
-    metrics: Arc<BatchGuardMetrics>,
-}
-
-impl GuardForAsyncSendService {
-    pub fn new(service_context: ChildServiceContext, service_name: &str, resource_budget: ResourceBudget) -> Self {
-        Self {
-            service_context,
-            service_name: service_name.to_string(),
-            resource_budget,
-            stopped: Arc::new(AtomicBool::new(false)),
-            state: StdMutex::new(GuardServiceState::default()),
-            metrics: Arc::new(BatchGuardMetrics::default()),
-        }
-    }
-
-    fn state(&self) -> StdMutexGuard<'_, GuardServiceState> {
-        match self.state.lock() {
-            Ok(state) => state,
-            Err(poisoned) => {
-                tracing::warn!("{} async batch guard lifecycle lock was poisoned", self.service_name);
-                poisoned.into_inner()
-            }
-        }
-    }
-
-    fn start(
-        &self,
-        batches: BatchMap,
-        flushes: Arc<BatchFlushService>,
-        hold_size: usize,
-        hold_ms: u32,
-    ) -> crate::ClientResult<()> {
-        let mut state = self.state();
-        if state.stopping {
-            return Err(crate::mq_client_err!("async batch guard is stopping"));
-        }
-        if state.task_handle.as_ref().is_some_and(|handle| !handle.is_finished()) {
-            tracing::warn!("{} async batch guard already started", self.service_name);
-            return Ok(());
-        }
-
-        let service_name = self.service_name.clone();
-        let stopped = self.stopped.clone();
-        let metrics = self.metrics.clone();
-        let schedule_queue = build_guard_schedule_queue(&self.resource_budget, "async-batch-deadlines")?;
-        let task_schedule_queue = schedule_queue.clone();
-        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        self.stopped.store(false, Ordering::Release);
-
-        let task_handle = spawn_guard_task(
-            &self.service_context,
-            "rocketmq-client-async-batch-guard",
-            shutdown_tx,
-            async move {
-                tracing::info!("{} service started", service_name);
-
-                let mut deadlines = BinaryHeap::new();
-                let mut sequence = 0u64;
-
-                loop {
-                    if stopped.load(Ordering::Acquire) {
-                        break;
-                    }
-
-                    let next_deadline_ms = deadlines.peek().map(|deadline: &GuardDeadline| deadline.deadline_ms);
-                    match wait_guard_deadline_or_schedule(&mut shutdown_rx, &task_schedule_queue, next_deadline_ms)
-                        .await
-                    {
-                        GuardWakeEvent::Schedule(command) => {
-                            push_guard_deadline(&mut deadlines, *command, &mut sequence);
-                        }
-                        GuardWakeEvent::Deadline => {
-                            metrics.record_wakeup();
-                            drain_due_batches(
-                                &mut deadlines,
-                                &batches,
-                                &flushes,
-                                BatchMode::Async,
-                                hold_size,
-                                hold_ms as u64,
-                                &metrics,
-                            );
-                        }
-                        GuardWakeEvent::Shutdown => break,
-                    }
-                }
-
-                tracing::info!("{} service ended", service_name);
-            },
-        );
-        let task_handle = task_handle.ok_or_else(|| crate::mq_client_err!("failed to spawn async batch guard"))?;
-        state.schedule_queue = Some(schedule_queue);
-        state.task_handle = Some(task_handle);
-        Ok(())
-    }
-
-    fn schedule_batch(
-        &self,
-        aggregate_key: AggregateKey,
-        create_time: u64,
-        deadline_ms: u64,
-    ) -> crate::ClientResult<()> {
-        let schedule_queue = self.state().schedule_queue.clone();
-        let Some(schedule_queue) = schedule_queue else {
-            return Err(crate::mq_client_err!("async batch deadline scheduler is not running"));
-        };
-        let command = GuardScheduleCommand {
-            aggregate_key,
-            create_time,
-            deadline_ms,
-        };
-        let retained_bytes = command.retained_bytes();
-        match schedule_queue.try_push_data(command, retained_bytes) {
-            rocketmq_runtime::QueueEnqueueStatus::Rejected { .. } => {
-                Err(crate::mq_client_err!("async batch deadline queue is full"))
-            }
-            rocketmq_runtime::QueueEnqueueStatus::Enqueued
-            | rocketmq_runtime::QueueEnqueueStatus::Coalesced { .. }
-            | rocketmq_runtime::QueueEnqueueStatus::DroppedStale { .. } => Ok(()),
-        }
-    }
-
-    fn metrics_snapshot(&self) -> BatchGuardMetricsSnapshot {
-        guard_metrics_snapshot(&self.metrics, self.state().schedule_queue.as_ref())
-    }
-
-    /// Internal method to send batch (used by guard thread)
-    pub fn shutdown(&self) {
-        self.stopped.store(true, Ordering::Release);
-        let handle = {
-            let mut state = self.state();
-            if state.stopping {
-                return;
-            }
-            state.stopping = true;
-            if let Some(queue) = state.schedule_queue.take() {
-                queue.close();
-            }
-            state.task_handle.take()
-        };
-        let _stopping_reset = GuardStoppingReset {
-            state: &self.state,
-            service_name: &self.service_name,
-        };
-        if let Some(handle) = handle {
-            if !handle.shutdown_blocking(GUARD_TASK_SHUTDOWN_TIMEOUT) {
-                tracing::warn!(
-                    "{} async batch guard did not stop before timeout; aborted",
-                    self.service_name
-                );
-            }
-        }
-    }
-
-    pub async fn shutdown_async(&self) {
-        self.stopped.store(true, Ordering::Release);
-        let handle = {
-            let mut state = self.state();
-            if state.stopping {
-                return;
-            }
-            state.stopping = true;
-            if let Some(queue) = state.schedule_queue.take() {
-                queue.close();
-            }
-            state.task_handle.take()
-        };
-        let _stopping_reset = GuardStoppingReset {
-            state: &self.state,
-            service_name: &self.service_name,
-        };
-        if let Some(handle) = handle {
-            if !handle.shutdown_async(GUARD_TASK_SHUTDOWN_TIMEOUT).await {
-                tracing::warn!(
-                    "{} async batch guard did not stop before timeout; aborted",
-                    self.service_name
+                    "{} {} batch guard did not stop before timeout; aborted",
+                    self.service_name,
+                    self.mode_name()
                 );
             }
         }
