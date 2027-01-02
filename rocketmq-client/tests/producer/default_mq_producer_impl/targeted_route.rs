@@ -384,7 +384,10 @@ async fn query_message_returns_a_matching_result_when_another_broker_fails() {
         ..Default::default()
     };
     message.properties.set(SystemKey::Keys, "key").unwrap();
-    encode_frame(&message, &mut body).unwrap();
+    for timestamp in [1000, 1001] {
+        message.meta.store_timestamp = timestamp;
+        encode_frame(&message, &mut body).unwrap();
+    }
     let mut success = RemotingCommand::create_success_response_command_with_header(QueryMessageResponseHeader {
         index_last_update_timestamp: 42,
         index_last_update_phyoffset: 0,
@@ -406,6 +409,7 @@ async fn query_message_returns_a_matching_result_when_another_broker_fails() {
     assert!(processor.primary_responses.lock().unwrap().is_empty());
     assert_eq!(result.index_last_update_timestamp(), 42);
     assert_eq!(result.message_list().len(), 1);
+    assert_eq!(result.message_list()[0].store_timestamp(), 1000);
     assert_eq!(result.message_list()[0].topic().as_str(), "tenant%Orders");
     assert_eq!(result.message_list()[0].body().unwrap().as_ref(), b"query-body");
     fixture.shutdown().await;
