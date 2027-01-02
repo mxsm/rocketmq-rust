@@ -918,6 +918,11 @@ impl ConsumerService {
         Ok(result)
     }
 
+    /// Return running information for the selected client or the group members whose lookups succeed.
+    ///
+    /// # Errors
+    /// Returns startup and connection errors, the selected client's lookup error,
+    /// or a broker operation error if every client lookup in the group fails.
     pub async fn query_consumer_running_info_by_request_with_credentials(
         request: ConsumerRunningInfoRequest,
         credentials: Option<crate::core::security::AdminCredentials>,
@@ -994,19 +999,19 @@ impl ConsumerService {
             cri_table.insert(item.client_id.to_string(), item.running_info.clone());
         }
 
-        let subscription_consistent = if cri_table.is_empty() {
-            None
-        } else {
-            Some(
-                ConsumerRunningInfo::analyze_subscription_at(
-                    cri_table.clone(),
-                    rocketmq_runtime::common::time_utils::current_millis(),
-                )
-                .is_ok(),
-            )
-        };
+        if cri_table.is_empty() {
+            return Err(errors::broker_operation_failed(
+                "getConsumerRunningInfo",
+                "all client lookups failed",
+            ));
+        }
+        let subscription_consistent = ConsumerRunningInfo::analyze_subscription_at(
+            cri_table.clone(),
+            rocketmq_runtime::common::time_utils::current_millis(),
+        )
+        .is_ok();
         let mut process_queue_analysis = Vec::new();
-        if subscription_consistent == Some(true) {
+        if subscription_consistent {
             for (client_id, running_info) in cri_table {
                 if let Ok(result) = ConsumerRunningInfo::analyze_process_queue_at(
                     client_id,
@@ -1022,7 +1027,7 @@ impl ConsumerService {
 
         Ok(ConsumerRunningInfoResult {
             items,
-            subscription_consistent,
+            subscription_consistent: Some(subscription_consistent),
             process_queue_analysis,
         })
     }
