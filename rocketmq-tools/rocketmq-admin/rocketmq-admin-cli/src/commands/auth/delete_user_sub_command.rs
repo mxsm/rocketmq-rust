@@ -28,6 +28,9 @@ use rocketmq_error::Result as CanonicalResult;
     .args(&["cluster_name", "broker_addr"]))
 )]
 pub struct DeleteUserSubCommand {
+    #[command(flatten)]
+    signing: super::AuthSigning,
+
     #[arg(
         short = 'c',
         long = "clusterName",
@@ -43,6 +46,9 @@ pub struct DeleteUserSubCommand {
         help = "delete user from which broker"
     )]
     broker_addr: Option<String>,
+
+    #[command(flatten)]
+    expected: super::ExpectedBrokers,
 
     #[arg(
         short = 'u',
@@ -61,11 +67,13 @@ impl CommandExecute for DeleteUserSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
+        let credentials = self.signing.credentials(credentials)?;
         let request = DeleteUserRequest::try_new(
             self.broker_addr.clone(),
             self.cluster_name.clone(),
             self.username.clone(),
-        )?;
+        )?
+        .with_expected_brokers(self.expected.addrs.clone())?;
         if !confirm_or_proceed(
             &client_runtime,
             "Delete user",
@@ -80,8 +88,8 @@ impl CommandExecute for DeleteUserSubCommand {
         {
             return Ok(());
         }
-        let result =
-            AuthService::delete_user_by_request_with_credentials(request, credentials, client_runtime.clone()).await?;
+        let report = AuthService::delete_user_report_with_credentials(request, credentials, client_runtime).await?;
+        let result = super::report_write("deleteUser", report)?;
         for broker_addr in result.broker_addrs {
             println!("delete user to {} success.", broker_addr);
         }

@@ -1252,8 +1252,6 @@ struct ClusterWorkerState {
     route_cache: HashMap<String, CachedValue<TopicRouteData>>,
     topic_message_type_cache: HashMap<CheetahString, CachedValue<ProxyTopicMessageType>>,
     subscription_group_cache: HashMap<(CheetahString, CheetahString), CachedValue<Option<SubscriptionGroupMetadata>>>,
-    user_cache: HashMap<String, CachedValue<Option<UserInfo>>>,
-    acl_cache: HashMap<String, CachedValue<Option<AclInfo>>>,
 }
 
 impl ClusterWorkerState {
@@ -1291,8 +1289,6 @@ impl ClusterWorkerState {
             route_cache: HashMap::new(),
             topic_message_type_cache: HashMap::new(),
             subscription_group_cache: HashMap::new(),
-            user_cache: HashMap::new(),
-            acl_cache: HashMap::new(),
         }
     }
 
@@ -1383,22 +1379,6 @@ impl ClusterWorkerState {
         ttl: Duration,
     ) {
         cache_value(&mut self.subscription_group_cache, key, metadata, ttl);
-    }
-
-    fn cached_user(&mut self, username: &str) -> Option<Option<UserInfo>> {
-        cached_value(&mut self.user_cache, &username.to_owned())
-    }
-
-    fn cache_user(&mut self, username: impl Into<String>, user: Option<UserInfo>, ttl: Duration) {
-        cache_value(&mut self.user_cache, username.into(), user, ttl);
-    }
-
-    fn cached_acl(&mut self, subject: &str) -> Option<Option<AclInfo>> {
-        cached_value(&mut self.acl_cache, &subject.to_owned())
-    }
-
-    fn cache_acl(&mut self, subject: impl Into<String>, acl: Option<AclInfo>, ttl: Duration) {
-        cache_value(&mut self.acl_cache, subject.into(), acl, ttl);
     }
 }
 
@@ -1617,13 +1597,14 @@ async fn cluster_readiness_reads(
 ) -> ProxyResult<()> {
     use rocketmq_protocol::code::request_code::RequestCode;
     use rocketmq_protocol::code::response_code::ResponseCode;
+    use rocketmq_protocol::protocol::auth_write_scope::{AuthWriteScope, AUTH_WRITE_SCOPE};
     use rocketmq_protocol::protocol::body::kv_table::KVTable;
     use rocketmq_protocol::protocol::header::empty_header::EmptyHeader;
     use rocketmq_protocol::protocol::RemotingDeserializable;
 
     let client = state.client(config).await?;
     let cluster_info = client.broker_cluster_info(config.mq_client_api_timeout_ms).await?;
-    let broker_addr = select_auth_metadata_broker_addr(&cluster_info, &config.broker_cluster_name)
+    let (broker_name, broker_addr) = select_auth_metadata_master(&cluster_info, &config.broker_cluster_name)
         .ok_or_else(|| canonical::broker_not_found(&config.broker_cluster_name))?;
     let remaining = deadline
         .saturating_duration_since(tokio::time::Instant::now())
@@ -1634,7 +1615,7 @@ async fn cluster_readiness_reads(
         });
     }
     let request = RemotingCommand::create_request_command(RequestCode::GetBrokerRuntimeInfo, EmptyHeader {});
-    let response = proxy_client_result(client.invoke_remoting(&broker_addr, request, remaining).await)?;
+    let response = proxy_client_result(client.invoke_remoting(broker_addr, request, remaining).await)?;
     if response.code() != ResponseCode::Success.to_i32() {
         return Err(canonical::broker_response(
             "proxy.readiness",
@@ -1647,8 +1628,20 @@ async fn cluster_readiness_reads(
     let body = response
         .get_body()
         .ok_or_else(|| CanonicalError::new(&rocketmq_error::PROTOCOL_BODY_INVALID))?;
-    KVTable::decode(body.as_ref())
+    let metadata = KVTable::decode(body.as_ref())
         .map_err(|error| CanonicalError::caused_by(&rocketmq_error::PROTOCOL_BODY_INVALID, error))?;
+    // Java and standalone Brokers omit this extension. A replicated Broker can have a
+    // NameServer registration before its election and auth snapshot have settled.
+    if let Some(value) = metadata.table.get(AUTH_WRITE_SCOPE) {
+        if value.as_str() == "unavailable" {
+            return Err(canonical::broker_not_found(&config.broker_cluster_name).into());
+        }
+        let scope = AuthWriteScope::decode(value.as_bytes())
+            .map_err(|error| CanonicalError::caused_by(&rocketmq_error::PROTOCOL_BODY_INVALID, error))?;
+        if scope.cluster != config.broker_cluster_name || scope.group != broker_name.as_str() {
+            return Err(canonical::broker_not_found(&config.broker_cluster_name).into());
+        }
+    }
     Ok(())
 }
 
@@ -1818,27 +1811,19 @@ async fn query_subscription_group_inner(
     Ok(metadata)
 }
 
+// Neither grants nor misses have an invalidation channel from the Broker. Every
+// decision must observe fresh metadata, including during a change of master.
 async fn query_user_inner(
     config: &ClusterConfig,
     state: &mut ClusterWorkerState,
     username: String,
 ) -> ProxyResult<Option<UserInfo>> {
-    if let Some(user) = state.cached_user(username.as_str()) {
-        return Ok(user);
-    }
-
     let client = state.client(config).await?;
     let broker_addr = fetch_auth_metadata_broker_addr(client.as_ref(), config).await?;
-    let user = client
-        .user(
-            broker_addr,
-            CheetahString::from(username.as_str()),
-            config.mq_client_api_timeout_ms,
-        )
-        .await?;
-
-    state.cache_user(username, user.clone(), config.metadata_cache_ttl());
-    Ok(user)
+    client
+        .user(broker_addr, username.into(), config.mq_client_api_timeout_ms)
+        .await
+        .map_err(Into::into)
 }
 
 async fn query_acl_inner(
@@ -1846,22 +1831,12 @@ async fn query_acl_inner(
     state: &mut ClusterWorkerState,
     subject: String,
 ) -> ProxyResult<Option<AclInfo>> {
-    if let Some(acl) = state.cached_acl(subject.as_str()) {
-        return Ok(acl);
-    }
-
     let client = state.client(config).await?;
     let broker_addr = fetch_auth_metadata_broker_addr(client.as_ref(), config).await?;
-    let acl = client
-        .acl(
-            broker_addr,
-            CheetahString::from(subject.as_str()),
-            config.mq_client_api_timeout_ms,
-        )
-        .await?;
-
-    state.cache_acl(subject, acl.clone(), config.metadata_cache_ttl());
-    Ok(acl)
+    client
+        .acl(broker_addr, subject.into(), config.mq_client_api_timeout_ms)
+        .await
+        .map_err(Into::into)
 }
 
 async fn send_message_inner(
@@ -2535,23 +2510,28 @@ async fn fetch_auth_metadata_broker_addr(
     config: &ClusterConfig,
 ) -> ProxyResult<CheetahString> {
     let cluster_info = client.broker_cluster_info(config.mq_client_api_timeout_ms).await?;
-    select_auth_metadata_broker_addr(&cluster_info, config.broker_cluster_name.as_str())
+    select_auth_metadata_master(&cluster_info, config.broker_cluster_name.as_str())
+        .map(|(_, addr)| addr.clone())
         .ok_or_else(|| canonical::broker_not_found(config.broker_cluster_name.clone()).into())
 }
 
-fn select_auth_metadata_broker_addr(cluster_info: &ClusterInfo, cluster_name: &str) -> Option<CheetahString> {
+fn select_auth_metadata_master<'a>(
+    cluster_info: &'a ClusterInfo,
+    cluster_name: &str,
+) -> Option<(&'a CheetahString, &'a CheetahString)> {
     let broker_addr_table = cluster_info.broker_addr_table.as_ref()?;
     let broker_names = cluster_info.cluster_addr_table.as_ref()?.get(cluster_name)?;
+    // Keep the user and ACL on the same group even when NameServer returns its
+    // set in a different order. A follower may still be applying a revocation.
     broker_names
         .iter()
-        .filter_map(|broker_name| broker_addr_table.get(broker_name))
-        .find_map(|broker_data| {
-            broker_data
-                .broker_addrs()
-                .get(&MASTER_ID)
-                .cloned()
-                .or_else(|| broker_data.select_broker_addr())
+        .filter_map(|name| {
+            let broker = broker_addr_table.get(name)?;
+            let addr = broker.broker_addrs().get(&MASTER_ID)?;
+            (broker.cluster() == cluster_name && broker.broker_name() == name && !addr.trim().is_empty())
+                .then_some((name, addr))
         })
+        .min_by_key(|(name, _)| *name)
 }
 
 fn cached_value<K, T>(cache: &mut HashMap<K, CachedValue<T>>, key: &K) -> Option<T>
@@ -3316,7 +3296,7 @@ mod tests {
     use super::decode_end_transaction_message_id;
     use super::master_broker_addrs;
     use super::run_cluster_lane;
-    use super::select_auth_metadata_broker_addr;
+    use super::select_auth_metadata_master;
     use super::select_master_broker_addr;
     use super::single_broker_and_topic;
     use super::test_client_runtime;
@@ -3579,13 +3559,14 @@ mod tests {
         let cluster_info = ClusterInfo::new(Some(broker_addr_table), Some(cluster_addr_table));
 
         assert_eq!(
-            select_auth_metadata_broker_addr(&cluster_info, "cluster-a")
+            select_auth_metadata_master(&cluster_info, "cluster-a")
                 .unwrap()
+                .1
                 .as_str(),
             "127.0.0.1:10911"
         );
-        assert!(select_auth_metadata_broker_addr(&cluster_info, "missing").is_none());
-        assert!(select_auth_metadata_broker_addr(&ClusterInfo::default(), "cluster-a").is_none());
+        assert!(select_auth_metadata_master(&cluster_info, "missing").is_none());
+        assert!(select_auth_metadata_master(&ClusterInfo::default(), "cluster-a").is_none());
     }
 
     #[test]

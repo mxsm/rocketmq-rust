@@ -64,6 +64,9 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
         if self.shutdown.load(Ordering::Acquire) {
             return Ok(SyncStateSetCheck::Skipped);
         }
+        // An ACK for the old revision must not admit a new member while a writer is
+        // publishing its replacement. Keep the ordinary role/heartbeat path independent.
+        let _admission = self.controller.lock_auth_writer().await;
         let Some(target) = self
             .replicas_snapshot()
             .and_then(|replicas_manager| replicas_manager.sync_state_set_report_target())
@@ -73,6 +76,7 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
         let Ok(Some(mut proposal)) = self.store.sync_state_set_proposal() else {
             return Ok(SyncStateSetCheck::Skipped);
         };
+        self.controller.filter_auth_admission(&target, &mut proposal);
         proposal.insert(target.master_broker_id);
         if proposal == target.sync_state_set {
             return Ok(SyncStateSetCheck::Unchanged);
@@ -121,7 +125,7 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
 
     /// Reports sync-state-set changes until `cancellation` fires.
     ///
-    /// A check runs whenever the HA service publishes a new proposal, which lets a caught-up
+    /// A check runs whenever HA publishes a proposal or auth metadata is acknowledged, letting a caught-up
     /// replica join promptly, and every `checkSyncStateSetPeriod`, which drops replicas that
     /// stopped catching up and retries rejected proposals. Only the Controller-assigned master
     /// sends reports.
@@ -130,10 +134,12 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
         let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + FIRST_CHECK_DELAY, period);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut changes = self.store.subscribe_sync_state_set_changes();
+        let mut auth_changes = self.controller.subscribe_auth_acknowledgements();
         loop {
             tokio::select! {
                 biased;
                 () = cancellation.cancelled() => return,
+                _ = auth_changes.changed() => {}
                 changed = next_sync_state_set_change(&mut changes) => {
                     if !changed {
                         // The HA service that published proposals is gone; resubscribe on a tick.

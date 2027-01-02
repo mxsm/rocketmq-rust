@@ -28,11 +28,17 @@ use rocketmq_error::Result as CanonicalResult;
     .args(&["password", "user_type","user_status"]))
 )]
 pub struct UpdateUserSubCommand {
+    #[command(flatten)]
+    signing: super::AuthSigning,
+
     #[arg(short = 'c', long = "clusterName", required = false)]
     cluster_name: Option<String>,
 
     #[arg(short = 'b', long = "brokerAddr", required = false)]
     broker_addr: Option<String>,
+
+    #[command(flatten)]
+    expected: super::ExpectedBrokers,
 
     #[arg(short = 'u', long = "username", required = true)]
     username: String,
@@ -53,6 +59,7 @@ impl CommandExecute for UpdateUserSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
+        let credentials = self.signing.credentials(credentials)?;
         let request = UpdateUserRequest::try_new(
             self.broker_addr.clone(),
             self.cluster_name.clone(),
@@ -60,9 +67,10 @@ impl CommandExecute for UpdateUserSubCommand {
             self.password.clone(),
             self.user_type.clone(),
             self.user_status.clone(),
-        )?;
-        let result =
-            AuthService::update_user_by_request_with_credentials(request, credentials, client_runtime.clone()).await?;
+        )?
+        .with_expected_brokers(self.expected.addrs.clone())?;
+        let report = AuthService::update_user_report_with_credentials(request, credentials, client_runtime).await?;
+        let result = super::report_write("updateUser", report)?;
         for broker_addr in result.broker_addrs {
             println!("update user to {} success.", broker_addr);
         }

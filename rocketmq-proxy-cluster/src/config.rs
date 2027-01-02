@@ -85,7 +85,8 @@ pub struct ClusterConfig {
     pub send_message_timeout_ms: u64,
     /// Time cached topic routes remain fresh, in milliseconds.
     pub route_cache_ttl_ms: u64,
-    /// Time cached topic, subscription, user, and ACL metadata remain fresh, in milliseconds.
+    /// Time cached topic and subscription metadata remain fresh, in milliseconds.
+    /// User and ACL lookups always query the Broker, even when this is nonzero.
     pub metadata_cache_ttl_ms: u64,
     /// Maximum time allowed for adapter shutdown, in milliseconds.
     pub shutdown_timeout_ms: u64,

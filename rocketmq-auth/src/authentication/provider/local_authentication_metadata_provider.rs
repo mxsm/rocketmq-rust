@@ -22,14 +22,12 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use rocketmq_runtime::MetadataDeadline;
 use rocketmq_runtime::MetadataGeneration;
 use rocketmq_runtime::MetadataIoActor;
 use tokio::fs;
 
 use crate::authentication::model::user::User;
 use crate::config::AuthConfig;
-use crate::metadata_snapshot::classify_snapshot_persistence;
 use crate::metadata_snapshot::ReconciliationGeneration;
 use crate::metadata_snapshot::SnapshotPersistence;
 use crate::AuthFailureKind;
@@ -44,6 +42,7 @@ use super::authentication_metadata_provider::AuthenticationMetadataProvider;
 pub struct LocalAuthenticationMetadataProvider {
     storage: Arc<tokio::sync::RwLock<HashMap<String, User>>>,
     storage_path: Option<PathBuf>,
+    pub(crate) loaded_blank_snapshot: bool,
     write_lock: Arc<tokio::sync::Mutex<()>>,
     metadata_io: Option<MetadataIoActor>,
     /// The one user snapshot generation whose durability was not confirmed.
@@ -54,12 +53,11 @@ impl LocalAuthenticationMetadataProvider {
     pub(crate) async fn flush_shared(&self) -> AuthServiceResult<()> {
         let _writer = self.write_lock.lock().await;
         let users = self.storage.read().await.clone();
-        // A flush re-encodes memory that is already published, so only the
-        // reported error matters here.
-        match self.persist_users(&users).await.into_error() {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        self.reconciliation.finish(self.persist_users(&users).await)
+    }
+
+    pub(crate) fn replica_confirmed(&self) -> bool {
+        self.reconciliation.confirmed()
     }
 
     pub(crate) async fn close_shared(&self) -> AuthServiceResult<()> {
@@ -73,6 +71,7 @@ impl LocalAuthenticationMetadataProvider {
         Self {
             storage: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
             storage_path: None,
+            loaded_blank_snapshot: false,
             write_lock: Arc::new(tokio::sync::Mutex::new(())),
             reconciliation: ReconciliationGeneration::default(),
             metadata_io: None,
@@ -90,10 +89,11 @@ impl LocalAuthenticationMetadataProvider {
         let storage_path = auth_metadata_snapshot_path(config, "users.json");
         let users = match &storage_path {
             Some(path) => read_users_snapshot_blocking(path)?,
-            None => HashMap::new(),
+            None => Some(HashMap::new()),
         };
         Ok(Self {
-            storage: Arc::new(tokio::sync::RwLock::new(users)),
+            loaded_blank_snapshot: users.is_none(),
+            storage: Arc::new(tokio::sync::RwLock::new(users.unwrap_or_default())),
             storage_path,
             write_lock: Arc::new(tokio::sync::Mutex::new(())),
             reconciliation: ReconciliationGeneration::default(),
@@ -123,24 +123,10 @@ impl LocalAuthenticationMetadataProvider {
             }
         };
         if let Some(metadata_io) = &self.metadata_io {
-            let persistence = match metadata_io
-                .submit_next_observed(
-                    "auth.authentication-users",
-                    path,
-                    content,
-                    MetadataDeadline::after(std::time::Duration::from_secs(5)),
-                )
-                .await
-            {
-                Ok(observation) => classify_snapshot_persistence(observation),
-                Err(error) => SnapshotPersistence::NotWritten(AuthServiceError::metadata_io(error)),
-            };
-            match &persistence {
-                SnapshotPersistence::Durable { generation } => self.reconciliation.release(*generation),
-                SnapshotPersistence::Unconfirmed { generation, .. } => self.reconciliation.record(*generation),
-                SnapshotPersistence::NotWritten(_) => {}
-            }
-            return persistence;
+            return self
+                .reconciliation
+                .persist(metadata_io, "auth.authentication-users", path, content)
+                .await;
         }
         match write_users_snapshot(path, content).await {
             Ok(()) => SnapshotPersistence::Durable {
@@ -180,10 +166,7 @@ impl LocalAuthenticationMetadataProvider {
         // that may already hold the change.
         let mut storage = self.storage.write().await;
         *storage = snapshot;
-        match persistence.into_error() {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        self.reconciliation.finish(persistence)
     }
 }
 
@@ -208,10 +191,11 @@ impl AuthenticationMetadataProvider for LocalAuthenticationMetadataProvider {
                 users
             } else {
                 tracing::info!("LocalAuthenticationMetadataProvider initialized in memory-only mode");
-                HashMap::new()
+                Some(HashMap::new())
             };
             let mut storage = self.storage.write().await;
-            *storage = users;
+            self.loaded_blank_snapshot = users.is_none();
+            *storage = users.unwrap_or_default();
             self.storage_path = storage_path;
             Ok(())
         })
@@ -332,29 +316,30 @@ fn auth_metadata_snapshot_path(config: &AuthConfig, file_name: &str) -> Option<P
     Some(root.join(file_name))
 }
 
-async fn read_users_snapshot(path: &Path) -> AuthServiceResult<HashMap<String, User>> {
+async fn read_users_snapshot(path: &Path) -> AuthServiceResult<Option<HashMap<String, User>>> {
     let bytes = match fs::read(path).await {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Some(HashMap::new())),
         Err(error) => return Err(AuthServiceError::storage_read_failed(error)),
     };
-    decode_users_snapshot(path, &bytes)
+    decode_users_snapshot(&bytes)
 }
 
-fn read_users_snapshot_blocking(path: &Path) -> AuthServiceResult<HashMap<String, User>> {
+fn read_users_snapshot_blocking(path: &Path) -> AuthServiceResult<Option<HashMap<String, User>>> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Some(HashMap::new())),
         Err(error) => return Err(AuthServiceError::storage_read_failed(error)),
     };
-    decode_users_snapshot(path, &bytes)
+    decode_users_snapshot(&bytes)
 }
 
-fn decode_users_snapshot(_path: &Path, bytes: &[u8]) -> AuthServiceResult<HashMap<String, User>> {
+// A missing file is a fresh store. An existing blank file may be truncated.
+fn decode_users_snapshot(bytes: &[u8]) -> AuthServiceResult<Option<HashMap<String, User>>> {
     if bytes.iter().all(u8::is_ascii_whitespace) {
-        return Ok(HashMap::new());
+        return Ok(None);
     }
-    serde_json::from_slice(bytes).map_err(|source| {
+    serde_json::from_slice(bytes).map(Some).map_err(|source| {
         AuthServiceError::with_source(AuthOperation::DecodeMetadata, AuthFailureKind::InvalidData, source)
     })
 }

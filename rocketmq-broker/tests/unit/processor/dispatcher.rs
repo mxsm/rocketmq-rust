@@ -19,17 +19,30 @@ use std::time::Duration;
 
 use cheetah_string::CheetahString;
 use parking_lot::Mutex;
+use rocketmq_auth::Acl;
+use rocketmq_auth::AclClientRpcHook;
 use rocketmq_auth::AuthConfig;
 use rocketmq_auth::AuthRuntimeBuilder;
+use rocketmq_auth::Policy;
+use rocketmq_auth::PolicyDecision;
+use rocketmq_auth::PolicyResource;
+use rocketmq_auth::SignatureAlgorithm;
+use rocketmq_auth::User;
+use rocketmq_model::common::config::TopicConfig;
 use rocketmq_protocol::code::response_code::ResponseCode;
+use rocketmq_protocol::protocol::body::create_topic_list_request_body::CreateTopicListRequestBody;
+use rocketmq_protocol::protocol::body::subscription_group_list::SubscriptionGroupList;
 use rocketmq_protocol::protocol::body::supervised_mutation::{
     ExpectedMessageRequestMode, ExpectedState, GetMessageRequestModeRequestBody, SetMessageRequestModeCasRequestBody,
     SupervisedMessageRequestMode, SupervisedSubscriptionGroupConfig, SupervisedSubscriptionGroupConfigCasRequestBody,
     SupervisedTopicConfig, SupervisedTopicConfigCasRequestBody,
 };
+use rocketmq_protocol::protocol::subscription::subscription_group_config::SubscriptionGroupConfig;
+use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeContext;
 use rocketmq_runtime::RuntimeOwner;
+use rocketmq_security_api::Action;
 use rocketmq_security_api::AuthenticatedRequestContext;
 use rocketmq_security_api::AuthorizationDecision;
 use rocketmq_security_api::Principal;
@@ -46,6 +59,9 @@ use rocketmq_transport::api::TransportSecurity;
 use rocketmq_transport::test_support::EmbeddedRequestHarness;
 
 use super::*;
+use crate::auth::auth_admin_service::AuthAdminService;
+use crate::broker_runtime::BrokerMessageStore;
+use crate::broker_runtime::BrokerRuntime;
 use crate::config::broker_config::BrokerConfig;
 use crate::latency::broker_fast_failure::FastFailureQueueKind;
 
@@ -324,6 +340,24 @@ fn malformed_chosen_rejection_fails_closed_with_an_owned_fallback() {
 }
 
 #[tokio::test]
+async fn disabled_auth_sync_never_falls_through_to_the_default_processor() {
+    let probe = ProbeProcessor::new(false);
+    let calls = Arc::clone(&probe.calls);
+    let mut router = BrokerRequestProcessor::new();
+    router.set_auth_disabled_by_validated_config();
+    router.register_default_processor(probe);
+    let fixture = RouterFixture::new(router, Vec::new());
+    let command = RemotingCommand::create_remoting_command(RequestCode::AuthSyncMetadata);
+    let outcome = fixture.harness.dispatch(None, command).await.unwrap();
+    let EmbeddedDispatchResult::Reply(plan) = outcome else {
+        panic!("the internal replication RPC must return a denial");
+    };
+    assert_eq!(plan.response_code(), ResponseCode::NoPermission as i32);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn unconfigured_auth_fails_closed_before_leaf_dispatch() {
     let probe = ProbeProcessor::new(false);
     let calls = Arc::clone(&probe.calls);
@@ -520,6 +554,140 @@ async fn real_authorization_provider_denies_all_six_supervised_codes_before_leaf
         .await
         .assert_no_task_leak()
         .expect("auth runtime context should drain");
+}
+
+#[derive(Clone)]
+struct CountedAdmin {
+    calls: Arc<AtomicUsize>,
+    inner: Arc<AdminBrokerProcessor<BrokerMessageStore>>,
+}
+
+impl RequestProcessor for CountedAdmin {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.process_shared(request).await
+    }
+}
+
+async fn dispatch_admin_write(
+    fixture: &RouterFixture<BrokerRequestProcessor<CountedAdmin>>,
+    code: RequestCode,
+    body: impl RemotingSerializable,
+) -> ResponseCode {
+    let mut command = RemotingCommand::create_remoting_command(code).set_body(body.encode().unwrap());
+    AclClientRpcHook::new("operator", "test-only", None::<&str>, SignatureAlgorithm::default())
+        .unwrap()
+        .into_rpc_hook()
+        .do_before_request(([127, 0, 0, 1], 0).into(), &mut command)
+        .unwrap();
+    let result = fixture.harness.dispatch(None, command).await.unwrap();
+    let EmbeddedDispatchResult::Reply(plan) = result else {
+        panic!("{code:?} must produce a reply");
+    };
+    ResponseCode::from(plan.response_code())
+}
+
+#[tokio::test]
+async fn admin_write_denial_precedes_dispatch_and_preserves_both_config_versions() {
+    let mut runtime = BrokerRuntime::new_commit_log_readback_test("admin-write").await;
+    runtime.seed_pop_topic_and_group_for_test("ExistingTopic", "ExistingGroup");
+    let admin = runtime.admin_runtime_for_test();
+    let auth = Arc::new(
+        AuthRuntimeBuilder::new(
+            AuthConfig {
+                auth_config_path: runtime.broker_config().auth_config_path.clone(),
+                authentication_enabled: true,
+                authorization_enabled: true,
+                ..AuthConfig::default()
+            },
+            crate::test_service_context("broker.admin-write"),
+        )
+        .build()
+        .await
+        .unwrap(),
+    );
+    let service = Arc::new(AuthAdminService::with_provider_registry(
+        auth.provider_registry().clone(),
+    ));
+    let user = User::of_with_password("operator", "test-only");
+    let policy = Policy::of(
+        vec![
+            PolicyResource::of_group("AllowedGroup".into()),
+            PolicyResource::of_topic("AllowedTopic"),
+        ],
+        vec![Action::Create, Action::Update],
+        None,
+        PolicyDecision::Allow,
+    );
+    let acl = Acl::of_subject_and_policy(&user, policy);
+    service.create_user(user).await.unwrap();
+    service.create_acl(acl).await.unwrap();
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut router = BrokerRequestProcessor::new();
+    router.set_auth_runtime(Arc::clone(&auth));
+    router.register_default_processor(CountedAdmin {
+        calls: Arc::clone(&calls),
+        inner: Arc::new(AdminBrokerProcessor::new(admin.clone(), service)),
+    });
+    let fixture = RouterFixture::new(router, Vec::new());
+    let groups = admin.subscription_group_manager();
+    let topics = admin.topic_config_manager();
+    let group_version = groups.data_version().read().clone();
+    let topic_version = topics.data_version();
+    let allowed = SubscriptionGroupConfig::new("AllowedGroup".into());
+    let mut existing = SubscriptionGroupConfig::new("ExistingGroup".into());
+    existing.set_consume_enable(false);
+    let group_code = RequestCode::UpdateAndCreateSubscriptionGroup;
+    assert_eq!(
+        dispatch_admin_write(&fixture, group_code, &existing).await,
+        ResponseCode::NoPermission
+    );
+
+    // The first item is authorized in each batch. Neither batch may be partially applied.
+    let group_list = SubscriptionGroupList {
+        group_config_list: vec![allowed.clone(), existing.clone()],
+    };
+    let topic_list = CreateTopicListRequestBody {
+        topic_config_list: vec![
+            TopicConfig::new("AllowedTopic"),
+            TopicConfig::with_queues("ExistingTopic", 2, 2),
+        ],
+    };
+    assert_eq!(
+        dispatch_admin_write(&fixture, RequestCode::UpdateAndCreateSubscriptionGroupList, group_list).await,
+        ResponseCode::NoPermission
+    );
+    assert_eq!(
+        dispatch_admin_write(&fixture, RequestCode::UpdateAndCreateTopicList, topic_list).await,
+        ResponseCode::NoPermission
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(!groups.contains_subscription_group(allowed.group_name()));
+    assert!(groups.get_group_config(existing.group_name()).unwrap().consume_enable());
+    assert!(topics.get_topic_config("AllowedTopic").is_none());
+    assert_eq!(topics.get_topic_config("ExistingTopic").unwrap().read_queue_nums, 1);
+    assert_eq!(*groups.data_version().read(), group_version);
+    assert_eq!(topics.data_version(), topic_version);
+
+    assert_eq!(
+        dispatch_admin_write(&fixture, group_code, &allowed).await,
+        ResponseCode::Success
+    );
+    assert!(groups.contains_subscription_group(allowed.group_name()));
+    let permitted = CreateTopicListRequestBody {
+        topic_config_list: vec![TopicConfig::new("AllowedTopic")],
+    };
+    assert_eq!(
+        dispatch_admin_write(&fixture, RequestCode::UpdateAndCreateTopicList, permitted).await,
+        ResponseCode::Success
+    );
+    assert!(topics.get_topic_config("AllowedTopic").is_some());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    fixture.finish().await;
+    auth.shutdown().await.unwrap();
+    drop(admin);
+    runtime.finish_commit_log_readback_test().await;
 }
 
 fn fast_failure(max_count: usize) -> BrokerFastFailure {

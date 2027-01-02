@@ -35,6 +35,11 @@ use rocketmq_error::Error as CanonicalError;
 use rocketmq_error::Result as CanonicalResult;
 
 mod copy;
+mod fanout;
+pub mod reconcile;
+mod scope;
+
+pub use fanout::{AuthWriteOutcome, AuthWriteReport, AuthWriteStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthTarget {
@@ -45,6 +50,8 @@ pub enum AuthTarget {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateUserRequest {
     target: AuthTarget,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    expected_brokers: Vec<CheetahString>,
     username: CheetahString,
     password: CheetahString,
     user_type: CheetahString,
@@ -74,6 +81,7 @@ impl CreateUserRequest {
     ) -> CanonicalResult<Self> {
         Ok(Self {
             target: target_from_options(broker_addr, cluster_name)?,
+            expected_brokers: Vec::new(),
             username: trim_required_cheetah("username", username)?,
             password: trim_required_cheetah("password", password)?,
             user_type: trim_optional_string(user_type)
@@ -86,6 +94,12 @@ impl CreateUserRequest {
     pub fn with_optional_namesrv_addr(mut self, namesrv_addr: Option<String>) -> Self {
         self.namesrv_addr = trim_optional_string(namesrv_addr);
         self
+    }
+
+    /// Records the minimum expected cluster membership without adding write destinations.
+    pub fn with_expected_brokers(mut self, brokers: Vec<String>) -> CanonicalResult<Self> {
+        self.expected_brokers = fanout::expected_brokers(&self.target, brokers)?;
+        Ok(self)
     }
 
     pub fn target(&self) -> &AuthTarget {
@@ -116,6 +130,8 @@ impl CreateUserRequest {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateUserRequest {
     target: AuthTarget,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    expected_brokers: Vec<CheetahString>,
     username: CheetahString,
     password: Option<CheetahString>,
     user_type: Option<CheetahString>,
@@ -158,6 +174,7 @@ impl UpdateUserRequest {
 
         Ok(Self {
             target: target_from_options(broker_addr, cluster_name)?,
+            expected_brokers: Vec::new(),
             username: trim_required_cheetah("username", username)?,
             password,
             user_type,
@@ -169,6 +186,12 @@ impl UpdateUserRequest {
     pub fn with_optional_namesrv_addr(mut self, namesrv_addr: Option<String>) -> Self {
         self.namesrv_addr = trim_optional_string(namesrv_addr);
         self
+    }
+
+    /// Records the minimum expected cluster membership without adding write destinations.
+    pub fn with_expected_brokers(mut self, brokers: Vec<String>) -> CanonicalResult<Self> {
+        self.expected_brokers = fanout::expected_brokers(&self.target, brokers)?;
+        Ok(self)
     }
 
     pub fn target(&self) -> &AuthTarget {
@@ -199,6 +222,8 @@ impl UpdateUserRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteUserRequest {
     target: AuthTarget,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    expected_brokers: Vec<CheetahString>,
     username: CheetahString,
     namesrv_addr: Option<String>,
 }
@@ -211,6 +236,7 @@ impl DeleteUserRequest {
     ) -> CanonicalResult<Self> {
         Ok(Self {
             target: target_from_options(broker_addr, cluster_name)?,
+            expected_brokers: Vec::new(),
             username: trim_required_cheetah("username", username)?,
             namesrv_addr: None,
         })
@@ -219,6 +245,12 @@ impl DeleteUserRequest {
     pub fn with_optional_namesrv_addr(mut self, namesrv_addr: Option<String>) -> Self {
         self.namesrv_addr = trim_optional_string(namesrv_addr);
         self
+    }
+
+    /// Records the minimum expected cluster membership without adding write destinations.
+    pub fn with_expected_brokers(mut self, brokers: Vec<String>) -> CanonicalResult<Self> {
+        self.expected_brokers = fanout::expected_brokers(&self.target, brokers)?;
+        Ok(self)
     }
 
     pub fn target(&self) -> &AuthTarget {
@@ -315,6 +347,8 @@ pub struct CopyUsersRequest {
     from_broker: CheetahString,
     to_broker: CheetahString,
     usernames: Option<Vec<CheetahString>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_group: Option<String>,
     namesrv_addr: Option<String>,
 }
 
@@ -333,7 +367,14 @@ impl CopyUsersRequest {
             to_broker: trim_required_cheetah("toBroker", to_broker)?,
             usernames,
             namesrv_addr: None,
+            target_group: None,
         })
+    }
+
+    /// Explicitly select a replicated destination by its cluster and Broker name.
+    pub fn with_target_group(mut self, group: Option<String>) -> Self {
+        self.target_group = group;
+        self
     }
 
     pub fn with_optional_namesrv_addr(mut self, namesrv_addr: Option<String>) -> Self {
@@ -361,6 +402,8 @@ impl CopyUsersRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateAclRequest {
     target: AuthTarget,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    expected_brokers: Vec<CheetahString>,
     subject: CheetahString,
     resources: Vec<CheetahString>,
     actions: Vec<CheetahString>,
@@ -381,6 +424,7 @@ impl CreateAclRequest {
     ) -> CanonicalResult<Self> {
         Ok(Self {
             target: target_from_options(broker_addr, cluster_name)?,
+            expected_brokers: Vec::new(),
             subject: trim_required_cheetah("subject", subject)?,
             resources: split_required_csv("resources", resources)?,
             actions: split_required_csv("actions", actions)?,
@@ -393,6 +437,12 @@ impl CreateAclRequest {
     pub fn with_optional_namesrv_addr(mut self, namesrv_addr: Option<String>) -> Self {
         self.namesrv_addr = trim_optional_string(namesrv_addr);
         self
+    }
+
+    /// Records the minimum expected cluster membership without adding write destinations.
+    pub fn with_expected_brokers(mut self, brokers: Vec<String>) -> CanonicalResult<Self> {
+        self.expected_brokers = fanout::expected_brokers(&self.target, brokers)?;
+        Ok(self)
     }
 
     pub fn target(&self) -> &AuthTarget {
@@ -441,6 +491,8 @@ impl CreateAclRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateAclRequest {
     target: AuthTarget,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    expected_brokers: Vec<CheetahString>,
     subject: CheetahString,
     resources: Vec<CheetahString>,
     actions: Vec<CheetahString>,
@@ -461,6 +513,7 @@ impl UpdateAclRequest {
     ) -> CanonicalResult<Self> {
         Ok(Self {
             target: target_from_options(broker_addr, cluster_name)?,
+            expected_brokers: Vec::new(),
             subject: trim_required_cheetah("subject", subject)?,
             resources: split_required_csv("resources", resources)?,
             actions: split_required_csv("actions", actions)?,
@@ -473,6 +526,12 @@ impl UpdateAclRequest {
     pub fn with_optional_namesrv_addr(mut self, namesrv_addr: Option<String>) -> Self {
         self.namesrv_addr = trim_optional_string(namesrv_addr);
         self
+    }
+
+    /// Records the minimum expected cluster membership without adding write destinations.
+    pub fn with_expected_brokers(mut self, brokers: Vec<String>) -> CanonicalResult<Self> {
+        self.expected_brokers = fanout::expected_brokers(&self.target, brokers)?;
+        Ok(self)
     }
 
     pub fn target(&self) -> &AuthTarget {
@@ -517,6 +576,8 @@ impl UpdateAclRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteAclRequest {
     target: AuthTarget,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    expected_brokers: Vec<CheetahString>,
     subject: CheetahString,
     resource: Option<CheetahString>,
     namesrv_addr: Option<String>,
@@ -531,6 +592,7 @@ impl DeleteAclRequest {
     ) -> CanonicalResult<Self> {
         Ok(Self {
             target: target_from_options(broker_addr, cluster_name)?,
+            expected_brokers: Vec::new(),
             subject: trim_required_cheetah("subject", subject)?,
             resource: trim_optional_string(resource).map(CheetahString::from),
             namesrv_addr: None,
@@ -540,6 +602,12 @@ impl DeleteAclRequest {
     pub fn with_optional_namesrv_addr(mut self, namesrv_addr: Option<String>) -> Self {
         self.namesrv_addr = trim_optional_string(namesrv_addr);
         self
+    }
+
+    /// Records the minimum expected cluster membership without adding write destinations.
+    pub fn with_expected_brokers(mut self, brokers: Vec<String>) -> CanonicalResult<Self> {
+        self.expected_brokers = fanout::expected_brokers(&self.target, brokers)?;
+        Ok(self)
     }
 
     pub fn target(&self) -> &AuthTarget {
@@ -651,6 +719,8 @@ pub struct CopyAclRequest {
     from_broker: CheetahString,
     to_broker: CheetahString,
     subjects: Option<Vec<CheetahString>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_group: Option<String>,
     namesrv_addr: Option<String>,
 }
 
@@ -669,7 +739,14 @@ impl CopyAclRequest {
             to_broker: trim_required_cheetah("toBroker", to_broker)?,
             subjects,
             namesrv_addr: None,
+            target_group: None,
         })
+    }
+
+    /// Explicitly select a replicated destination by its cluster and Broker name.
+    pub fn with_target_group(mut self, group: Option<String>) -> Self {
+        self.target_group = group;
+        self
     }
 
     pub fn with_optional_namesrv_addr(mut self, namesrv_addr: Option<String>) -> Self {
@@ -775,34 +852,25 @@ impl AuthService {
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<AuthOperationResult> {
-        let mut admin = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime.clone())
-            .build_and_start()
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        let result = Self::create_user_with_admin(&admin, &request).await;
-        admin.shutdown().await;
-        result
+        Self::create_user_report_with_credentials(request, credentials, client_runtime)
+            .await?
+            .into_result()
     }
 
-    pub(crate) async fn create_user_with_admin(
-        admin: &DefaultMQAdminExt,
-        request: &CreateUserRequest,
-    ) -> CanonicalResult<AuthOperationResult> {
-        let broker_addrs = resolve_master_and_slave_targets(admin, request.target())
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        for broker_addr in &broker_addrs {
-            admin
-                .create_user(
-                    broker_addr.clone(),
-                    request.username().clone(),
-                    request.password().clone(),
-                    request.user_type().clone(),
-                )
-                .await
-                .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        }
-        Ok(AuthOperationResult { broker_addrs })
+    /// Attempts every advertised target. Inspect the report for partial or unconfirmed writes.
+    pub async fn create_user_report_with_credentials(
+        request: CreateUserRequest,
+        credentials: Option<crate::core::security::AdminCredentials>,
+        client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
+    ) -> CanonicalResult<AuthWriteReport> {
+        let builder = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime);
+        fanout::execute(
+            builder,
+            request.target(),
+            &request.expected_brokers,
+            fanout::Mutation::CreateUser(&request),
+        )
+        .await
     }
 
     pub async fn update_user_by_request_with_credentials(
@@ -810,35 +878,25 @@ impl AuthService {
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<AuthOperationResult> {
-        let mut admin = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime.clone())
-            .build_and_start()
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        let result = Self::update_user_with_admin(&admin, &request).await;
-        admin.shutdown().await;
-        result
+        Self::update_user_report_with_credentials(request, credentials, client_runtime)
+            .await?
+            .into_result()
     }
 
-    pub(crate) async fn update_user_with_admin(
-        admin: &DefaultMQAdminExt,
-        request: &UpdateUserRequest,
-    ) -> CanonicalResult<AuthOperationResult> {
-        let broker_addrs = resolve_master_targets(admin, request.target())
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        for broker_addr in &broker_addrs {
-            admin
-                .update_user(
-                    broker_addr.clone(),
-                    request.username().clone(),
-                    request.password.clone().unwrap_or_default(),
-                    request.user_type.clone().unwrap_or_default(),
-                    request.user_status.clone().unwrap_or_default(),
-                )
-                .await
-                .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        }
-        Ok(AuthOperationResult { broker_addrs })
+    /// Attempts every advertised target. Inspect the report for partial or unconfirmed writes.
+    pub async fn update_user_report_with_credentials(
+        request: UpdateUserRequest,
+        credentials: Option<crate::core::security::AdminCredentials>,
+        client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
+    ) -> CanonicalResult<AuthWriteReport> {
+        let builder = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime);
+        fanout::execute(
+            builder,
+            request.target(),
+            &request.expected_brokers,
+            fanout::Mutation::UpdateUser(&request),
+        )
+        .await
     }
 
     pub async fn delete_user_by_request_with_credentials(
@@ -846,29 +904,25 @@ impl AuthService {
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<AuthOperationResult> {
-        let mut admin = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime.clone())
-            .build_and_start()
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        let result = Self::delete_user_with_admin(&admin, &request).await;
-        admin.shutdown().await;
-        result
+        Self::delete_user_report_with_credentials(request, credentials, client_runtime)
+            .await?
+            .into_result()
     }
 
-    pub(crate) async fn delete_user_with_admin(
-        admin: &DefaultMQAdminExt,
-        request: &DeleteUserRequest,
-    ) -> CanonicalResult<AuthOperationResult> {
-        let broker_addrs = resolve_master_and_slave_targets(admin, request.target())
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        for broker_addr in &broker_addrs {
-            admin
-                .delete_user(broker_addr.clone(), request.username().clone())
-                .await
-                .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        }
-        Ok(AuthOperationResult { broker_addrs })
+    /// Attempts every advertised target. Inspect the report for partial or unconfirmed writes.
+    pub async fn delete_user_report_with_credentials(
+        request: DeleteUserRequest,
+        credentials: Option<crate::core::security::AdminCredentials>,
+        client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
+    ) -> CanonicalResult<AuthWriteReport> {
+        let builder = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime);
+        fanout::execute(
+            builder,
+            request.target(),
+            &request.expected_brokers,
+            fanout::Mutation::DeleteUser(&request),
+        )
+        .await
     }
 
     pub async fn get_user_by_request_with_credentials(
@@ -999,10 +1053,14 @@ impl AuthService {
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<CopyUsersResult> {
-        let mut admin = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime.clone())
-            .build_and_start()
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
+        let builder = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime);
+        let mut admin = scope::maintenance_session(
+            builder,
+            &request.from_broker,
+            &request.to_broker,
+            request.target_group.as_deref(),
+        )
+        .await?;
         let result = Self::copy_users_with_admin(&admin, &request).await;
         admin.shutdown().await;
         result
@@ -1020,30 +1078,25 @@ impl AuthService {
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<AuthOperationResult> {
-        let mut admin = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime.clone())
-            .build_and_start()
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        let result = Self::create_acl_with_admin(&admin, &request).await;
-        admin.shutdown().await;
-        result
+        Self::create_acl_report_with_credentials(request, credentials, client_runtime)
+            .await?
+            .into_result()
     }
 
-    pub(crate) async fn create_acl_with_admin(
-        admin: &DefaultMQAdminExt,
-        request: &CreateAclRequest,
-    ) -> CanonicalResult<AuthOperationResult> {
-        let acl_info = request.build_acl_info();
-        let broker_addrs = resolve_master_and_slave_targets(admin, request.target())
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        for broker_addr in &broker_addrs {
-            admin
-                .create_acl_with_acl_info(broker_addr.clone(), acl_info.clone())
-                .await
-                .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        }
-        Ok(AuthOperationResult { broker_addrs })
+    /// Attempts every advertised target. Inspect the report for partial or unconfirmed writes.
+    pub async fn create_acl_report_with_credentials(
+        request: CreateAclRequest,
+        credentials: Option<crate::core::security::AdminCredentials>,
+        client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
+    ) -> CanonicalResult<AuthWriteReport> {
+        let builder = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime);
+        fanout::execute(
+            builder,
+            request.target(),
+            &request.expected_brokers,
+            fanout::Mutation::CreateAcl(&request),
+        )
+        .await
     }
 
     pub async fn update_acl_by_request_with_credentials(
@@ -1051,36 +1104,25 @@ impl AuthService {
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<AuthOperationResult> {
-        let mut admin = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime.clone())
-            .build_and_start()
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        let result = Self::update_acl_with_admin(&admin, &request).await;
-        admin.shutdown().await;
-        result
+        Self::update_acl_report_with_credentials(request, credentials, client_runtime)
+            .await?
+            .into_result()
     }
 
-    pub(crate) async fn update_acl_with_admin(
-        admin: &DefaultMQAdminExt,
-        request: &UpdateAclRequest,
-    ) -> CanonicalResult<AuthOperationResult> {
-        let broker_addrs = resolve_master_targets(admin, request.target())
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        for broker_addr in &broker_addrs {
-            admin
-                .update_acl(
-                    broker_addr.clone(),
-                    request.subject().clone(),
-                    request.resources().to_vec(),
-                    request.actions().to_vec(),
-                    request.source_ips().to_vec(),
-                    request.decision().clone(),
-                )
-                .await
-                .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        }
-        Ok(AuthOperationResult { broker_addrs })
+    /// Attempts every advertised target. Inspect the report for partial or unconfirmed writes.
+    pub async fn update_acl_report_with_credentials(
+        request: UpdateAclRequest,
+        credentials: Option<crate::core::security::AdminCredentials>,
+        client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
+    ) -> CanonicalResult<AuthWriteReport> {
+        let builder = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime);
+        fanout::execute(
+            builder,
+            request.target(),
+            &request.expected_brokers,
+            fanout::Mutation::UpdateAcl(&request),
+        )
+        .await
     }
 
     pub async fn delete_acl_by_request_with_credentials(
@@ -1088,30 +1130,25 @@ impl AuthService {
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<AuthOperationResult> {
-        let mut admin = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime.clone())
-            .build_and_start()
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        let result = Self::delete_acl_with_admin(&admin, &request).await;
-        admin.shutdown().await;
-        result
+        Self::delete_acl_report_with_credentials(request, credentials, client_runtime)
+            .await?
+            .into_result()
     }
 
-    pub(crate) async fn delete_acl_with_admin(
-        admin: &DefaultMQAdminExt,
-        request: &DeleteAclRequest,
-    ) -> CanonicalResult<AuthOperationResult> {
-        let broker_addrs = resolve_master_and_slave_targets(admin, request.target())
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        let resource = request.resource.clone().unwrap_or_default();
-        for broker_addr in &broker_addrs {
-            admin
-                .delete_acl(broker_addr.clone(), request.subject().clone(), resource.clone())
-                .await
-                .map_err(crate::IntoCanonicalError::into_canonical_error)?;
-        }
-        Ok(AuthOperationResult { broker_addrs })
+    /// Attempts every advertised target. Inspect the report for partial or unconfirmed writes.
+    pub async fn delete_acl_report_with_credentials(
+        request: DeleteAclRequest,
+        credentials: Option<crate::core::security::AdminCredentials>,
+        client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
+    ) -> CanonicalResult<AuthWriteReport> {
+        let builder = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime);
+        fanout::execute(
+            builder,
+            request.target(),
+            &request.expected_brokers,
+            fanout::Mutation::DeleteAcl(&request),
+        )
+        .await
     }
 
     pub async fn get_acl_by_request_with_credentials(
@@ -1243,10 +1280,14 @@ impl AuthService {
         credentials: Option<crate::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>,
     ) -> CanonicalResult<CopyAclResult> {
-        let mut admin = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime.clone())
-            .build_and_start()
-            .await
-            .map_err(crate::IntoCanonicalError::into_canonical_error)?;
+        let builder = admin_builder_with_credentials(request.admin_builder(), credentials, client_runtime);
+        let mut admin = scope::maintenance_session(
+            builder,
+            &request.from_broker,
+            &request.to_broker,
+            request.target_group.as_deref(),
+        )
+        .await?;
         let result = Self::copy_acl_with_admin(&admin, &request).await;
         admin.shutdown().await;
         result
@@ -1327,33 +1368,23 @@ fn build_acl_info(
     decision: &CheetahString,
     source_ips: &[CheetahString],
 ) -> AclInfo {
-    let entry = PolicyEntryInfo {
-        resource: Some(join_cheetah_strings(resources)),
-        actions: Some(actions.to_vec()),
-        source_ips: if source_ips.is_empty() {
-            None
-        } else {
-            Some(source_ips.to_vec())
-        },
-        decision: Some(decision.clone()),
-    };
-    let policy = PolicyInfo {
-        policy_type: None,
-        entries: Some(vec![entry]),
-    };
+    // Java AclInfo.of creates a separate entry for every resource.
+    let entries = resources
+        .iter()
+        .map(|resource| PolicyEntryInfo {
+            resource: Some(resource.clone()),
+            actions: Some(actions.to_vec()),
+            source_ips: (!source_ips.is_empty()).then(|| source_ips.to_vec()),
+            decision: Some(decision.clone()),
+        })
+        .collect();
     AclInfo {
         subject: Some(subject.clone()),
-        policies: Some(vec![policy]),
+        policies: Some(vec![PolicyInfo {
+            policy_type: None,
+            entries: Some(entries),
+        }]),
     }
-}
-
-fn join_cheetah_strings(values: &[CheetahString]) -> CheetahString {
-    values
-        .iter()
-        .map(|value| value.as_str())
-        .collect::<Vec<_>>()
-        .join(",")
-        .into()
 }
 
 fn builder_with_namesrv(namesrv_addr: Option<&str>) -> AdminBuilder {

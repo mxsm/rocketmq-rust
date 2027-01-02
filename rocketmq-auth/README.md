@@ -193,7 +193,19 @@ Rust struct fields use snake_case. Selected defaults and their scope are:
 - Default denial applies to evaluated authorization contexts. The remoting builder maps supported
   request codes to resources/actions; unmapped codes can produce no contexts and therefore no ACL
   decision in the ordinary check path. Integrations must review the mapping when exposing new operations.
-  Supervised mutation codes explicitly reject missing required contexts.
+  Supervised mutations and single or batch Topic and subscription group writes reject missing required contexts.
+- When ACL evaluation applies, legacy Topic upserts require `Create` for each target, using the same
+  resource mapping for single and batch requests. Legacy subscription group upserts can create or
+  replace a group without an expected version, so each group requires both `Create` and `Update`.
+  Before upgrading, check the resource policies of accounts that manage these groups. Messaging
+  permissions alone do not grant configuration access. Empty batches and invalid targets fail
+  authorization context construction. A denied item prevents dispatch of the entire batch.
+  The default provider reads the user once and evaluates all required resources and actions
+  against one copy of the subject's ACL when a policy lookup is needed.
+- Configuration patches require `Update` on the addressed resource. Group configuration uses the exact
+  stored name, including a leading `%RETRY%` or `%DLQ%`. A retry Topic maps to its owning group.
+  Static Topic creation requires `Create` on the literal Topic and matching names in the header
+  and mapping details. Java clients may encode mapping tables with unquoted numeric keys.
 - With a nonzero timestamp window, a present timestamp must parse and lie within the allowed past/future
   skew. A request with no timestamp is still accepted by this check. There is no nonce or replay cache;
   the setting alone does not provide replay protection. A zero window disables timestamp checks.

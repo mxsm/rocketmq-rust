@@ -161,32 +161,13 @@ fn auth_acl_create_request_trims_fields_and_builds_acl_info() {
         .and_then(|policies| policies.first())
         .and_then(|policy| policy.entries.as_ref())
         .unwrap();
-    let entry = entries.first().unwrap();
-    assert_eq!(
-        entry.resource.as_ref().map(|resource| resource.as_str()),
-        Some("Topic:order-topic,Topic:user-topic")
-    );
-    assert_eq!(
-        entry.actions.as_ref().map(|actions| {
-            actions
-                .iter()
-                .map(|action| action.as_str())
-                .collect::<Vec<_>>()
-                .join(",")
-        }),
-        Some("PUB,SUB".to_string())
-    );
-    assert_eq!(entry.decision.as_ref().map(|decision| decision.as_str()), Some("ALLOW"));
-    assert_eq!(
-        entry
-            .source_ips
-            .as_ref()
-            .unwrap()
-            .iter()
-            .map(|source_ip| source_ip.as_str())
-            .collect::<Vec<_>>(),
-        vec!["127.0.0.1", "127.0.0.2"]
-    );
+    assert_eq!(entries.len(), 2);
+    for (entry, resource) in entries.iter().zip(request.resources()) {
+        assert_eq!(entry.resource.as_ref(), Some(resource));
+        assert_eq!(entry.actions.as_deref(), Some(request.actions()));
+        assert_eq!(entry.decision.as_ref(), Some(request.decision()));
+        assert_eq!(entry.source_ips.as_deref(), Some(request.source_ips()));
+    }
 }
 
 #[test]

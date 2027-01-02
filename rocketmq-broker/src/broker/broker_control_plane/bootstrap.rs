@@ -36,7 +36,6 @@ use crate::controller::replicas_manager::ControllerRegisterFollowup;
 use crate::controller::replicas_manager::ControllerReplicaInfoFollowup;
 use crate::controller::replicas_manager::ControllerReplicaSyncFollowup;
 use crate::controller::replicas_manager::ReplicasManager;
-use crate::controller::write_lease::validate_grant;
 
 impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
     async fn install_controller_write_lease(
@@ -45,15 +44,7 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
         sent_at: Instant,
     ) -> bool {
         let _operation_guard = self.controller.lock_operation().await;
-        let Some(expected_authority) = self.replicas_snapshot().and_then(|manager| manager.write_authority()) else {
-            return false;
-        };
-        let Some((token, valid_for)) = validate_grant(grant, expected_authority, sent_at.elapsed()) else {
-            return false;
-        };
-        self.store
-            .install_controller_write_lease(token, valid_for)
-            .unwrap_or(false)
+        self.controller.install_write_lease(&self.store, grant, sent_at)
     }
 
     pub(crate) async fn run_heartbeat_cycle(&self) {
@@ -127,11 +118,17 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
                         )
                     })
                     .unwrap_or(ControllerRegisterFollowup::HeartbeatThenQueryReplicaInfo);
-                if register_followup == ControllerRegisterFollowup::ApplyRoleChange {
+                let master = register_header.master_broker_id.and_then(|id| u64::try_from(id).ok());
+                if register_followup == ControllerRegisterFollowup::ApplyRoleChange
+                    && (!self.controller.needs_auth_recovery() || master == Some(controller_broker_id))
+                    && self
+                        .controller
+                        .permits_initial_master(master, register_header.master_epoch)
+                {
                     match self
                         .apply_controller_role_change(
                             Some(controller_leader.clone()),
-                            register_header.master_broker_id.and_then(|id| u64::try_from(id).ok()),
+                            master,
                             register_header.master_address,
                             register_header.master_epoch,
                             register_header.sync_state_set_epoch,
@@ -177,7 +174,15 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
                     )
                 })
                 .unwrap_or(ControllerReplicaInfoFollowup::ElectMaster);
-            if replica_followup == ControllerReplicaInfoFollowup::ApplyRoleChange {
+            // The retained id can still name an offline predecessor. Let the
+            // Controller arbitrate a verified survivor's election before trying
+            // to fetch a log from that predecessor.
+            let recovering = self
+                .controller
+                .auth_candidate()
+                .and_then(|claim| claim.heartbeat_epoch())
+                .is_some();
+            if replica_followup == ControllerReplicaInfoFollowup::ApplyRoleChange && !recovering {
                 match self
                     .apply_controller_replica_info(
                         controller_leader.clone(),
@@ -198,6 +203,9 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
             }
         }
 
+        if self.controller.needs_auth_recovery() && self.controller.auth_candidate().is_none() {
+            return;
+        }
         match self
             .broker_outer_api
             .broker_elect(
@@ -650,13 +658,13 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
             return;
         }
 
-        let Some(replicas_manager) = self.replicas_snapshot() else {
+        let Some((heartbeat_state, auth_ready)) = self.controller.heartbeat_with_auth_ready() else {
             return;
         };
-        let heartbeat_state = replicas_manager.controller_heartbeat_state();
         let broker_config = self.config.broker_snapshot();
         let controller_targets = heartbeat_state.controller_targets;
         if controller_targets.is_empty() {
+            self.controller.fence_controller_writes(&self.store);
             warn!("skip controller heartbeat because no controller address is configured");
             return;
         }
@@ -681,7 +689,7 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
             epoch,
             max_offset,
             confirm_offset,
-            store_ready,
+            store_ready: store_ready.map(|ready| ready && auth_ready),
             heartbeat_timeout_mills: Some(controller_heartbeat_timeout_millis),
             election_priority: Some(broker_election_priority),
         };
@@ -713,7 +721,7 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
             }
         }
         if !installed_lease {
-            let _ = self.store.fence_controller_writes();
+            self.controller.fence_controller_writes(&self.store);
         }
     }
 
@@ -721,14 +729,15 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
         &self,
         controller_leader: &CheetahString,
     ) -> crate::broker_error::BrokerResult<()> {
-        let heartbeat_state = self
-            .replicas_snapshot()
-            .map(|replicas_manager| replicas_manager.controller_heartbeat_state())
-            .ok_or_else(|| {
-                crate::broker_error::invalid_argument(
-                    "replicas manager missing while sending controller leader heartbeat",
-                )
-            })?;
+        let recovery_epoch = self
+            .prepare_auth_election(controller_leader)
+            .await
+            .and_then(|claim| claim.heartbeat_epoch());
+        let (heartbeat_state, auth_ready) = self.controller.heartbeat_with_auth_ready().ok_or_else(|| {
+            crate::broker_error::invalid_argument("replicas manager missing while sending controller leader heartbeat")
+        })?;
+        let recovery_epoch =
+            recovery_epoch.filter(|epoch| heartbeat_state.epoch.is_none_or(|current| current == *epoch));
         let broker_config = self.config.broker_snapshot();
         let (max_offset, confirm_offset, store_ready) = self.store.controller_heartbeat_state();
 
@@ -743,19 +752,19 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
                     broker_addr: self.broker_addr.clone(),
                     broker_name: broker_config.broker_identity.broker_name.clone(),
                     broker_id: Some(heartbeat_state.broker_id),
-                    epoch: heartbeat_state.epoch,
+                    epoch: heartbeat_state.epoch.or(recovery_epoch),
                     max_offset,
                     confirm_offset,
-                    store_ready,
+                    store_ready: store_ready.map(|ready| ready && (auth_ready || recovery_epoch.is_some())),
                     heartbeat_timeout_mills: Some(broker_config.controller_heartbeat_timeout_mills),
                     election_priority: Some(broker_config.broker_election_priority),
                 },
             )
-            .await?;
+            .await
+            .inspect_err(|_| self.controller.fence_controller_writes(&self.store))?;
         let lease_required = self
             .replicas_snapshot()
-            .and_then(|manager| manager.write_authority())
-            .is_some();
+            .is_some_and(|manager| manager.master_broker_id() == Some(manager.broker_controller_id()));
         let installed = match grant {
             Some(grant) => self.install_controller_write_lease(grant, sent_at).await,
             None => false,
@@ -763,7 +772,7 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
         if installed || !lease_required {
             Ok(())
         } else {
-            let _ = self.store.fence_controller_writes();
+            self.controller.fence_controller_writes(&self.store);
             Err(crate::broker_error::invalid_argument(
                 "controller heartbeat completed without a valid committed write lease",
             ))

@@ -29,7 +29,6 @@ use std::sync::RwLockReadGuard;
 use std::sync::RwLockWriteGuard;
 use std::time::Duration;
 
-use rocketmq_runtime::MetadataDeadline;
 use rocketmq_runtime::MetadataGeneration;
 use rocketmq_runtime::MetadataIoActor;
 use rocketmq_runtime::MonotonicClock;
@@ -51,7 +50,6 @@ use crate::authorization::model::policy::Policy;
 use crate::authorization::model::policy_entry::PolicyEntry;
 use crate::authorization::model::resource::Resource;
 use crate::config::AuthConfig;
-use crate::metadata_snapshot::classify_snapshot_persistence;
 use crate::metadata_snapshot::ReconciliationGeneration;
 use crate::metadata_snapshot::SnapshotPersistence;
 use crate::runtime_bridge::AuthBlockingExecutor;
@@ -104,6 +102,7 @@ use crate::AuthServiceResult;
 pub struct LocalAuthorizationMetadataProvider {
     /// Path to the JSON snapshot file.
     storage_path: Option<PathBuf>,
+    pub(crate) loaded_blank_snapshot: bool,
     storage: Arc<RwLock<HashMap<String, Acl>>>,
 
     /// In-memory ACL cache (subject_key -> ACL)
@@ -212,12 +211,12 @@ impl LocalAuthorizationMetadataProvider {
     pub(crate) async fn flush_shared(&self) -> AuthServiceResult<()> {
         let _writer = self.write_lock.lock().await;
         let snapshot = self.storage_read()?.clone();
-        // A flush re-encodes memory that is already published, so only the
-        // reported error matters here.
-        match self.persist_storage_snapshot(&snapshot).await.into_error() {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        self.reconciliation
+            .finish(self.persist_storage_snapshot(&snapshot).await)
+    }
+
+    pub(crate) fn replica_confirmed(&self) -> bool {
+        self.reconciliation.confirmed()
     }
 
     pub(crate) async fn close_shared(&self) -> AuthServiceResult<()> {
@@ -235,6 +234,7 @@ impl LocalAuthorizationMetadataProvider {
     pub fn new() -> Self {
         Self {
             storage_path: None,
+            loaded_blank_snapshot: false,
             storage: Arc::new(RwLock::new(HashMap::new())),
             cache: Arc::new(RwLock::new(HashMap::new())),
             cache_config: CacheConfig::default(),
@@ -323,30 +323,10 @@ impl LocalAuthorizationMetadataProvider {
             Err(error) => return SnapshotPersistence::NotWritten(error),
         };
         if let Some(metadata_io) = &self.metadata_io {
-            let persistence = match metadata_io
-                .submit_next_observed(
-                    "auth.authorization-acls",
-                    path,
-                    content,
-                    MetadataDeadline::after(Duration::from_secs(5)),
-                )
-                .await
-            {
-                Ok(observation) => classify_snapshot_persistence(observation),
-                Err(error) => SnapshotPersistence::NotWritten(AuthServiceError::metadata_io(error)),
-            };
-            // The record is released by evidence: a later confirmed generation
-            // at least as new as the recorded one resolves it.
-            match &persistence {
-                SnapshotPersistence::Durable { generation } => {
-                    self.reconciliation.release(*generation);
-                }
-                SnapshotPersistence::Unconfirmed { generation, .. } => {
-                    self.reconciliation.record(*generation);
-                }
-                SnapshotPersistence::NotWritten(_) => {}
-            }
-            return persistence;
+            return self
+                .reconciliation
+                .persist(metadata_io, "auth.authorization-acls", path, content)
+                .await;
         }
         let path = path.clone();
         let path_display = path.display().to_string();
@@ -619,14 +599,15 @@ fn auth_metadata_snapshot_path(config: &AuthConfig, file_name: &str) -> Option<P
     Some(root.join(file_name))
 }
 
-fn read_acl_snapshot(path: &Path) -> AuthServiceResult<HashMap<String, Acl>> {
+// A missing file is a fresh store. An existing blank file may be truncated.
+fn read_acl_snapshot(path: &Path) -> AuthServiceResult<Option<HashMap<String, Acl>>> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Some(HashMap::new())),
         Err(error) => return Err(storage_read_error(path, error)),
     };
     if bytes.iter().all(u8::is_ascii_whitespace) {
-        return Ok(HashMap::new());
+        return Ok(None);
     }
     let snapshot: StoredAclSnapshot = serde_json::from_slice(&bytes).map_err(|error| {
         AuthServiceError::with_source(AuthOperation::DecodeMetadata, AuthFailureKind::InvalidData, error)
@@ -636,7 +617,7 @@ fn read_acl_snapshot(path: &Path) -> AuthServiceResult<HashMap<String, Acl>> {
         let acl = acl_from_record(record)?;
         acls.insert(acl.subject_key().to_string(), acl);
     }
-    Ok(acls)
+    Ok(Some(acls))
 }
 
 fn encode_acl_snapshot(acls: &HashMap<String, Acl>) -> AuthServiceResult<Vec<u8>> {
@@ -789,9 +770,10 @@ impl AuthorizationMetadataProvider for LocalAuthorizationMetadataProvider {
 
         let snapshot = match storage_path {
             Some(path) => read_acl_snapshot(&path)?,
-            None => HashMap::new(),
+            None => Some(HashMap::new()),
         };
-        self.replace_storage(snapshot)?;
+        self.loaded_blank_snapshot = snapshot.is_none();
+        self.replace_storage(snapshot.unwrap_or_default())?;
 
         let mut initialized = self.initialized_write()?;
         *initialized = true;
@@ -854,13 +836,9 @@ impl AuthorizationMetadataProvider for LocalAuthorizationMetadataProvider {
                 acl,
             },
         )?;
-        match persistence.into_error() {
-            Some(error) => Err(error),
-            None => {
-                debug!("ACL created successfully for subject: {}", subject_key);
-                Ok(())
-            }
-        }
+        self.reconciliation.finish(persistence)?;
+        debug!("ACL created successfully for subject: {}", subject_key);
+        Ok(())
     }
 
     async fn delete_acl<S: Subject + Send + Sync>(&self, subject: &S) -> AuthServiceResult<()> {
@@ -890,13 +868,9 @@ impl AuthorizationMetadataProvider for LocalAuthorizationMetadataProvider {
                 subject_key: subject_key.to_string(),
             },
         )?;
-        match persistence.into_error() {
-            Some(error) => Err(error),
-            None => {
-                debug!("ACL deleted successfully for subject: {}", subject_key);
-                Ok(())
-            }
-        }
+        self.reconciliation.finish(persistence)?;
+        debug!("ACL deleted successfully for subject: {}", subject_key);
+        Ok(())
     }
 
     async fn update_acl(&self, acl: Acl) -> AuthServiceResult<()> {
@@ -924,13 +898,9 @@ impl AuthorizationMetadataProvider for LocalAuthorizationMetadataProvider {
                 acl,
             },
         )?;
-        match persistence.into_error() {
-            Some(error) => Err(error),
-            None => {
-                debug!("ACL updated successfully for subject: {}", subject_key);
-                Ok(())
-            }
-        }
+        self.reconciliation.finish(persistence)?;
+        debug!("ACL updated successfully for subject: {}", subject_key);
+        Ok(())
     }
 
     fn get_acl<S: Subject + Send + Sync>(

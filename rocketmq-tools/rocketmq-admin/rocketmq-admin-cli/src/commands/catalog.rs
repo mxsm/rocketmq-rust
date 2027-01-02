@@ -225,14 +225,14 @@ fn effect(path: &str) -> Option<Effect> {
         "broker.setCommitLogReadAheadMode" => ("WRITE", "Read or change broker configuration"),
         "broker.cleanExpiredCQ" => ("WRITE", "Broker-wide cleanup or preview"),
         "broker.updateBrokerConfig" => ("WRITE", "Remote change or remote preview"),
+        "auth.reconcile" => ("WRITE", "Compare one user and ACL. --apply changes the target broker"),
+        "auth.createAcl" | "auth.createUser" | "auth.deleteAcl" | "auth.deleteUser" | "auth.updateAcl"
+        | "auth.updateUser" => (
+            "WRITE",
+            "Remote change. With -c, writes to all registered masters and replicas even with --expect-broker.",
+        ),
         "auth.copyAcl"
         | "auth.copyUser"
-        | "auth.createAcl"
-        | "auth.createUser"
-        | "auth.deleteAcl"
-        | "auth.deleteUser"
-        | "auth.updateAcl"
-        | "auth.updateUser"
         | "broker.cleanUnusedTopic"
         | "broker.deleteExpiredCommitLog"
         | "broker.resetMasterFlushOffset"

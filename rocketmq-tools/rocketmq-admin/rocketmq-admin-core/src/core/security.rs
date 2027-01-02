@@ -23,11 +23,21 @@ use crate::core::error::required;
 use crate::core::AdminFuture;
 use crate::core::AdminResult;
 
+/// One fixed ACL signing algorithm per session. Never retry with a different algorithm.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AdminSignatureAlgorithm {
+    #[default]
+    HmacSha256,
+    /// Explicit interoperability with brokers that require the Java 5.5 signature.
+    HmacSha1,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct AdminCredentials {
     access_key: String,
     secret_key: String,
     security_token: Option<String>,
+    pub(crate) signature_algorithm: AdminSignatureAlgorithm,
 }
 
 impl AdminCredentials {
@@ -81,10 +91,18 @@ impl AdminCredentials {
         Ok(Self {
             access_key: required("accessKey", access_key)?,
             secret_key: required("secretKey", secret_key)?,
+            signature_algorithm: AdminSignatureAlgorithm::default(),
             security_token: security_token
                 .map(|token| token.trim().to_owned())
                 .filter(|token| !token.is_empty()),
         })
+    }
+
+    /// Selects a fixed algorithm before building an authenticated session.
+    #[must_use]
+    pub fn with_signature_algorithm(mut self, algorithm: AdminSignatureAlgorithm) -> Self {
+        self.signature_algorithm = algorithm;
+        self
     }
 
     #[cfg(any(feature = "read-client-adapter", feature = "mutation-client-adapter", test))]

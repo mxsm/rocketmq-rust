@@ -26,7 +26,6 @@ use crate::authentication::provider::LocalAuthenticationMetadataProvider;
 use crate::authorization::builder::default_authorization_context_builder::DefaultAuthorizationContextBuilder;
 use crate::authorization::builder::AuthorizationContextBuilder;
 use crate::authorization::chain::AclAuthorizationHandler;
-use crate::authorization::chain::AuthorizationHandler;
 use crate::authorization::chain::UserAuthorizationHandler;
 use crate::authorization::context::default_authorization_context::DefaultAuthorizationContext;
 use crate::authorization::metadata_provider::AuthorizationMetadataProvider;
@@ -358,6 +357,104 @@ impl DefaultAuthorizationProvider {
         Ok(())
     }
 
+    fn validate_context(&self, context: &DefaultAuthorizationContext) -> AuthServiceResult<()> {
+        use tracing::debug;
+        use tracing::warn;
+
+        // Validate context
+        if context.subject_key().is_none() {
+            warn!("Authorization context missing subject");
+            self.metrics.record_authorization_result(false);
+            return Err(AuthServiceError::invalid_context(
+                "Missing subject in authorization context".to_string(),
+            ));
+        }
+
+        if context.resource().is_none() {
+            warn!("Authorization context missing resource");
+            self.metrics.record_authorization_result(false);
+            return Err(AuthServiceError::invalid_context(
+                "Missing resource in authorization context".to_string(),
+            ));
+        }
+
+        if context.actions().is_empty() {
+            warn!("Authorization context has no actions");
+            self.metrics.record_authorization_result(false);
+            return Err(AuthServiceError::invalid_context(
+                "No actions specified in authorization context".to_string(),
+            ));
+        }
+
+        debug!(
+            action_count = context.actions().len(),
+            "authorization evaluation started"
+        );
+
+        Ok(())
+    }
+
+    /// Require all actions and resources in one request to pass against one user and one ACL.
+    /// A user decision, including a disabled account, applies to every item.
+    ///
+    /// # Errors
+    /// Rejects empty, malformed or mixed-subject contexts and propagates provider failures.
+    pub async fn authorize_all(
+        &self,
+        contexts: &[DefaultAuthorizationContext],
+    ) -> AuthServiceResult<AuthorizationDecision> {
+        let first = contexts
+            .first()
+            .ok_or_else(|| AuthServiceError::invalid_context("empty authorization request"))?;
+        for context in contexts {
+            self.validate_context(context)?;
+            if context.subject_key() != first.subject_key() || context.subject_type() != first.subject_type() {
+                self.metrics.record_authorization_result(false);
+                return Err(AuthServiceError::invalid_context("mixed authorization subjects"));
+            }
+        }
+        let authentication_metadata_provider = self
+            .authentication_metadata_provider
+            .as_ref()
+            .ok_or_else(|| AuthServiceError::not_initialized("Authentication metadata provider is not configured"))?;
+        let authorization_metadata_provider = self
+            .authorization_metadata_provider
+            .as_ref()
+            .ok_or_else(|| AuthServiceError::not_initialized("Authorization metadata provider is not configured"))?;
+
+        let users = UserAuthorizationHandler::new(authentication_metadata_provider.clone());
+        let acls = AclAuthorizationHandler::new(authorization_metadata_provider.clone());
+        let snapshot = async {
+            let decision = users.authorize_subject(first).await?;
+            let acl = if decision.is_none() {
+                acls.load_for(first).await?
+            } else {
+                None
+            };
+            Ok((decision, acl))
+        }
+        .await;
+        let (decision, acl) = match snapshot {
+            Ok(state) => state,
+            Err(error) => {
+                self.metrics.record_authorization_result(false);
+                let result = Err(error);
+                self.audit_log(first, &result);
+                return result;
+            }
+        };
+        for context in contexts {
+            let result = decision.unwrap_or_else(|| acls.evaluate(context, acl.as_ref()));
+            self.metrics
+                .record_authorization_result(matches!(result, AuthorizationDecision::Allow));
+            self.audit_log(context, &Ok(result));
+            if matches!(result, AuthorizationDecision::Deny(_)) {
+                return Ok(result);
+            }
+        }
+        Ok(AuthorizationDecision::Allow)
+    }
+
     /// Audit an authorization outcome without recording request identities or ACL data.
     ///
     /// Only closed decision categories and the action count are emitted. Subject,
@@ -434,64 +531,7 @@ impl AuthorizationProvider for DefaultAuthorizationProvider {
     }
 
     async fn authorize(&self, context: &DefaultAuthorizationContext) -> AuthServiceResult<AuthorizationDecision> {
-        use tracing::debug;
-        use tracing::warn;
-
-        // Validate context
-        if context.subject_key().is_none() {
-            warn!("Authorization context missing subject");
-            self.metrics.record_authorization_result(false);
-            return Err(AuthServiceError::invalid_context(
-                "Missing subject in authorization context".to_string(),
-            ));
-        }
-
-        if context.resource().is_none() {
-            warn!("Authorization context missing resource");
-            self.metrics.record_authorization_result(false);
-            return Err(AuthServiceError::invalid_context(
-                "Missing resource in authorization context".to_string(),
-            ));
-        }
-
-        if context.actions().is_empty() {
-            warn!("Authorization context has no actions");
-            self.metrics.record_authorization_result(false);
-            return Err(AuthServiceError::invalid_context(
-                "No actions specified in authorization context".to_string(),
-            ));
-        }
-
-        debug!(
-            action_count = context.actions().len(),
-            "authorization evaluation started"
-        );
-
-        let authentication_metadata_provider = self
-            .authentication_metadata_provider
-            .as_ref()
-            .ok_or_else(|| AuthServiceError::not_initialized("Authentication metadata provider is not configured"))?;
-        let authorization_metadata_provider = self
-            .authorization_metadata_provider
-            .as_ref()
-            .ok_or_else(|| AuthServiceError::not_initialized("Authorization metadata provider is not configured"))?;
-
-        let result: AuthServiceResult<AuthorizationDecision> = async {
-            let user_handler = UserAuthorizationHandler::new(authentication_metadata_provider.clone());
-            match user_handler.authorize_subject(context).await? {
-                Some(decision) => Ok(decision),
-                None => {
-                    let acl_handler = AclAuthorizationHandler::new(authorization_metadata_provider.clone());
-                    acl_handler.handle(context).await
-                }
-            }
-        }
-        .await;
-
-        self.audit_log(context, &result);
-        self.metrics
-            .record_authorization_result(matches!(&result, Ok(AuthorizationDecision::Allow)));
-        result
+        self.authorize_all(std::slice::from_ref(context)).await
     }
 
     fn new_contexts_from_remoting_command(

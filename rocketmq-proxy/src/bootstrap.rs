@@ -633,7 +633,13 @@ where
             let health_source = auth_metadata_service.ok_or_else(|| ProxyError::Transport {
                 message: "Proxy readiness requires an explicit backend metadata service".into(),
             })?;
-            heap_future(|| dependency_health.start(health_source, &service_context, lifecycle.clone())).await?;
+            let cancellation = service_context.task_group().cancellation_token();
+            tokio::select! {
+                biased;
+                _ = shared_shutdown.clone() => return Ok(()),
+                _ = cancellation.cancelled() => return Ok(()),
+                result = heap_future(|| dependency_health.start(health_source, &service_context, lifecycle.clone())) => result?,
+            }
             let grpc_service = grpc_service.with_auth_runtime(effective_auth_runtime.clone());
             let readiness_gate = lifecycle
                 .map(|lifecycle| ListenerReadinessGate::new(lifecycle, if config.remoting.enabled { 2 } else { 1 }));

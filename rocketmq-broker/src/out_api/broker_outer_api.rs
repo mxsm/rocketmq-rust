@@ -44,6 +44,7 @@ use rocketmq_protocol::protocol::admin::topic_stats_table::TopicStatsTable;
 use rocketmq_protocol::protocol::body::broker_body::broker_member_group::BrokerMemberGroup;
 use rocketmq_protocol::protocol::body::broker_body::broker_member_group::GetBrokerMemberGroupResponseBody;
 use rocketmq_protocol::protocol::body::broker_body::register_broker_body::RegisterBrokerBody;
+use rocketmq_protocol::protocol::body::broker_replicas_info::BrokerReplicasInfo;
 use rocketmq_protocol::protocol::body::consumer_offset_serialize_wrapper::ConsumerOffsetSerializeWrapper;
 use rocketmq_protocol::protocol::body::controller_write_lease::ControllerWriteLeaseGrant;
 use rocketmq_protocol::protocol::body::elect_master_response_body::ElectMasterResponseBody;
@@ -916,6 +917,54 @@ impl BrokerOuterAPI {
                 response.remark().map_or("".to_string(), |s| s.to_string()),
                 Some(broker_addr.to_string()),
             ))
+        }
+    }
+
+    /// Read registration from the Controller leader, never from the requesting replica.
+    pub(crate) async fn auth_replica_membership(
+        &self,
+        leader: &CheetahString,
+        group: &str,
+    ) -> Option<BrokerReplicasInfo> {
+        let request = self
+            .command_factory
+            .create_remoting_command(RequestCode::ControllerGetSyncStateData)
+            .set_body(serde_json::to_vec(&[group]).ok()?);
+        let OutboundRequestResult::Response(response) = self
+            .remoting_client
+            .invoke_request(Some(leader), request, 500)
+            .await
+            .ok()?
+        else {
+            return None;
+        };
+        if response.code() != ResponseCode::Success as i32 {
+            return None;
+        }
+        serde_json::from_slice(response.body()?).ok()
+    }
+
+    pub(crate) async fn fetch_auth_metadata(
+        &self,
+        addr: &CheetahString,
+        envelope: Vec<u8>,
+        timeout_ms: u64,
+    ) -> Option<bytes::Bytes> {
+        let request = self
+            .command_factory
+            .create_remoting_command(RequestCode::AuthSyncMetadata)
+            .set_body(envelope);
+        match self
+            .remoting_client
+            .invoke_request(Some(addr), request, timeout_ms)
+            .await
+        {
+            Ok(OutboundRequestResult::Response(response))
+                if ResponseCode::from(response.code()) == ResponseCode::Success =>
+            {
+                response.body().cloned()
+            }
+            _ => None,
         }
     }
 

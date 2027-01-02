@@ -966,6 +966,10 @@ struct ResourceState {
     target: Option<Arc<Path>>,
     target_registration: Option<MetadataTargetRegistration>,
     durable_generation: Option<MetadataGeneration>,
+    // A failed repair can itself be unobserved. Keep its admission identity
+    // distinct from the failed rename that still fences the target.
+    last_submitted: Option<MetadataGeneration>,
+    unconfirmed: Option<MetadataGeneration>,
     in_flight: Option<WorkMeta>,
     queued: Option<QueuedMetadataWrite>,
     waiters: Vec<GenerationWaiter>,
@@ -1105,6 +1109,37 @@ impl MetadataIoActor {
         request: MetadataWriteRequest,
         deadline: MetadataDeadline,
     ) -> RuntimeResult<MetadataWriteSubmissionStatus> {
+        self.submit_inner(request, deadline, None)
+    }
+
+    /// Replaces an uncertain snapshot with the business owner's authoritative
+    /// full state. The caller must serialize writes to this resource and supply
+    /// the generation of its last admitted receipt, including any failed retry.
+    /// The target stays fenced until the actor durably writes the replacement.
+    /// Ordinary submissions cannot use this authority or clear a fence.
+    ///
+    /// # Errors
+    /// Rejects a stale receipt, a changed target, pending work or a different
+    /// target history. Admission limits are the same as for [`Self::submit`].
+    pub fn submit_reconciliation(
+        &self,
+        resource: impl Into<Arc<str>>,
+        target: impl Into<PathBuf>,
+        content: impl Into<Vec<u8>>,
+        previous: MetadataGeneration,
+        deadline: MetadataDeadline,
+    ) -> RuntimeResult<MetadataWriteSubmissionStatus> {
+        let generation = self.inner.targets.next_generation();
+        let request = MetadataWriteRequest::new(resource, generation, target, content);
+        self.submit_inner(request, deadline, Some(previous))
+    }
+
+    fn submit_inner(
+        &self,
+        request: MetadataWriteRequest,
+        deadline: MetadataDeadline,
+        previous: Option<MetadataGeneration>,
+    ) -> RuntimeResult<MetadataWriteSubmissionStatus> {
         if deadline.is_expired() {
             return Err(RuntimeError::timed_out(crate::RuntimeOperation::AdmitMetadataSnapshot));
         }
@@ -1117,7 +1152,11 @@ impl MetadataIoActor {
             return Err(RuntimeError::closed(crate::RuntimeOperation::MetadataIoClosed));
         }
 
-        let Some(target_registration) = ensure_target_registration(&mut state, &self.inner.targets, &request)? else {
+        let registration = match previous {
+            Some(previous) => register_reconciliation(&state, &self.inner.targets, &request, previous)?,
+            None => ensure_target_registration(&mut state, &self.inner.targets, &request)?,
+        };
+        let Some(target_registration) = registration else {
             return Ok(MetadataWriteSubmissionStatus::TargetConflict(request));
         };
 
@@ -1226,6 +1265,7 @@ impl MetadataIoActor {
             });
         }
         let identity = target_registration.identity();
+        resource_state.last_submitted = Some(generation);
         resource_state.target = resource_state
             .queued
             .as_ref()
@@ -1561,6 +1601,43 @@ fn retained_bytes_budget(process_budget: &ResourceBudget) -> RuntimeResult<Resou
     })
 }
 
+fn register_reconciliation(
+    state: &ActorState,
+    registry: &MetadataTargetRegistry,
+    request: &MetadataWriteRequest,
+    previous: MetadataGeneration,
+) -> RuntimeResult<Option<MetadataTargetRegistration>> {
+    let unavailable = || RuntimeError::context_unavailable(crate::RuntimeOperation::MetadataResourceTarget);
+    let existing = state.resources.get(&request.resource).ok_or_else(unavailable)?;
+    let target = existing.target.as_deref().ok_or_else(unavailable)?;
+    let identity = existing.identity.as_ref().ok_or_else(unavailable)?;
+    if existing.last_submitted != Some(previous)
+        || request.generation <= previous
+        || existing
+            .durable_generation
+            .is_some_and(|generation| request.generation <= generation)
+        || existing.in_flight.is_some()
+        || existing.queued.is_some()
+        || !registry.same_target(target, &request.target)?
+    {
+        return Err(unavailable());
+    }
+    // The registration is transient until queue and byte admission succeeds.
+    // A rejected repair cannot leave an authority cached for a normal submit.
+    match registry.register_with_identity(target, request.resource.clone(), Some(identity), existing.unconfirmed)? {
+        MetadataTargetRegistrationStatus::Registered(registration) => {
+            // Another actor can advance the same history after our waiter is
+            // cancelled. A stale owner must never undo that later commit.
+            if registration.durable_generation() != existing.durable_generation {
+                return Err(unavailable());
+            }
+            Ok(Some(registration))
+        }
+        MetadataTargetRegistrationStatus::Conflict => Ok(None),
+        MetadataTargetRegistrationStatus::ReconciliationRequired => Err(unavailable()),
+    }
+}
+
 fn ensure_target_registration(
     state: &mut ActorState,
     registry: &MetadataTargetRegistry,
@@ -1586,7 +1663,7 @@ fn ensure_target_registration(
                     // fence explicitly. Without this, a queued generation would
                     // write over a target whose previous replacement never
                     // completed the durability protocol.
-                    if registration.reconciliation_required() {
+                    if registration.is_repair() || registration.reconciliation_required() {
                         return Err(RuntimeError::context_unavailable(
                             crate::RuntimeOperation::MetadataResourceTarget,
                         ));
@@ -1602,20 +1679,23 @@ fn ensure_target_registration(
         .get(resource)
         .filter(|_| !target_changed)
         .and_then(|state| state.identity.as_ref());
-    let registration = match registry.register_with_identity(request.target.as_ref(), Arc::clone(resource), expected)? {
-        MetadataTargetRegistrationStatus::Registered(registration) => registration,
-        MetadataTargetRegistrationStatus::Conflict => return Ok(None),
-        MetadataTargetRegistrationStatus::ReconciliationRequired => {
-            return Err(RuntimeError::context_unavailable(
-                crate::RuntimeOperation::MetadataResourceTarget,
-            ));
-        }
-    };
+    let registration =
+        match registry.register_with_identity(request.target.as_ref(), Arc::clone(resource), expected, None)? {
+            MetadataTargetRegistrationStatus::Registered(registration) => registration,
+            MetadataTargetRegistrationStatus::Conflict => return Ok(None),
+            MetadataTargetRegistrationStatus::ReconciliationRequired => {
+                return Err(RuntimeError::context_unavailable(
+                    crate::RuntimeOperation::MetadataResourceTarget,
+                ));
+            }
+        };
     let durable_generation = registration.durable_generation();
     let resource_state = state.resources.entry(Arc::clone(resource)).or_default();
     if target_changed {
         resource_state.target_registration = None;
         resource_state.durable_generation = None;
+        resource_state.last_submitted = None;
+        resource_state.unconfirmed = None;
     }
     resource_state.target = Some(request.target.clone());
     resource_state.identity = Some(registration.identity());
@@ -1741,7 +1821,7 @@ async fn process_resource(
                     let _ = completion_registration.record_durable(generation);
                 }
                 Err(error) if error.operation() == crate::RuntimeOperation::MetadataSyncParent => {
-                    let _ = completion_registration.record_reconciliation_required();
+                    let _ = completion_registration.record_reconciliation_required(generation);
                 }
                 Err(_) => {}
             }
@@ -1799,6 +1879,13 @@ fn finish_request(
         // counters settle here; they may briefly lag the shared byte ledger.
 
         let persistence_status = classify_persistence_result(generation, result);
+        match &persistence_status {
+            MetadataWritePersistenceStatus::DurabilityUnconfirmed(_) => {
+                resource_state.unconfirmed = Some(generation);
+            }
+            MetadataWritePersistenceStatus::Durable(_) => resource_state.unconfirmed = None,
+            MetadataWritePersistenceStatus::FailedBeforeCommit(_) => {}
+        }
         if matches!(persistence_status, MetadataWritePersistenceStatus::Durable(_)) {
             resource_state.durable_generation = Some(
                 resource_state
@@ -1932,6 +2019,95 @@ mod tests {
     use std::error::Error;
 
     use super::*;
+
+    #[tokio::test]
+    async fn reconciliation_requires_the_latest_receipt_and_preserves_normal_admission_fences() {
+        #[derive(Debug, Default)]
+        struct FailTwice(AtomicUsize);
+
+        impl MetadataFileSystem for FailTwice {
+            fn persist_atomic(&self, _: &Path, _: &[u8]) -> RuntimeResult<()> {
+                let step = match self.0.fetch_add(1, Ordering::Relaxed) {
+                    0 => MetadataIoOperation::SyncParent,
+                    1 => MetadataIoOperation::WriteTemporary,
+                    _ => return Ok(()),
+                };
+                Err(RuntimeError::io(
+                    step.runtime_operation(),
+                    std::io::Error::other("fault"),
+                ))
+            }
+        }
+
+        let context = crate::RuntimeContext::try_from_current("metadata-repair").unwrap();
+        let file_system = Arc::new(FailTwice::default());
+        let actor = MetadataIoConfig {
+            max_pending_bytes: 8,
+            ..MetadataIoConfig::default()
+        }
+        .into_plan()
+        .unwrap()
+        .start_with_file_system(&context.service_context("metadata"), file_system.clone())
+        .unwrap();
+        let deadline = MetadataDeadline::after(Duration::from_secs(5));
+        let ordinary = || actor.submit_next("records", "records.json", vec![1], deadline);
+        let repair = |previous| actor.submit_reconciliation("records", "records.json", vec![2], previous, deadline);
+        let MetadataWriteSubmissionStatus::Accepted(first) = ordinary().unwrap() else {
+            panic!("fresh resource");
+        };
+        let initial = first.generation();
+        assert!(first.observe_until(deadline).await.requires_reconciliation());
+        assert!(ordinary().is_err());
+        assert!(actor
+            .submit_reconciliation("other", "records.json", vec![2], initial, deadline)
+            .is_err());
+        assert!(actor
+            .submit_reconciliation("records", "other.json", vec![2], initial, deadline)
+            .is_err());
+        assert!(actor
+            .submit_reconciliation("records", "records.json", vec![2; 9], initial, deadline)
+            .is_err());
+        assert!(ordinary().is_err());
+        let MetadataWriteSubmissionStatus::Accepted(second) = repair(initial).unwrap() else {
+            panic!("first repair");
+        };
+        let retry = second.generation();
+        assert!(matches!(
+            second.wait_for_persistence_status_until(deadline).await.unwrap(),
+            MetadataWritePersistenceStatus::FailedBeforeCommit(_)
+        ));
+        assert!(ordinary().is_err());
+        assert!(repair(initial).is_err());
+        let MetadataWriteSubmissionStatus::Accepted(third) = repair(retry).unwrap() else {
+            panic!("matching repair");
+        };
+        third.wait_until(deadline).await.unwrap();
+        let MetadataWriteSubmissionStatus::Accepted(next) = ordinary().unwrap() else {
+            panic!("the confirmed replacement must restore ordinary admission");
+        };
+        let last = next.wait_until(deadline).await.unwrap();
+        assert_eq!(file_system.0.load(Ordering::Relaxed), 4);
+        let successor = MetadataIoConfig::default()
+            .into_plan()
+            .unwrap()
+            .start_with_file_system(&context.service_context("successor"), file_system.clone())
+            .unwrap();
+        let newer = successor
+            .submit_next_observed("records", "records.json", vec![3], deadline)
+            .await
+            .unwrap();
+        assert!(matches!(
+            newer,
+            MetadataIoCommitObservation::Settled {
+                persistence_status: MetadataWritePersistenceStatus::Durable(_),
+                ..
+            }
+        ));
+        assert!(repair(last).is_err());
+        assert_eq!(file_system.0.load(Ordering::Relaxed), 5);
+        assert!(!successor.shutdown_until(deadline).await.timed_out);
+        assert!(!actor.shutdown_until(deadline).await.timed_out);
+    }
 
     #[test]
     fn metadata_io_config_rejects_unbounded_zero_limits() {

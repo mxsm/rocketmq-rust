@@ -40,6 +40,7 @@ use crate::UserMetadataRead;
 pub(crate) mod legacy;
 mod local;
 pub(crate) use local::local_bundle;
+pub(crate) use local::InitializedLocalProviders;
 
 /// Lifecycle control owned once by the runtime, separate from concurrent data ports.
 pub trait ProviderControl: Send + Sync {

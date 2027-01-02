@@ -24,6 +24,7 @@ use serde::Serialize;
 use serde::Serializer;
 
 pub mod admin;
+pub mod auth_write_scope;
 pub mod bodies;
 pub mod body;
 pub mod broker_sync_info;

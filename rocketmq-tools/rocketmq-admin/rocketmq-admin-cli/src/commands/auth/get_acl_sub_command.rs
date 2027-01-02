@@ -27,6 +27,9 @@ use crate::commands::CommandExecute;
     .required(true)
     .args(&["cluster_name", "broker_addr"])))]
 pub struct GetAclSubCommand {
+    #[command(flatten)]
+    signing: super::AuthSigning,
+
     #[arg(short = 'c', long = "clusterName", required = false)]
     cluster_name: Option<String>,
 
@@ -43,6 +46,7 @@ impl CommandExecute for GetAclSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
+        let credentials = self.signing.credentials(credentials)?;
         let request = GetAclRequest::try_new(
             self.broker_addr.clone(),
             self.cluster_name.clone(),

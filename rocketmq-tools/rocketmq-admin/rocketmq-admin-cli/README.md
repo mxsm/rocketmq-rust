@@ -30,8 +30,8 @@ The CLI separates local dispatch from remote execution.
   `doctor` uses only the selected context's credential references. Remote commands initialize
   remoting defaults and shut down the client before the runtime owner.
 - The private catalog reads canonical names, aliases, options and conflicts from Clap. It pairs each
-  path with its reviewed effects. The 102 commands in 17 domains cover 94 active Java operations and
-  eight Rust additions. Aliases, auto-generated help, `show`, `find`, `explain`, `context show`, `doctor` and the two excluded BrokerContainer
+  path with its reviewed effects. The 103 commands in 17 domains cover 94 active Java operations and
+  nine Rust additions. Aliases, auto-generated help, `show`, `find`, `explain`, `context show`, `doctor` and the two excluded BrokerContainer
   operations do not count as domain commands.
 - **Command adapters**: subcommands convert CLI arguments into
   `rocketmq-admin-core` request DTOs, call core services, and render structured
@@ -1767,7 +1767,7 @@ Delete topic Orders from every Broker of east? [y/N]
 | --- | --- |
 | `topic` | `deleteTopic` |
 | `consumer` | `deleteSubGroup` |
-| `auth` | `deleteUser`, `deleteAcl` |
+| `auth` | `deleteUser`, `deleteAcl`, `reconcile --apply` |
 | `nameserver` | `deleteKvConfig` |
 | `broker` | `cleanUnusedTopic`, `cleanExpiredCQ`, `deleteExpiredCommitLog`, `removeColdDataFlowCtrGroupConfig`, `resetMasterFlushOffset` |
 | `controller` | `cleanBrokerMetadata` |
@@ -1802,6 +1802,77 @@ The `updateTopicList` preview always runs locally. A `cleanExpiredCQ` preview wi
 For remote previews, the client may also discover NameServer addresses during startup.
 Remote previews exit with an error when a required read fails, the reported membership is incomplete, or no targets match.
 A listed address alone does not establish reachability or permission to make changes.
+
+## Writing and checking users and ACLs in HA clusters
+
+For `auth createUser`, `updateUser`, `deleteUser`, `createAcl`, `updateAcl` and `deleteAcl`, use
+`-b HOST:PORT` to address one Broker directly. With Rust auth metadata synchronization enabled, a
+replica rejects this request and a write to the master propagates to the entire group.
+With `-c CLUSTER`, the CLI sends one write to each distinct
+master and replica address in the NameServer snapshot. Both update commands now include replicas.
+The CLI uses the existing Broker RPCs. It does not run a background sync service.
+
+Signed `auth` commands use `HmacSHA256` by default. For a Java 5.5 Broker that requires
+`HmacSHA1`, supply the usual ACL credentials and add `--signature-algorithm HmacSHA1` to
+that invocation. The algorithm applies to every endpoint in the invocation, including both
+ends of `reconcile`. The CLI never retries with a different algorithm. An explicit algorithm
+requires credentials. Use verified TLS when transferring authentication data.
+
+```bash
+rocketmq-admin-cli auth getUser -b java-broker.example:10911 -u alice --signature-algorithm HmacSHA1
+```
+
+NameServer can omit an offline member. With `-c`, pass `--expect-broker HOST:PORT` repeatedly or use
+a comma-separated list of advertised addresses to detect missing members. The CLI still writes to all
+registered members. It reports an absent address as `missing` without contacting it.
+
+```bash
+rocketmq-admin-cli auth updateAcl -c east -s User:alice -r Topic:Orders -a Pub -d Allow \
+  --expect-broker broker-a.example:10911,broker-b.example:10911
+```
+
+On an incomplete cluster write, stderr lists the status of each Broker. `applied` means the Broker
+acknowledged the write. Check `denied`, `failed` and `missing` targets individually. Uniform denial
+returns `77`, and mixed or incomplete results return `70`. Successful writes remain in place.
+
+When the write outcome is uncertain, the CLI checks the Broker's runtime statistics. If Rust auth
+synchronization is enabled, both `-b` and `-c` report `replication_unconfirmed` and exit with `70`.
+The change may already exist on the master. Check the current master and replicas before retrying.
+A local read cannot confirm replication. With `-c`, only a successful statistics query without
+`authWriteScope` (Java or standalone Rust) allows a matching read to report `verified`. A failed
+statistics query or inconclusive read leaves that member `unconfirmed`. The CLI never retries the write.
+
+After a Broker rejoins, compare one user and its ACL against a trusted source (`-f`). The first
+command is read-only and exits nonzero on drift. The second **changes a standalone target** (`-t`).
+
+```bash
+rocketmq-admin-cli auth reconcile -f broker-a.example:10911 -t broker-b.example:10911 -u alice
+rocketmq-admin-cli auth reconcile -f broker-a.example:10911 -t broker-b.example:10911 -u alice --apply
+```
+
+Review the user action and ACL counts first. If the repair would remove a user or ACL entries present
+only on the target, it stops before writing unless you add `--prune` to `--apply`. Missing or masked
+credentials prevent a verified comparison. After any incomplete repair, repeat the read-only check
+before retrying.
+
+For `copyUser`, `copyAcl` and `reconcile --apply`, the default scope is local. With Rust auth metadata
+synchronization enabled, use the current master and explicitly select the **entire destination group**
+with `--target-group CLUSTER/BROKER`. The operation checks runtime statistics on both endpoints.
+Use separate groups for the source and target. Within a group, use a read-only comparison and let the
+master synchronize replicas. A role or publication change can stop a repair. Compare again before resuming.
+If group replication is unconfirmed, `reconcile` stops with `ReplicationUnconfirmed` and excludes
+that write from `confirmedWrites`. A group copy marks that item `replication_unconfirmed` and the
+rest of the batch `not_attempted`.
+
+```bash
+rocketmq-admin-cli auth reconcile -f source.example:10911 -t master.example:10911 -u alice --apply --target-group east/broker-a
+```
+
+Use a separate administrative account. When ACLs differ, repair keeps the target user disabled until
+the changes have been verified. If the operation stops, check for a disabled user before retrying.
+`copyUser` copies type, status and credentials without copying ACLs. It reads each complete account even when listing
+all users and verifies the destination after each write. Missing or masked passwords block copying.
+Use `reconcile` to transfer the account and its ACL together.
 
 ## Copying identities and resetting offsets
 
@@ -1899,7 +1970,7 @@ rocketmq-admin-cli topic topicList
 
 | Domain | Purpose |
 | --- | --- |
-| `auth` | User and ACL create, update, delete, list, get, and copy operations. |
+| `auth` | User and ACL create, update, delete, list, get, copy and reconciliation operations. |
 | `broker` | Broker config, status, cleanup, cold-data flow control, timer, epoch, and CommitLog operations. |
 | `cluster` | Cluster listing and cluster-wide send latency diagnostics. |
 | `connection` | Consumer and producer connection inspection. |

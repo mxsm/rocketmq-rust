@@ -19,7 +19,6 @@ use rocketmq_auth::Acl;
 use rocketmq_auth::AclMetadataHandle;
 use rocketmq_auth::AuthConfig;
 use rocketmq_auth::AuthFailureKind;
-#[cfg(test)]
 use rocketmq_auth::AuthOperation;
 use rocketmq_auth::AuthServiceError;
 use rocketmq_auth::FileAclConfigStore;
@@ -57,6 +56,8 @@ pub(crate) struct AuthAdminDiagnosticsSnapshot {
 #[derive(Clone)]
 pub struct AuthAdminService {
     auth_config: AuthConfig,
+    pub(crate) sync: Option<Arc<super::replication::AuthSync>>,
+    pub(crate) forwarded: Option<super::replication::WriteFence>,
     provider_registry: ProviderRegistry,
     authentication_provider: Arc<UserMetadataHandle>,
     authorization_provider: Arc<AclMetadataHandle>,
@@ -84,6 +85,8 @@ impl AuthAdminService {
         Self {
             auth_config,
             provider_registry: provider_registry.clone(),
+            sync: None,
+            forwarded: None,
             authentication_provider: provider_registry.authentication_metadata_provider(),
             authorization_provider: provider_registry.authorization_metadata_provider(),
         }
@@ -111,19 +114,24 @@ impl AuthAdminService {
         }
     }
 
+    async fn mutate(&self, operation: impl std::future::Future<Output = Result<()>>) -> Result<()> {
+        // The registry gate is held only while applying the local operation.
+        // The HA writer can then capture the result under the same gate.
+        let operation = self.provider_registry.with_admin_mutation(operation);
+        match &self.sync {
+            Some(sync) => sync.mutate(self.forwarded, operation).await,
+            None => operation.await,
+        }
+    }
+
     pub async fn create_user(&self, user: User) -> Result<()> {
+        self.mutate(self.create_user_local(user)).await
+    }
+
+    async fn create_user_local(&self, user: User) -> Result<()> {
         self.validate_username(user.username().as_str())?;
         if user.password().is_none_or(|password| password.trim().is_empty()) {
             return Err(crate::broker_error::authentication_failed("password can not be blank"));
-        }
-
-        if self
-            .authentication_provider
-            .get_user(user.username().as_str())
-            .await
-            .is_ok()
-        {
-            return Err(crate::broker_error::authentication_failed("The user is existed"));
         }
 
         let mut user = user;
@@ -133,6 +141,35 @@ impl AuthAdminService {
         if user.user_status().is_none() {
             user.set_user_status(UserStatus::Enable);
         }
+        match self.authentication_provider.get_user(user.username().as_str()).await {
+            Ok(previous) => {
+                // Java mqadmin broadcasts a cluster operation to every replica.
+                if self.sync.is_some()
+                    && previous.password() == user.password()
+                    && previous.user_type() == user.user_type()
+                    && previous.user_status() == user.user_status()
+                {
+                    return Ok(());
+                }
+                return Err(crate::broker_error::authentication_failed("The user is existed"));
+            }
+            Err(error) if error.kind() == AuthFailureKind::NotFound => {}
+            Err(error) => return Err(crate::broker_error::auth_service_error(error)),
+        }
+        // A failed or interrupted deletion can leave the old grant behind.
+        // Only an explicit delete retry may discard it before this name is reused.
+        if self
+            .authorization_provider
+            .get_acl(&user)
+            .await
+            .map_err(map_authz_error)?
+            .is_some()
+        {
+            return Err(crate::broker_error::auth_service_error(AuthServiceError::new(
+                AuthOperation::ManageMetadata,
+                AuthFailureKind::Conflict,
+            )));
+        }
         self.authentication_provider
             .create_user(user)
             .await
@@ -140,6 +177,10 @@ impl AuthAdminService {
     }
 
     pub async fn update_user(&self, user: User) -> Result<()> {
+        self.mutate(self.update_user_local(user)).await
+    }
+
+    async fn update_user_local(&self, user: User) -> Result<()> {
         self.validate_username(user.username().as_str())?;
         let mut existing = match self.get_existing_user(user.username().as_str()).await {
             Ok(existing) => existing,
@@ -164,17 +205,24 @@ impl AuthAdminService {
     }
 
     pub async fn delete_user(&self, username: &str) -> Result<()> {
-        self.validate_username(username)?;
-        self.authentication_provider
-            .delete_user(username)
-            .await
-            .map_err(crate::broker_error::auth_service_error)?;
+        self.mutate(self.delete_user_local(username)).await
+    }
 
-        let subject = SubjectRef::parse(username)?;
-        self.authorization_provider
-            .delete_acl(&subject)
-            .await
-            .map_err(map_authz_error)
+    async fn delete_user_local(&self, username: &str) -> Result<()> {
+        self.validate_username(username)?;
+        // Always finish both steps, including a retry after the user file was
+        // committed and the ACL file was not. A username is a literal key,
+        // even when it starts with the subject prefix.
+        if let Err(error) = self.authentication_provider.delete_user(username).await {
+            if error.kind() != AuthFailureKind::NotFound {
+                return Err(crate::broker_error::auth_service_error(error));
+            }
+        }
+        match self.authorization_provider.delete_acl(&User::of(username)).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == AuthFailureKind::NotFound => Ok(()),
+            Err(error) => Err(map_authz_error(error)),
+        }
     }
 
     pub async fn get_user(&self, username: &str) -> Result<Option<UserInfo>> {
@@ -206,11 +254,11 @@ impl AuthAdminService {
     }
 
     pub async fn create_acl(&self, acl: Acl) -> Result<()> {
-        self.upsert_acl(acl).await
+        self.mutate(self.upsert_acl(acl)).await
     }
 
     pub async fn update_acl(&self, acl: Acl) -> Result<()> {
-        self.upsert_acl(acl).await
+        self.mutate(self.upsert_acl(acl)).await
     }
 
     pub async fn get_acl(&self, subject: &str) -> Result<Option<AclInfo>> {
@@ -226,9 +274,23 @@ impl AuthAdminService {
     }
 
     pub async fn delete_acl(&self, subject: &str, policy_type: Option<&str>, resource: Option<&str>) -> Result<()> {
+        self.mutate(self.delete_acl_local(subject, policy_type, resource)).await
+    }
+
+    async fn delete_acl_local(&self, subject: &str, policy_type: Option<&str>, resource: Option<&str>) -> Result<()> {
         let subject = SubjectRef::parse(subject)?;
         self.ensure_subject_exists(&subject).await?;
 
+        if self.sync.is_some()
+            && self
+                .authorization_provider
+                .get_acl(&subject)
+                .await
+                .map_err(map_authz_error)?
+                .is_none()
+        {
+            return Ok(());
+        }
         let Some(resource_key) = resource.filter(|resource| !resource.trim().is_empty()) else {
             self.ensure_acl_exists(&subject).await?;
             return self
@@ -328,6 +390,9 @@ impl AuthAdminService {
     async fn upsert_acl(&self, acl: Acl) -> Result<()> {
         validate_acl(&acl)?;
         let subject = SubjectRef::parse(acl.subject_key())?;
+        if subject.subject_key() != acl.subject_key() {
+            return Err(crate::broker_error::invalid_argument("Invalid ACL subject key"));
+        }
         self.ensure_subject_exists(&subject).await?;
 
         let existing_acl = self
@@ -472,6 +537,9 @@ fn validate_acl(acl: &Acl) -> Result<()> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod deletion_tests;
 
 #[cfg(test)]
 mod tests {

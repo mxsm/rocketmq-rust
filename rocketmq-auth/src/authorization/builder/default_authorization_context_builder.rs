@@ -12,24 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod admin_write;
+
 use std::collections::HashMap;
-use std::collections::HashSet;
 
 use cheetah_string::CheetahString;
 use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
 use rocketmq_protocol::code::request_code::RequestCode;
-use rocketmq_protocol::protocol::body::delete_subscription_group_list_request_body::DeleteSubscriptionGroupListRequestBody;
-use rocketmq_protocol::protocol::body::delete_topic_list_request_body::DeleteTopicListRequestBody;
 use rocketmq_protocol::protocol::body::request::lock_batch_request_body::LockBatchRequestBody;
 use rocketmq_protocol::protocol::body::supervised_mutation::{
-    ExpectedMessageRequestMode, ExpectedState, GetMessageRequestModeRequestBody, SetMessageRequestModeCasRequestBody,
-    SupervisedSubscriptionGroupConfigCasRequestBody, SupervisedTopicConfigCasRequestBody,
+    ExpectedMessageRequestMode, GetMessageRequestModeRequestBody, SetMessageRequestModeCasRequestBody,
 };
 use rocketmq_protocol::protocol::body::unlock_batch_request_body::UnlockBatchRequestBody;
 use rocketmq_protocol::protocol::header::get_consumer_listby_group_request_header::GetConsumerListByGroupRequestHeader;
-use rocketmq_protocol::protocol::header::get_subscription_group_config_request_header::GetSubscriptionGroupConfigRequestHeader;
-use rocketmq_protocol::protocol::header::get_topic_config_request_header::GetTopicConfigRequestHeader;
 use rocketmq_protocol::protocol::header::query_consumer_offset_request_header::QueryConsumerOffsetRequestHeader;
 use rocketmq_protocol::protocol::header::unregister_client_request_header::UnregisterClientRequestHeader;
 use rocketmq_protocol::protocol::header::update_consumer_offset_conditional_header::UpdateConsumerOffsetConditionalHeader;
@@ -117,25 +113,20 @@ impl DefaultAuthorizationContextBuilder {
         if TopicValidator::validate_topic(topic).valid() {
             Ok(topic)
         } else {
-            Err(AuthServiceError::invalid_context(
-                "supervised mutation topic is invalid".to_owned(),
-            ))
+            Err(AuthServiceError::invalid_context("invalid topic name"))
         }
     }
 
     fn require_group(group: &str) -> AuthServiceResult<&str> {
-        validate_subscription_group_name(group).map_err(|_| {
-            AuthServiceError::invalid_context("supervised mutation consumer group is invalid".to_owned())
-        })?;
+        validate_subscription_group_name(group)
+            .map_err(|_| AuthServiceError::invalid_context("invalid consumer group name"))?;
         Ok(group)
     }
 
-    fn supervised_request_requires_context(request_code: RequestCode) -> bool {
+    fn requires_authorization_context(request_code: RequestCode) -> bool {
         matches!(
             request_code,
-            RequestCode::UpdateTopicConfigStateCas
-                | RequestCode::UpdateSubscriptionGroupConfigStateCas
-                | RequestCode::UpdateConsumerOffsetConditional
+            RequestCode::UpdateConsumerOffsetConditional
                 | RequestCode::GetBrokerMutationConfig
                 | RequestCode::GetMessageRequestMode
                 | RequestCode::SetMessageRequestModeCas
@@ -253,39 +244,6 @@ impl DefaultAuthorizationContextBuilder {
         request_code: RequestCode,
     ) {
         match request_code {
-            RequestCode::UpdateAndCreateTopic => self.push_java_annotation_field(
-                contexts,
-                subject_key,
-                fields,
-                TOPIC,
-                None,
-                ResourceType::Topic,
-                vec![Action::Create],
-                source_ip,
-                rpc_code,
-            ),
-            RequestCode::DeleteTopicInBroker => self.push_java_annotation_field(
-                contexts,
-                subject_key,
-                fields,
-                TOPIC,
-                None,
-                ResourceType::Topic,
-                vec![Action::Delete],
-                source_ip,
-                rpc_code,
-            ),
-            RequestCode::DeleteSubscriptionGroup => self.push_java_annotation_field(
-                contexts,
-                subject_key,
-                fields,
-                "groupName",
-                None,
-                ResourceType::Group,
-                vec![Action::Delete],
-                source_ip,
-                rpc_code,
-            ),
             RequestCode::GetTopicConfig
             | RequestCode::GetTopicStatsInfo
             | RequestCode::GetMaxOffset
@@ -347,8 +305,7 @@ impl DefaultAuthorizationContextBuilder {
                 source_ip,
                 rpc_code,
             ),
-            RequestCode::GetSubscriptionGroupConfig
-            | RequestCode::GetConsumerConnectionList
+            RequestCode::GetConsumerConnectionList
             | RequestCode::GetConsumerRunningInfo
             | RequestCode::QueryTopicsByConsumer => {
                 let field = match request_code {
@@ -363,30 +320,6 @@ impl DefaultAuthorizationContextBuilder {
                     None,
                     ResourceType::Group,
                     vec![Action::Get],
-                    source_ip,
-                    rpc_code,
-                );
-            }
-            RequestCode::UpdateAndGetGroupForbidden => {
-                self.push_java_annotation_field(
-                    contexts,
-                    subject_key,
-                    fields,
-                    GROUP,
-                    None,
-                    ResourceType::Group,
-                    vec![Action::Update],
-                    source_ip,
-                    rpc_code,
-                );
-                self.push_java_annotation_field(
-                    contexts,
-                    subject_key,
-                    fields,
-                    TOPIC,
-                    None,
-                    ResourceType::Topic,
-                    vec![Action::Update],
                     source_ip,
                     rpc_code,
                 );
@@ -557,27 +490,10 @@ impl AuthorizationContextBuilder for DefaultAuthorizationContextBuilder {
         auth_context: &RemotingAuthContext,
         command: &RemotingCommand,
     ) -> AuthServiceResult<Vec<DefaultAuthorizationContext>> {
-        auth_context
-            .validate()
-            .map_err(AuthServiceError::invalid_context_source)?;
-        let mut contexts = Vec::new();
-        let empty_fields = HashMap::new();
+        let source_ip = Self::source_ip(auth_context)?;
         let request_code = RequestCode::from(command.code());
-        let fields = match command.ext_fields() {
-            Some(fields) => fields,
-            None if matches!(
-                request_code,
-                RequestCode::DeleteTopicInBrokerList | RequestCode::DeleteSubscriptionGroupList
-            ) || Self::supervised_request_requires_context(request_code) =>
-            {
-                &empty_fields
-            }
-            None => return Ok(contexts),
-        };
-
         let subject_key = self.subject_key(command);
         let subject_key = subject_key.as_deref();
-        let source_ip = Self::source_ip(auth_context)?;
         let probe = crate::remoting_auth_context::is_offset_plan_probe(command);
         let rpc_code = if probe {
             String::new()
@@ -585,50 +501,20 @@ impl AuthorizationContextBuilder for DefaultAuthorizationContextBuilder {
             command.code().to_string()
         };
 
+        // Body-only writes must be authorized even when no extension fields are present.
+        if let Some(contexts) = self.admin_config_contexts(request_code, command, subject_key, &source_ip, &rpc_code)? {
+            return Ok(contexts);
+        }
+
+        let mut contexts = Vec::new();
+        let empty_fields = HashMap::new();
+        let requires_context = Self::requires_authorization_context(request_code);
+        let fields = match command.ext_fields() {
+            Some(fields) => fields,
+            None if requires_context => &empty_fields,
+            None => return Ok(contexts),
+        };
         match request_code {
-            RequestCode::UpdateTopicConfigStateCas => {
-                let header = command
-                    .decode_command_custom_header::<GetTopicConfigRequestHeader>()
-                    .map_err(AuthServiceError::invalid_context_source)?;
-                let topic = Self::require_topic(header.topic.as_str())?;
-                let body = serde_json::from_slice::<SupervisedTopicConfigCasRequestBody>(Self::require_body(
-                    command,
-                    "supervised Topic replacement",
-                )?)
-                .map_err(AuthServiceError::invalid_context_source)?;
-                let action = match body.expected_state {
-                    ExpectedState::Absent => Action::Create,
-                    ExpectedState::Present { .. } => Action::Update,
-                };
-                contexts.push(self.build_context(
-                    subject_key,
-                    Resource::of_topic(topic),
-                    vec![action],
-                    &source_ip,
-                    &rpc_code,
-                ));
-            }
-            RequestCode::UpdateSubscriptionGroupConfigStateCas => {
-                let header = command
-                    .decode_command_custom_header::<GetSubscriptionGroupConfigRequestHeader>()
-                    .map_err(AuthServiceError::invalid_context_source)?;
-                let group = Self::require_group(header.group.as_str())?;
-                let body = serde_json::from_slice::<SupervisedSubscriptionGroupConfigCasRequestBody>(
-                    Self::require_body(command, "supervised Subscription Group replacement")?,
-                )
-                .map_err(AuthServiceError::invalid_context_source)?;
-                let action = match body.expected_state {
-                    ExpectedState::Absent => Action::Create,
-                    ExpectedState::Present { .. } => Action::Update,
-                };
-                contexts.push(self.build_context(
-                    subject_key,
-                    Resource::of_group(group.to_owned()),
-                    vec![action],
-                    &source_ip,
-                    &rpc_code,
-                ));
-            }
             RequestCode::UpdateConsumerOffsetConditional => {
                 let header = command
                     .decode_command_custom_header::<UpdateConsumerOffsetConditionalHeader>()
@@ -1000,44 +886,6 @@ impl AuthorizationContextBuilder for DefaultAuthorizationContextBuilder {
                     }
                 }
             }
-            RequestCode::DeleteTopicInBrokerList => {
-                let body = command
-                    .body()
-                    .ok_or_else(|| AuthServiceError::invalid_context("batch topic delete body is missing"))?;
-                let body = SerdeJsonUtils::from_json_bytes::<DeleteTopicListRequestBody>(body)
-                    .map_err(AuthServiceError::invalid_context_source)?;
-                let mut seen = HashSet::new();
-                for topic in body.topic_list {
-                    if seen.insert(topic.clone()) {
-                        contexts.push(self.build_context(
-                            subject_key,
-                            Resource::of_topic(topic.as_str()),
-                            vec![Action::Delete],
-                            &source_ip,
-                            &rpc_code,
-                        ));
-                    }
-                }
-            }
-            RequestCode::DeleteSubscriptionGroupList => {
-                let body = command
-                    .body()
-                    .ok_or_else(|| AuthServiceError::invalid_context("batch group delete body is missing"))?;
-                let body = SerdeJsonUtils::from_json_bytes::<DeleteSubscriptionGroupListRequestBody>(body)
-                    .map_err(AuthServiceError::invalid_context_source)?;
-                let mut seen = HashSet::new();
-                for group in body.group_name_list {
-                    if seen.insert(group.clone()) {
-                        contexts.push(self.build_context(
-                            subject_key,
-                            Resource::of_group(group.to_string()),
-                            vec![Action::Delete],
-                            &source_ip,
-                            &rpc_code,
-                        ));
-                    }
-                }
-            }
             request_code => self.build_context_by_java_annotation_mapping(
                 &mut contexts,
                 subject_key,
@@ -1048,9 +896,9 @@ impl AuthorizationContextBuilder for DefaultAuthorizationContextBuilder {
             ),
         }
 
-        if contexts.is_empty() && Self::supervised_request_requires_context(request_code) {
+        if requires_context && contexts.is_empty() {
             return Err(AuthServiceError::invalid_context(
-                "supervised mutation authorization context is missing".to_owned(),
+                "missing required authorization context",
             ));
         }
 
@@ -1065,6 +913,9 @@ mod tests {
 
     use rocketmq_model::common::message::message_queue::MessageQueue;
     use rocketmq_protocol::code::request_code::RequestCode;
+    use rocketmq_protocol::protocol::body::supervised_mutation::{
+        ExpectedState, SupervisedSubscriptionGroupConfigCasRequestBody, SupervisedTopicConfigCasRequestBody,
+    };
 
     use super::*;
     use crate::config::AuthConfig;
@@ -1376,7 +1227,7 @@ mod tests {
 
             let group = command_with_fields(
                 RequestCode::UpdateSubscriptionGroupConfigStateCas,
-                &[("AccessKey", "operator"), ("group", "GroupA")],
+                &[("AccessKey", "operator"), ("group", "%RETRY%GroupA")],
             )
             .set_body(
                 serde_json::to_vec(&SupervisedSubscriptionGroupConfigCasRequestBody {
@@ -1400,7 +1251,7 @@ mod tests {
             );
             let contexts = builder.build_from_remoting(&auth_context, &group).unwrap();
             assert_eq!(contexts.len(), 1);
-            assert_eq!(contexts[0].resource_key().as_deref(), Some("Group:GroupA"));
+            assert_eq!(contexts[0].resource_key().as_deref(), Some("Group:%RETRY%GroupA"));
             assert_eq!(contexts[0].actions(), &[action]);
             assert!(!contexts[0].actions().contains(&Action::Delete));
         }

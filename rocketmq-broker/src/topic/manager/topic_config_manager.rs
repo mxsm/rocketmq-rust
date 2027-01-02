@@ -1072,7 +1072,7 @@ impl TopicConfigManager {
         self.metadata_transition.lock().assign_new_one(data_version);
     }
 
-    fn replace_topic_config_table(
+    pub(super) fn replace_topic_config_table(
         &self,
         mut topic_config_table: HashMap<CheetahString, TopicConfig>,
         data_version: &DataVersion,

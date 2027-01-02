@@ -294,6 +294,9 @@ define_request_code! {
         MaintenanceVerifyCheckpoint = 6004,
         MaintenanceRestoreVerify = 6005,
 
+        // Rust-only, authenticated Broker-to-Broker metadata replication.
+        AuthSyncMetadata = 6101,
+
         Unknown = -9999999,
     }
 }
@@ -432,6 +435,7 @@ mod tests {
         // Privileged maintenance codes (6001-6005)
         assert_eq!(RequestCode::from(6001), RequestCode::MaintenanceGetCapabilities);
         assert_eq!(RequestCode::from(6005), RequestCode::MaintenanceRestoreVerify);
+        assert_eq!(RequestCode::from(6101), RequestCode::AuthSyncMetadata);
 
         // Test Cold data flow codes (2001-2004)
         assert_eq!(RequestCode::from(2001), RequestCode::UpdateColdDataFlowCtrConfig);

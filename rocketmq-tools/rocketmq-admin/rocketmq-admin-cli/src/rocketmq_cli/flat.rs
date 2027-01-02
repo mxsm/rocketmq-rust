@@ -144,7 +144,7 @@ mod tests {
                 leaf.get_name()
             );
         }
-        assert_eq!(seen.len(), 102);
+        assert_eq!(seen.len(), 103);
     }
 
     #[test]

@@ -215,6 +215,56 @@ pub(crate) struct DependencyHealthMonitor {
     lifecycle: Option<ServiceLifecycle>,
 }
 
+// Bound the whole cold start independently of the per-probe timeout. No listener
+// may bind while NameServer registration, election or auth replication is pending.
+const CLUSTER_STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn retry_startup_probe(error: &ProxyError) -> bool {
+    use rocketmq_error::RecoveryHint;
+
+    let descriptor = error.descriptor();
+    // An HA Broker without its first lease returns the same redacted NoPermission
+    // as a rejected credential. Only retry this read-only startup check, using
+    // the same signer. A persistent rejection remains a permission error.
+    descriptor == &rocketmq_error::PROXY_BROKER_PERMISSION_DENIED
+        || matches!(
+            descriptor.recovery_hint(),
+            RecoveryHint::Backoff
+                | RecoveryHint::RefreshRoute
+                | RecoveryHint::RefreshLeader
+                | RecoveryHint::SwitchBroker
+        )
+}
+
+async fn initial_probe(
+    source: &dyn MetadataService,
+    mode: ProxyMode,
+    timeout: Duration,
+) -> Result<ProxyResult<()>, tokio::time::error::Elapsed> {
+    if mode == ProxyMode::Local {
+        return tokio::time::timeout(timeout, source.readiness_check()).await;
+    }
+    let deadline = Instant::now() + CLUSTER_STARTUP_TIMEOUT;
+    let mut backoff = Duration::from_millis(250);
+    loop {
+        let attempt = (Instant::now() + timeout).min(deadline);
+        let result = tokio::time::timeout_at(attempt, source.readiness_check()).await;
+        let retry = match &result {
+            Ok(Ok(())) => false,
+            Ok(Err(error)) => retry_startup_probe(error),
+            Err(_) => true,
+        };
+        if !retry || Instant::now() >= deadline {
+            return result;
+        }
+        tokio::time::sleep_until((Instant::now() + backoff).min(deadline)).await;
+        if Instant::now() >= deadline {
+            return result;
+        }
+        backoff = (backoff * 2).min(Duration::from_secs(2));
+    }
+}
+
 impl DependencyHealthMonitor {
     pub(crate) fn new(config: DependencyHealthConfig, mode: ProxyMode) -> Self {
         let (sender, _) = watch::channel(DependencyHealthSnapshot {
@@ -245,9 +295,13 @@ impl DependencyHealthMonitor {
         self.lifecycle = lifecycle;
         let starting = self.sender.borrow().clone();
         publish(&self.sender, self.lifecycle.as_ref(), &starting);
-        let initial =
-            tokio::time::timeout(Duration::from_millis(self.config.timeout_ms), source.readiness_check()).await;
-        let mut state = HealthState::new(self.sender.borrow().mode);
+        let initial = initial_probe(
+            source.as_ref(),
+            starting.mode,
+            Duration::from_millis(self.config.timeout_ms),
+        )
+        .await;
+        let mut state = HealthState::new(starting.mode);
         let failure_reason = if initial.is_err() {
             DependencyHealthReason::TimedOut
         } else {
@@ -469,6 +523,97 @@ mod tests {
             }),
             sender,
         )
+    }
+
+    fn metadata_rejected() -> ProxyError {
+        canonical::broker_response(
+            "proxy.readiness",
+            rocketmq_protocol::code::response_code::ResponseCode::NoPermission.to_i32(),
+            None,
+            "Broker metadata probe was rejected",
+        )
+        .into()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cluster_startup_waits_for_route_and_authenticated_metadata_before_ready() {
+        let runtime = rocketmq_runtime::RuntimeContext::from_current("cluster-startup");
+        let context = runtime.service_context("proxy");
+        let (source, responses) = probe();
+        responses.send(Err(canonical::broker_not_found("test").into())).unwrap();
+        responses.send(Err(metadata_rejected())).unwrap();
+        let mut monitor = DependencyHealthMonitor::new(Default::default(), ProxyMode::Cluster);
+        let handle = monitor.handle();
+        let (result, ()) = tokio::join!(monitor.start(source.clone(), &context, None), async {
+            for _ in 0..3 {
+                source.entered.notified().await;
+                assert_eq!(handle.snapshot().state, DependencyHealthState::Starting);
+                assert_eq!(handle.snapshot().last_success_at, None);
+            }
+            responses.send(Ok(())).unwrap();
+        });
+        result.unwrap();
+        assert_eq!(source.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(handle.snapshot().state, DependencyHealthState::Ready);
+        assert!(monitor
+            .shutdown_until(ShutdownDeadline::after(Duration::from_secs(1)))
+            .await
+            .unwrap()
+            .is_healthy());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cluster_startup_budget_bounds_denials_and_hung_probes_and_preserves_the_error() {
+        for rejected in [true, false] {
+            let runtime = rocketmq_runtime::RuntimeContext::from_current("cluster-startup-budget");
+            let context = runtime.service_context("proxy");
+            let (source, responses) = probe();
+            if rejected {
+                for _ in 0..64 {
+                    responses.send(Err(metadata_rejected())).unwrap();
+                }
+            }
+            let mut monitor = DependencyHealthMonitor::new(Default::default(), ProxyMode::Cluster);
+            let handle = monitor.handle();
+            let started = Instant::now();
+            let error = monitor.start(source.clone(), &context, None).await.unwrap_err();
+            assert_eq!(started.elapsed(), CLUSTER_STARTUP_TIMEOUT);
+            if rejected {
+                assert_eq!(error.descriptor(), &rocketmq_error::PROXY_BROKER_PERMISSION_DENIED);
+            } else {
+                assert_eq!(handle.snapshot().reason, Some(DependencyHealthReason::TimedOut));
+            }
+            assert_eq!(handle.snapshot().state, DependencyHealthState::Degraded);
+            assert_eq!(handle.snapshot().last_success_at, None);
+            assert_eq!(source.active.load(Ordering::SeqCst), 0);
+            assert_eq!(context.task_group().component_count(), 0);
+        }
+    }
+
+    #[cfg(feature = "cluster-mode")]
+    #[tokio::test(start_paused = true)]
+    async fn cluster_startup_shutdown_cancels_the_initial_probe_before_binding() {
+        let runtime = rocketmq_runtime::RuntimeContext::from_current("cluster-startup-shutdown");
+        let context = runtime.service_context("proxy");
+        let (source, _responses) = probe();
+        let proxy = crate::ProxyRuntime::new(
+            crate::config::ProxyConfig::default(),
+            context.clone(),
+            rocketmq_observability::TelemetryHandle::noop(),
+        )
+        .unwrap()
+        .with_metadata_service(source.clone());
+        let health = proxy.dependency_health();
+        let signal = source.clone();
+        proxy
+            .serve_with_shutdown(async move { signal.entered.notified().await })
+            .await
+            .unwrap();
+        assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(source.active.load(Ordering::SeqCst), 0);
+        assert_eq!(health.snapshot().last_success_at, None);
+        assert_eq!(health.snapshot().state, DependencyHealthState::Stopped);
+        assert_eq!(context.task_group().task_count(), 0);
     }
 
     #[tokio::test(start_paused = true)]

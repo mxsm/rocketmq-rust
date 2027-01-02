@@ -48,6 +48,18 @@ proxy、auth、client、broker、remoting 集成面的贡献者。
 注入 ServiceManager 或使用自定义 processor 的构造路径不创建这个子作用域。清理按顺序停止依赖健康监控、
 Broker Remoting handler、依赖任务组、认证服务和 Proxy 父任务组，共用一个截止时间并收集清理失败。
 
+### Cluster 模式启动
+
+内置 Cluster 后端先向 NameServer 查询指定集群的主 Broker，再读取该 Broker 的运行时元数据。
+两次读取共用一次探测的超时预算。探测成功后，Proxy 才开始监听 gRPC 和 Remoting 端口。
+Java Broker 可以省略 `authWriteScope`。如果 Broker 返回该字段，作用域必须可用，
+且集群名、Broker 组名必须匹配。探测成功仅表明 Proxy 能读取该 Broker 的元数据。
+
+冷启动时，遇到临时故障、超时或 Broker 拒绝访问，Proxy 会退避重试，首次探测和重试合计最多
+60 秒。HA 主 Broker 在取得首个租约前，可能返回与凭证错误相同的拒绝响应。重试始终使用配置的
+签名方式，因此持续拒绝访问时，最多可能需要一分钟才会报告启动失败。停机信号会取消等待。
+Local 模式启动时仍只探测一次。
+
 ## 协议接口
 
 ### gRPC
@@ -254,7 +266,8 @@ aclFileWatchEnabled = false
 | `runtime.consumerResponsePermits` | `1024` | 最多允许同时保留 Broker 结果的 Receive/Pull 响应流数量。 |
 | `runtime.consumerResponseBytes` | `67108864` | Receive/Pull 响应流共享的保留字节硬上限。 |
 | `runtime.*RatePerSecond` | `0` | 各边界可选 QPS 限制；零表示关闭速率限制，不改变 inflight 并发上限。 |
-| `cluster.metadataCacheTtlMs` | `5000` | Cluster client 和 auth metadata 刷新使用的元数据缓存 TTL。 |
+| `cluster.metadataCacheTtlMs` | `5000` | Topic 消息类型和订阅组的缓存时间。用户和 ACL 查询跳过该缓存。 |
+| `dependencyHealth.timeoutMs` | `3000` | 单次后端探测的超时时间。Cluster 模式启动时，所有探测和重试合计最多 60 秒。 |
 | `enableAclRpcHookForClusterMode` | `false` | 为 cluster 调用添加 proxy 内部凭证 ACL RPC hook。 |
 | `runtime.*Permits` | 不同字段不同 | route、producer、consumer、client-manager RPC 的并发保护。 |
 | `session.clientTtlMs` | `60000` | 客户端 session TTL。 |
@@ -272,7 +285,13 @@ aclFileWatchEnabled = false
   `x-mq-client-id` 等 metadata。
 - Remoting 请求使用 RocketMQ ACL 字段，例如 `AccessKey` 和 `Signature`。
 - ACL 文件配置支持本地 metadata 和可选 watcher 重载。
-- 在 Cluster 模式中，auth metadata 可以通过 Broker metadata API 刷新。
+
+对需要远程鉴权的请求，内置 Cluster 后端每次查询用户或 ACL 都会通过 NameServer 查找主 Broker。
+认证前刷新用户信息，授权前刷新用户和 ACL。主 Broker 可读到授权或撤权变更后，下一次检查即生效。
+查询失败或找不到主 Broker 时，即使 Proxy 有本地副本也会拒绝请求。Proxy 排空管理仍使用本地凭证。
+
+这会增加 NameServer 和 Broker 的请求量。同一用户通过 gRPC 和 Remoting 发起的并发检查
+会依次执行，避免较晚返回的旧数据覆盖已刷新的权限。
 
 `ProxyAuthConfig` 的 debug 输出会隐藏敏感内嵌凭证。
 

@@ -590,6 +590,12 @@ impl TopicRequestHandler {
             }
         };
 
+        // Validate both names even when authorization is disabled or explicitly bypassed.
+        if topic_queue_mapping_detail.topic_queue_mapping_info.topic.as_ref() != Some(&request_header.topic) {
+            return Ok(Some(response.set_code(ResponseCode::InvalidParameter).set_remark(
+                "Static Topic mapping must name the Topic from the request header",
+            )));
+        }
         let topic = request_header.topic.clone();
         let result = TopicValidator::validate_topic(topic.as_str());
         if !result.valid() {
@@ -632,7 +638,6 @@ impl TopicRequestHandler {
             order: request_header.order,
             attributes,
         };
-        topic_queue_mapping_detail.topic_queue_mapping_info.topic = Some(topic.clone());
         if topic_queue_mapping_detail.topic_queue_mapping_info.total_queues <= 0 {
             topic_queue_mapping_detail.topic_queue_mapping_info.total_queues = request_header.write_queue_nums;
         }
@@ -671,46 +676,37 @@ impl TopicRequestHandler {
         request: &mut RemotingCommand,
     ) -> crate::broker_error::BrokerResult<Option<RemotingCommand>> {
         let broker_runtime_inner = broker_config_request_handler.broker_runtime_inner();
+        let response = RemotingCommand::create_java_default_error_response_command();
         let Some(encoded) = request.body() else {
             return Ok(Some(
-                RemotingCommand::create_java_default_error_response_command()
+                response
                     .set_code(ResponseCode::InvalidParameter)
                     .set_remark("The specified topic list is blank."),
             ));
         };
-        let request_body = match CreateTopicListRequestBody::decode(encoded.as_ref()) {
-            Ok(body) => body,
-            Err(_) => {
-                return Ok(Some(
-                    RemotingCommand::create_java_default_error_response_command()
-                        .set_code(ResponseCode::InvalidParameter)
-                        .set_remark("The specified topic list body is invalid."),
-                ));
-            }
+        let Ok(request_body) = CreateTopicListRequestBody::decode(encoded) else {
+            return Ok(Some(
+                response
+                    .set_code(ResponseCode::InvalidParameter)
+                    .set_remark("The specified topic list body is invalid."),
+            ));
         };
-        let mut topic_names = String::new();
-        for topic_config in request_body.topic_config_list.iter() {
-            let Some(topic_name) = topic_config.topic_name.as_ref() else {
-                return Ok(Some(
-                    RemotingCommand::create_java_default_error_response_command()
-                        .set_code(ResponseCode::InvalidParameter)
-                        .set_remark("The specified topic is blank."),
-                ));
-            };
-            topic_names.push_str(topic_name.as_str());
-            topic_names.push(';');
-        }
         info!(
-            "AdminBrokerProcessor#updateAndCreateTopicList: topicNames: {}, called by {}",
-            topic_names, metadata
+            topic_count = request_body.topic_config_list.len(),
+            "AdminBrokerProcessor#updateAndCreateTopicList called by {}", metadata
         );
-        let response = RemotingCommand::create_java_default_error_response_command();
         // Each entry is compared with what the batch has applied so far, so a later entry can
         // still change a topic that an earlier one left alone or had already changed.
         let mut topic_config_list = Vec::new();
         let mut queued_configs = HashMap::new();
-        for topic_config in request_body.topic_config_list.iter() {
-            let topic = topic_config.topic_name.as_ref().unwrap().as_str();
+        for topic_config in &request_body.topic_config_list {
+            let Some(topic) = topic_config.topic_name.as_deref() else {
+                return Ok(Some(
+                    response
+                        .set_code(ResponseCode::InvalidParameter)
+                        .set_remark("The specified topic is blank."),
+                ));
+            };
             let result = TopicValidator::validate_topic(topic);
             if !result.valid() {
                 return Ok(Some(
@@ -1411,6 +1407,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn admin_write_static_topic_mismatch_leaves_config_version_and_mapping_unchanged() {
+        let runtime = BrokerRuntime::new_commit_log_readback_test("static-topic-mismatch").await;
+        let admin = runtime.admin_runtime_for_test();
+        let config_handler = BrokerConfigRequestHandler::new(admin.clone());
+        let metadata = AdminRequestMetadata::network_for_test(([127, 0, 0, 1], 0).into());
+        let code = RequestCode::UpdateAndCreateStaticTopic;
+        let initial = TopicConfig::with_queues("static-topic", 2, 2);
+        admin.topic_config_manager().put_topic_config(initial.clone());
+        let version = admin.topic_config_manager().data_version();
+        let mut request = RemotingCommand::create_request_command(
+            code,
+            CreateTopicRequestHeader {
+                topic: "static-topic".into(),
+                default_topic: "TBW102".into(),
+                read_queue_nums: 4,
+                write_queue_nums: 4,
+                perm: 6,
+                topic_filter_type: "SINGLE_TAG".into(),
+                topic_sys_flag: None,
+                order: false,
+                attributes: None,
+                force: None,
+                topic_request_header: None,
+            },
+        );
+        request.make_custom_header_to_net();
+        for name in [None, Some("other-topic".into())] {
+            let mut detail = TopicQueueMappingDetail::default();
+            detail.topic_queue_mapping_info.topic = name;
+            request.set_body_mut_ref(detail.encode().unwrap());
+            let response = TopicRequestHandler::new()
+                .update_and_create_static_topic(&config_handler, &metadata, code, &mut request)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(response.code(), ResponseCode::InvalidParameter as i32);
+            assert_eq!(admin.topic_config_manager().data_version(), version);
+            assert_eq!(
+                admin.topic_config_manager().get_topic_config("static-topic").as_deref(),
+                Some(&initial)
+            );
+            assert!(admin.topic_config_manager().get_topic_config("other-topic").is_none());
+            for topic in ["static-topic", "other-topic"] {
+                assert!(admin
+                    .topic_queue_mapping_manager()
+                    .get_topic_queue_mapping(topic)
+                    .is_none());
+            }
+        }
+        drop(config_handler);
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
+    }
+
+    #[tokio::test]
     async fn update_and_create_static_topic_persists_mapping_detail() {
         let runtime = new_test_runtime("static-topic").await;
         let admin = runtime.admin_runtime_for_test();
@@ -1825,6 +1876,41 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
+    }
+
+    #[tokio::test]
+    async fn admin_write_rejects_invalid_topic_batches_even_without_authorization() {
+        use rocketmq_protocol::protocol::body::create_topic_list_request_body::CreateTopicListRequestBody;
+
+        let runtime = BrokerRuntime::new_commit_log_readback_test("invalid-topic-batch").await;
+        let admin = runtime.admin_runtime_for_test();
+        let config_handler = BrokerConfigRequestHandler::new(admin.clone());
+        let metadata = AdminRequestMetadata::network_for_test(([127, 0, 0, 1], 0).into());
+        let code = RequestCode::UpdateAndCreateTopicList;
+        let request = RemotingCommand::create_remoting_command(code);
+        let existing = TopicConfig::new("ExistingTopic");
+        admin.topic_config_manager().put_topic_config(existing.clone());
+        let body = CreateTopicListRequestBody {
+            topic_config_list: vec![existing, TopicConfig::new("A"), TopicConfig::default()],
+        };
+        let version = admin.topic_config_manager().data_version();
+        for mut command in [
+            request.clone(),
+            request.clone().set_body("{"),
+            request.set_body(body.encode().unwrap()),
+        ] {
+            let response = TopicRequestHandler::new()
+                .update_and_create_topic_list(&config_handler, &metadata, code, &mut command)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(response.code(), ResponseCode::InvalidParameter as i32);
+            assert_eq!(admin.topic_config_manager().data_version(), version);
+            assert!(admin.topic_config_manager().get_topic_config("A").is_none());
+        }
+        drop(config_handler);
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
     }
 
     #[tokio::test]

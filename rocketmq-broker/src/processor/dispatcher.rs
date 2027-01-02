@@ -289,6 +289,7 @@ pub struct BrokerRequestProcessor<P> {
     maintenance_routes: Arc<HashSet<i32>>,
     broker_fast_failure: Option<BrokerFastFailure>,
     auth: BrokerAuthState,
+    auth_sync: Option<Arc<crate::auth::replication::AuthSync>>,
 }
 
 #[derive(Clone, Default)]
@@ -315,6 +316,7 @@ where
             maintenance_routes: Arc::new(HashSet::new()),
             broker_fast_failure: None,
             auth: BrokerAuthState::Unconfigured,
+            auth_sync: None,
         }
     }
 
@@ -336,6 +338,10 @@ where
             warn!("sendRequestExecutorDetachedEnable is deprecated and ignored by structured fast-failure dispatch");
         }
         self.broker_fast_failure = Some(broker_fast_failure);
+    }
+
+    pub(crate) fn set_auth_sync(&mut self, sync: Arc<crate::auth::replication::AuthSync>) {
+        self.auth_sync = Some(sync);
     }
 
     /// Installs the Broker ACL runtime used before any ordinary leaf dispatch.
@@ -402,6 +408,7 @@ impl<P> Clone for BrokerRequestProcessor<P> {
             maintenance_routes: Arc::clone(&self.maintenance_routes),
             broker_fast_failure: self.broker_fast_failure.clone(),
             auth: self.auth.clone(),
+            auth_sync: self.auth_sync.clone(),
         }
     }
 }
@@ -414,10 +421,30 @@ where
         let original = request.original_identity();
         let request_code = original.original_code();
         let opaque = original.original_opaque();
-        if is_privileged_maintenance_request(RequestCode::from(request_code))
-            && !self.maintenance_routes.contains(&request_code)
+        let code = RequestCode::from(request_code);
+        let denial = if code == RequestCode::AuthSyncMetadata {
+            if let Some(sync) = &self.auth_sync {
+                if let Some(body) = Box::pin(sync.serve(request)).await {
+                    let response = self
+                        .command_factory
+                        .create_success_response_command()
+                        .set_body(body)
+                        .set_opaque(opaque);
+                    return BrokerResponseParts::from_command(response)?.into_response_action();
+                }
+            }
+            Some("Broker auth synchronization denied")
+        } else if code != RequestCode::NotifyBrokerRoleChanged
+            && self.auth_sync.as_ref().is_some_and(|sync| !sync.ready())
         {
-            let error = crate::broker_error::authentication_failed("Broker maintenance API is disabled or unavailable");
+            Some("Broker authentication metadata not ready")
+        } else if is_privileged_maintenance_request(code) && !self.maintenance_routes.contains(&request_code) {
+            Some("Broker maintenance API is disabled or unavailable")
+        } else {
+            None
+        };
+        if let Some(reason) = denial {
+            let error = crate::broker_error::authentication_failed(reason);
             let context = error.context();
             let view = PublicErrorView::try_new(error.descriptor(), context)
                 .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
@@ -480,6 +507,16 @@ where
                             },
                         );
                         return BrokerResponseParts::from_command(response)?.into_response_action();
+                    }
+                    if let Some(sync) = &self.auth_sync {
+                        if let Some(code) = Box::pin(sync.forward_if_follower(request, &auth_context, code)).await {
+                            let response = self
+                                .command_factory
+                                .create_success_response_command()
+                                .set_code(code)
+                                .set_opaque(opaque);
+                            return BrokerResponseParts::from_command(response)?.into_response_action();
+                        }
                     }
                 }
             }

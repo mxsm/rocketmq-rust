@@ -18,23 +18,38 @@ use std::sync::Arc;
 use cheetah_string::CheetahString;
 use rocketmq_auth::cal_signature;
 use rocketmq_auth::Acl;
+use rocketmq_auth::AclClientRpcHook;
 use rocketmq_auth::AuthConfig;
+use rocketmq_auth::AuthFailureKind;
+use rocketmq_auth::AuthOperation;
 use rocketmq_auth::AuthRuntime;
 use rocketmq_auth::AuthRuntimeBuilder as ProductionAuthRuntimeBuilder;
 use rocketmq_auth::AuthorizationFactory;
 use rocketmq_auth::AuthorizationRequest;
 use rocketmq_auth::Policy;
+use rocketmq_auth::PolicyDecision;
 use rocketmq_auth::PolicyResource;
 use rocketmq_auth::RemotingAuthContext;
+use rocketmq_auth::SignatureAlgorithm;
 use rocketmq_auth::Subject;
 use rocketmq_auth::SubjectType;
 use rocketmq_auth::User;
 use rocketmq_auth::UserStatus;
 use rocketmq_auth::UserType;
+use rocketmq_model::common::config::TopicConfig;
 use rocketmq_protocol::code::request_code::RequestCode;
+use rocketmq_protocol::protocol::body::create_topic_list_request_body::CreateTopicListRequestBody;
+use rocketmq_protocol::protocol::body::subscription_group_list::SubscriptionGroupList;
+use rocketmq_protocol::protocol::header::create_topic_request_header::CreateTopicRequestHeader;
+use rocketmq_protocol::protocol::header::delete_subscription_group_request_header::DeleteSubscriptionGroupRequestHeader;
+use rocketmq_protocol::protocol::header::update_subscription_group_config_cas_request_header::UpdateSubscriptionGroupConfigCasRequestHeader;
+use rocketmq_protocol::protocol::header::update_topic_config_cas_request_header::UpdateTopicConfigCasRequestHeader;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
+use rocketmq_protocol::protocol::subscription::subscription_group_config::SubscriptionGroupConfig;
+use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::RuntimeContext;
 use rocketmq_security_api::Action;
+use rocketmq_security_api::DetailedDecision;
 use tempfile::TempDir;
 
 struct AuthRuntimeBuilder;
@@ -215,6 +230,15 @@ accounts:
         .await
         .expect("custom TopicA=PUB should override default topic DENY");
 
+    // Legacy PUB and SUB grants do not confer configuration rights.
+    for command in [
+        topic_batch("TopicA", "TopicB"),
+        group_write("GroupA"),
+        group_batch("GroupA", "GroupB"),
+    ] {
+        assert_admin_write(&runtime, "alice", command, DetailedDecision::Deny).await;
+    }
+
     let signature = cal_signature(b"aliceTopicB", "secret").expect("signature should calculate");
     let command = send_message_command("TopicB", Some("alice"), Some(signature.as_str()), &[], None);
     runtime
@@ -304,6 +328,258 @@ async fn super_user_short_circuits_acl_lookup() {
         .check_remoting(&network_auth_context("172.16.0.1", "test-session"), &command)
         .await
         .expect("SUPER user should pass without a matching ACL");
+}
+
+async fn admin_write_runtime(temp: &TempDir, policies: Vec<Policy>) -> AuthRuntime {
+    let runtime = AuthRuntimeBuilder::new(AuthConfig {
+        authentication_enabled: true,
+        authorization_enabled: true,
+        ..temp_auth_config(temp)
+    })
+    .build()
+    .await
+    .unwrap();
+    seed_user(&runtime, "operator", "secret", UserType::Normal).await;
+    seed_user(&runtime, "root", "secret", UserType::Super).await;
+    runtime
+        .provider_registry()
+        .authorization_metadata_provider()
+        .create_acl(Acl::of_with_policies("operator", SubjectType::User, policies))
+        .await
+        .unwrap();
+    runtime
+}
+
+async fn assert_admin_write(
+    runtime: &AuthRuntime,
+    username: &str,
+    mut command: RemotingCommand,
+    expected: DetailedDecision,
+) {
+    AclClientRpcHook::new(username, "secret", None::<&str>, SignatureAlgorithm::default())
+        .unwrap()
+        .into_rpc_hook()
+        .do_before_request(([127, 0, 0, 1], 0).into(), &mut command)
+        .unwrap();
+    let context = network_auth_context("127.0.0.1", "admin-write");
+    let result = runtime.check_remoting(&context, &command).await;
+    match expected {
+        DetailedDecision::Deny => {
+            let error = result.expect_err("valid credentials must not grant management rights");
+            assert_eq!(error.operation(), AuthOperation::Authorize);
+            assert_eq!(error.kind(), AuthFailureKind::PermissionDenied);
+        }
+        DetailedDecision::Allow | DetailedDecision::Abstain => result.unwrap(),
+    }
+    assert_eq!(
+        runtime.evaluate_remoting_detailed(&context, &command).await,
+        Ok(expected)
+    );
+}
+
+fn group_write(name: &str) -> RemotingCommand {
+    let body = SubscriptionGroupConfig::new(name.into());
+    RemotingCommand::create_remoting_command(RequestCode::UpdateAndCreateSubscriptionGroup)
+        .set_body(body.encode().unwrap())
+}
+
+fn group_batch(first: &str, second: &str) -> RemotingCommand {
+    let body = SubscriptionGroupList {
+        group_config_list: vec![
+            SubscriptionGroupConfig::new(first.into()),
+            SubscriptionGroupConfig::new(second.into()),
+        ],
+    };
+    RemotingCommand::create_remoting_command(RequestCode::UpdateAndCreateSubscriptionGroupList)
+        .set_body(body.encode().unwrap())
+}
+
+fn topic_batch(first: &str, second: &str) -> RemotingCommand {
+    let body = CreateTopicListRequestBody {
+        topic_config_list: vec![TopicConfig::new(first), TopicConfig::new(second)],
+    };
+    RemotingCommand::create_remoting_command(RequestCode::UpdateAndCreateTopicList).set_body(body.encode().unwrap())
+}
+
+#[tokio::test]
+async fn admin_write_requires_create_and_update_for_each_group() {
+    let temp = TempDir::new().unwrap();
+    let group = |name: &str| PolicyResource::of_group(name.to_owned());
+    let allow = |groups, actions| Policy::of(groups, actions, None, PolicyDecision::Allow);
+    let runtime = admin_write_runtime(
+        &temp,
+        vec![
+            allow(
+                vec![group("GroupA"), group("GroupB")],
+                vec![Action::Create, Action::Update],
+            ),
+            allow(vec![group("CreateOnly")], vec![Action::Create]),
+            allow(vec![group("UpdateOnly")], vec![Action::Update]),
+            allow(vec![group("Subscriber")], vec![Action::Sub]),
+        ],
+    )
+    .await;
+
+    for (user, name, expected) in [
+        ("operator", "GroupB", DetailedDecision::Allow),
+        ("operator", "CreateOnly", DetailedDecision::Deny),
+        ("operator", "UpdateOnly", DetailedDecision::Deny),
+        ("operator", "Subscriber", DetailedDecision::Deny),
+        ("operator", "Unassigned", DetailedDecision::Deny),
+        ("root", "Unassigned", DetailedDecision::Allow),
+    ] {
+        assert_admin_write(&runtime, user, group_write(name), expected).await;
+        assert_admin_write(&runtime, user, group_batch("GroupA", name), expected).await;
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+fn topic_write(code: RequestCode, name: &str) -> RemotingCommand {
+    RemotingCommand::create_request_command(
+        code,
+        CreateTopicRequestHeader {
+            topic: name.into(),
+            default_topic: "TBW102".into(),
+            read_queue_nums: 4,
+            write_queue_nums: 4,
+            perm: 6,
+            topic_filter_type: "SINGLE_TAG".into(),
+            topic_sys_flag: None,
+            order: false,
+            attributes: None,
+            force: None,
+            topic_request_header: None,
+        },
+    )
+}
+
+#[tokio::test]
+async fn admin_write_patches_and_java_static_topics_require_their_own_actions() {
+    let temp = TempDir::new().unwrap();
+    let allow = |resources, actions| Policy::of(resources, actions, None, PolicyDecision::Allow);
+    let runtime = admin_write_runtime(
+        &temp,
+        vec![
+            allow(
+                vec![
+                    PolicyResource::of_topic("editable"),
+                    PolicyResource::of_group("workers".into()),
+                ],
+                vec![Action::Update, Action::Delete],
+            ),
+            allow(
+                vec![
+                    PolicyResource::of_topic("new-topic"),
+                    PolicyResource::of_group("new-group".into()),
+                ],
+                vec![Action::Create],
+            ),
+        ],
+    )
+    .await;
+
+    for (name, patch, create) in [
+        ("editable", DetailedDecision::Allow, DetailedDecision::Deny),
+        ("new-topic", DetailedDecision::Deny, DetailedDecision::Allow),
+        ("unassigned", DetailedDecision::Deny, DetailedDecision::Deny),
+    ] {
+        let command = RemotingCommand::create_request_command(
+            RequestCode::UpdateTopicConfigCas,
+            UpdateTopicConfigCasRequestHeader {
+                topic: name.into(),
+                expected_version: 7,
+                read_queue_nums: Some(2),
+                ..Default::default()
+            },
+        );
+        assert_admin_write(&runtime, "operator", command, patch).await;
+
+        // Java FastJSON can encode integer keys without double quotes.
+        let mapping = format!(r#"{{"topic":"{name}","totalQueues":1,"epoch":1,"dirty":false,"currIdMap":{{0:0}}}}"#);
+        let command = topic_write(RequestCode::UpdateAndCreateStaticTopic, name).set_body(mapping);
+        assert_admin_write(&runtime, "operator", command, create).await;
+    }
+
+    for (name, expected) in [
+        ("workers", DetailedDecision::Allow),
+        ("new-group", DetailedDecision::Deny),
+        ("%RETRY%workers", DetailedDecision::Deny),
+        ("%DLQ%workers", DetailedDecision::Deny),
+    ] {
+        let patch = RemotingCommand::create_request_command(
+            RequestCode::UpdateSubscriptionGroupConfigCas,
+            UpdateSubscriptionGroupConfigCasRequestHeader {
+                group: name.into(),
+                expected_version: 7,
+                retry_max_times: Some(2),
+                ..Default::default()
+            },
+        );
+        let delete = RemotingCommand::create_request_command(
+            RequestCode::DeleteSubscriptionGroup,
+            DeleteSubscriptionGroupRequestHeader {
+                group_name: name.into(),
+                ..Default::default()
+            },
+        );
+        assert_admin_write(&runtime, "operator", patch, expected).await;
+        assert_admin_write(&runtime, "operator", delete, expected).await;
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn admin_write_batch_requires_the_same_create_permission_as_single_topic() {
+    let temp = TempDir::new().unwrap();
+    let topic = PolicyResource::of_topic;
+    let allow = |topics, actions| Policy::of(topics, actions, None, PolicyDecision::Allow);
+    let runtime = admin_write_runtime(
+        &temp,
+        vec![
+            allow(vec![topic("TopicA"), topic("TopicB")], vec![Action::Create]),
+            allow(vec![topic("Messaging")], vec![Action::Pub, Action::Sub]),
+            allow(vec![topic("UpdateOnly")], vec![Action::Update]),
+        ],
+    )
+    .await;
+
+    let single = topic_write(RequestCode::UpdateAndCreateTopic, "TopicA");
+    assert_admin_write(&runtime, "operator", single, DetailedDecision::Allow).await;
+    for (user, name, expected) in [
+        ("operator", "TopicB", DetailedDecision::Allow),
+        ("operator", "Messaging", DetailedDecision::Deny),
+        ("operator", "UpdateOnly", DetailedDecision::Deny),
+        ("operator", "Unassigned", DetailedDecision::Deny),
+        ("root", "Unassigned", DetailedDecision::Allow),
+    ] {
+        assert_admin_write(&runtime, user, topic_batch("TopicA", name), expected).await;
+    }
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn admin_write_preserves_disabled_authorization_and_explicit_request_whitelist() {
+    for authorization_enabled in [false, true] {
+        let temp = TempDir::new().unwrap();
+        let runtime = AuthRuntimeBuilder::new(AuthConfig {
+            authentication_enabled: true,
+            authorization_enabled,
+            authorization_whitelist: RequestCode::UpdateAndCreateTopicList.to_i32().to_string().into(),
+            ..temp_auth_config(&temp)
+        })
+        .build()
+        .await
+        .unwrap();
+        seed_user(&runtime, "reader", "secret", UserType::Normal).await;
+        let (topic, group) = if authorization_enabled {
+            (DetailedDecision::Allow, DetailedDecision::Deny)
+        } else {
+            (DetailedDecision::Abstain, DetailedDecision::Abstain)
+        };
+        assert_admin_write(&runtime, "reader", topic_batch("TopicA", "TopicB"), topic).await;
+        assert_admin_write(&runtime, "reader", group_write("GroupA"), group).await;
+        runtime.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]

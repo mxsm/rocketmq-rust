@@ -20,15 +20,13 @@ use std::ops::DerefMut;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::admin_transport::admin_acl_rpc_hook as read_acl_rpc_hook;
 use cheetah_string::CheetahString;
-use rocketmq_client_rust::AclClientRPCHook;
 use rocketmq_client_rust::DefaultMQAdminExt;
 use rocketmq_client_rust::MQAdminMessageReadExt;
 use rocketmq_client_rust::MQAdminReadExt;
 use rocketmq_client_rust::MQAdminTopicInventoryReadExt;
 use rocketmq_client_rust::ReadFailureCode;
-use rocketmq_client_rust::SessionCredentials;
-use rocketmq_client_rust::SigningAlgorithm;
 use rocketmq_error::Error as CanonicalError;
 use rocketmq_model::common::key_builder::KeyBuilder;
 use rocketmq_model::common::mix_all;
@@ -360,16 +358,6 @@ impl std::fmt::Debug for ReadAdminBuilder {
             .field("controller_targets", &self.controller_targets)
             .finish()
     }
-}
-
-fn read_acl_rpc_hook(credentials: &AdminCredentials) -> AclClientRPCHook {
-    let credentials = match credentials.security_token() {
-        Some(security_token) => {
-            SessionCredentials::with_token(credentials.access_key(), credentials.secret_key(), security_token)
-        }
-        None => SessionCredentials::with_keys(credentials.access_key(), credentials.secret_key()),
-    };
-    AclClientRPCHook::with_signature_algorithm(credentials, SigningAlgorithm::HmacSha256)
 }
 
 #[must_use = "a started read admin session must be explicitly shut down"]
