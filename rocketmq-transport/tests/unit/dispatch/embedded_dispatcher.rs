@@ -466,7 +466,7 @@ async fn non_oneway_processor_error_is_observed_without_terminal_failure_reporti
         Arc::new(AdmissionController::new(AdmissionLimits::default())),
     );
 
-    let outcome = dispatcher
+    let dispatch_result_on_processor_error = dispatcher
         .dispatch_embedded(
             &fixture.task_group,
             Principal::new("broker-proxy"),
@@ -475,7 +475,10 @@ async fn non_oneway_processor_error_is_observed_without_terminal_failure_reporti
         )
         .await
         .expect("processor error response must use the local plan handoff");
-    assert!(matches!(outcome, EmbeddedDispatchResult::Reply(_)));
+    assert!(matches!(
+        dispatch_result_on_processor_error,
+        EmbeddedDispatchResult::Reply(_)
+    ));
     assert!(dispatcher.core.reported_failure_categories().is_empty());
     {
         let observations = state.observations.lock().expect("observation lock");
