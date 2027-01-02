@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store):** Explain that `MessageStoreEngine::execute_delete_files_manually` requests later CommitLog cleanup and does not guarantee that any file was removed ([#16897](https://github.com/mxsm/rocketmq-rust/issues/16897)).
 - **docs(observability):** Explain that `StatsItemSet::get_stats_data_in_minute` covers the stored samples, so later increments appear only once the window advances ([#16896](https://github.com/mxsm/rocketmq-rust/issues/16896)).
 - **docs(client):** Clarify that `AsyncTraceDispatcher::shutdown_async` continues after a flush failure and that completion does not guarantee trace delivery ([#16893](https://github.com/mxsm/rocketmq-rust/issues/16893)).
 - **docs(runtime):** Clarify that `RuntimeDiagnosticsViewV2::shutdown` summarizes a caller-supplied report and is omitted from serialized output when no report is supplied ([#16922](https://github.com/mxsm/rocketmq-rust/issues/16922)).
