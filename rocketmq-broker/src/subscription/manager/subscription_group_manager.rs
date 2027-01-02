@@ -1210,7 +1210,10 @@ impl SubscriptionGroupManager {
     /// * `topic` - Topic name
     /// * `forbidden_index` - Forbidden flag bit index (0-31)
     ///
-    /// Uses bitwise AND with complement to clear the forbidden flag at the specified index
+    /// An invalid index leaves the table unchanged. For a valid index,
+    /// the method clears that bit in the topic mask. If the result is zero,
+    /// it removes all forbidden flags for the group, including those for
+    /// other topics. A missing topic starts with a zero mask.
     pub fn clear_forbidden(&self, group: &CheetahString, topic: &CheetahString, forbidden_index: i32) {
         if !Self::validate_forbidden_index(forbidden_index) {
             warn!("Invalid forbidden index: {}", forbidden_index);
