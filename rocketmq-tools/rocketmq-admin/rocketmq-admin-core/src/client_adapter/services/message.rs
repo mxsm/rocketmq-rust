@@ -588,6 +588,16 @@ impl QueryMessageByUniqueKeyRequest {
         builder_with_namesrv(self.namesrv_addr.as_deref())
     }
 
+    fn query_window(&self) -> (i64, i64) {
+        match (self.start_time, self.end_time) {
+            (None, None) => {
+                let now = current_millis() as i64;
+                (now - DEFAULT_QUERY_WINDOW_MS, now + DEFAULT_QUERY_WINDOW_MS)
+            }
+            (start, end) => (start.unwrap_or(0), end.unwrap_or(i64::MAX)),
+        }
+    }
+
     fn direct_consume_request(&self) -> Option<DirectConsumeMessageRequest> {
         Some(DirectConsumeMessageRequest {
             topic: self.topic.clone(),
@@ -1384,13 +1394,7 @@ impl MessageService {
             return Ok(QueryMessageByUniqueKeyResult::Direct(result));
         }
 
-        let (begin_timestamp, end_timestamp) =
-            if let (Some(start_time), Some(end_time)) = (request.start_time, request.end_time) {
-                (start_time, end_time)
-            } else {
-                let now = current_millis() as i64;
-                (now - DEFAULT_QUERY_WINDOW_MS, now + DEFAULT_QUERY_WINDOW_MS)
-            };
+        let (begin_timestamp, end_timestamp) = request.query_window();
 
         let query_result = admin
             .query_message_by_unique_key(
@@ -2312,6 +2316,17 @@ mod tests {
     fn direct_consume_request_rejects_blank_target() {
         let result = DirectConsumeMessageRequest::try_new("TopicA", "MSGID", " ", "ClientA", None);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn unique_key_query_keeps_a_single_time_bound() {
+        let window = |start, end| {
+            QueryMessageByUniqueKeyRequest::try_new("id", None, None, "Orders", false, None, start, end)
+                .unwrap()
+                .query_window()
+        };
+        assert_eq!(window(Some(1000), None), (1000, i64::MAX));
+        assert_eq!(window(None, Some(2000)), (0, 2000));
     }
 
     #[test]
