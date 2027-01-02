@@ -19,6 +19,7 @@ use std::fmt;
 use std::fmt::Display;
 use std::fmt::Formatter;
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI32;
@@ -31,7 +32,11 @@ use std::time::Duration;
 
 use crate::broker_error::BrokerResult as Result;
 use crate::config::broker_config::BrokerConfig;
+use crate::config::config_manager::load_metadata_file;
+use crate::config::config_manager::read_metadata_file;
 use crate::config::config_manager::ConfigManager;
+use crate::config::config_manager::MetadataLoadError;
+use crate::config::config_manager::MetadataLoadState;
 use arc_swap::ArcSwap;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
@@ -79,6 +84,7 @@ use tracing::info;
 use tracing::warn;
 
 use crate::failover::escape_bridge::EscapeBridge;
+use crate::lifecycle::BrokerStartupError;
 use crate::schedule::delay_offset_serialize_wrapper::DelayOffsetSerializeWrapper;
 
 // Constants
@@ -324,6 +330,7 @@ fn schedule_message_service_startup_failed(_error: impl Display) -> SharedError 
 pub struct ScheduleMessageService<MS: BrokerWriteStore> {
     delay_level_config: ArcSwap<DelayLevelConfig>,
     offset_state: ScheduleOffsetState,
+    load_state: MetadataLoadState,
     started: AtomicBool,
     active_generation: AtomicU64,
     enable_async_deliver: bool,
@@ -389,6 +396,7 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
         Self {
             delay_level_config: ArcSwap::from_pointee(DelayLevelConfig::default()),
             offset_state: ScheduleOffsetState::new(),
+            load_state: MetadataLoadState::new("schedule_message"),
             started: AtomicBool::new(false),
             active_generation: AtomicU64::new(0),
             enable_async_deliver,
@@ -515,6 +523,10 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
         this: Arc<Self>,
         persist_initial_delay: Duration,
     ) -> Result<oneshot::Receiver<Result<()>>> {
+        // A probe starts without stored offsets, so its first write cannot replace any.
+        this.load_state
+            .finish_load(Ok(()))
+            .map_err(schedule_message_service_startup_failed)?;
         let (first_persist, completion) = oneshot::channel();
         Self::start_internal(this, persist_initial_delay, false, Some(first_persist)).await?;
         Ok(completion)
@@ -870,6 +882,10 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
     }
 
     fn persistence_future(&self, guard: OwnedMutexGuard<()>, generation: u64) -> SchedulePersistFuture {
+        if !self.load_state.is_loaded() {
+            // The stored offsets were not read, so this table must not replace them.
+            return Box::pin(std::future::ready(Ok(())));
+        }
         let blocking = self.runtime_capabilities().blocking.clone();
         let task_group = self.runtime_capabilities().task_group.clone();
         let json = self.encode_pretty(true);
@@ -1071,29 +1087,55 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
         Ok(append)
     }
 
-    pub(crate) async fn load_async(&self) -> Result<bool> {
-        let runtime_capabilities = self.runtime_capabilities();
-        let file_name = self.config_file_path();
-        let load_result = runtime_capabilities
+    /// Loads the delay offsets like [`ConfigManager::load`], but reads the file in the blocking lane.
+    ///
+    /// # Errors
+    ///
+    /// Returns the startup error that names this component.
+    pub(crate) async fn load_async(&self) -> std::result::Result<(), BrokerStartupError> {
+        let path = PathBuf::from(self.config_file_path());
+        let stored = self
+            .runtime_capabilities()
             .blocking
-            .spawn_io(
-                "broker.schedule.load-delay-offset",
-                move || match file_utils::file_to_string(file_name.as_str()) {
-                    Ok(content) if !content.is_empty() => (true, Some(content)),
-                    Ok(_) | Err(_) => match file_utils::file_to_string(format!("{file_name}.bak").as_str()) {
-                        Ok(content) if !content.is_empty() => (true, Some(content)),
-                        Ok(_) => (true, None),
-                        Err(_) => (false, None),
-                    },
-                },
-            )
+            .spawn_io("broker.schedule.load-delay-offset", move || {
+                read_metadata_file(&path, DelayOffsetSerializeWrapper::decode_table)
+            })
             .await
-            .map_err(schedule_message_service_startup_failed)?;
+            .map_err(|error| BrokerStartupError::initialization_source(self.load_state.component(), error))?;
+        let loaded = stored.and_then(|(_, offsets)| {
+            if let Some(offsets) = offsets {
+                self.install_stored_offsets(&offsets);
+            }
+            self.prepare_delay_levels()
+        });
+        self.load_state
+            .finish_load(loaded)
+            .map_err(|error| BrokerStartupError::metadata_load(self.load_state.component(), error))
+    }
 
-        if let Some(content) = load_result.1 {
-            self.decode(&content);
+    fn install_stored_offsets(&self, stored: &DelayOffsetSerializeWrapper) {
+        let offset_table = stored.offset_table().cloned().unwrap_or_default();
+        self.offset_state.install_snapshot(&offset_table, stored.data_version());
+        info!(
+            entries = offset_table.len(),
+            data_version = ?stored.data_version(),
+            "Loaded delay offsets"
+        );
+    }
+
+    /// Reads the configured delay levels and moves the offsets into the range of their queues.
+    fn prepare_delay_levels(&self) -> std::result::Result<(), MetadataLoadError> {
+        if !self.parse_delay_level() {
+            return Err(MetadataLoadError::Rejected {
+                step: "reading the configured delay levels",
+            });
         }
-        Ok(load_result.0 && self.parse_delay_level() && self.correct_delay_offset())
+        if !self.correct_delay_offset() {
+            return Err(MetadataLoadError::Rejected {
+                step: "checking the delay offsets against the message store",
+            });
+        }
+        Ok(())
     }
 
     pub(crate) async fn sync_delay_offset_from_peer(
@@ -1107,6 +1149,7 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
                 "peer delay-offset synchronization requires a stopped delivery generation",
             ));
         }
+        self.load_state.require_loaded()?;
         let runtime_capabilities = self.runtime_capabilities();
         let persist_guard = Arc::clone(&self.persistence_gate).lock_owned().await;
         let file_name = self.config_file_path();
@@ -1138,28 +1181,13 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
 }
 
 impl<MS: BrokerWriteStore> ConfigManager for ScheduleMessageService<MS> {
-    fn load(&self) -> bool {
-        let result = {
-            let file_name = self.config_file_path();
-            let result = file_utils::file_to_string(file_name.as_str());
-            match result {
-                Ok(ref content) => {
-                    if content.is_empty() {
-                        warn!("load bak config file");
-                        self.load_bak()
-                    } else {
-                        self.decode(content);
-                        info!("load Config file: {} -----OK", file_name);
-                        true
-                    }
-                }
-                Err(_) => self.load_bak(),
-            }
-        };
-        let parse_result = self.parse_delay_level();
-        let correct_result = self.correct_delay_offset();
+    fn load_state(&self) -> &MetadataLoadState {
+        &self.load_state
+    }
 
-        result && parse_result && correct_result
+    fn load_tables(&self) -> std::result::Result<(), MetadataLoadError> {
+        load_metadata_file(self)?;
+        self.prepare_delay_levels()
     }
 
     fn config_file_path(&self) -> String {
@@ -1187,37 +1215,9 @@ impl<MS: BrokerWriteStore> ConfigManager for ScheduleMessageService<MS> {
         }
     }
 
-    fn decode(&self, json_string: &str) {
-        if json_string.is_empty() {
-            warn!("Decode called with empty json string");
-            return;
-        }
-
-        let delay_offset_serialize_wrapper = match DelayOffsetSerializeWrapper::decode_table(json_string) {
-            Ok(wrapper) => wrapper,
-            Err(e) => {
-                error!(
-                    "Failed to deserialize delay offset from json: {}. Json: {}",
-                    e, json_string
-                );
-                return;
-            }
-        };
-
-        let offset_table = delay_offset_serialize_wrapper
-            .offset_table()
-            .cloned()
-            .unwrap_or_default();
-        let data_version = delay_offset_serialize_wrapper.data_version();
-        self.offset_state.install_snapshot(&offset_table, data_version);
-
-        if !offset_table.is_empty() {
-            info!("Loaded {} delay offset entries from storage", offset_table.len());
-        }
-
-        if let Some(data_version) = data_version {
-            info!("Loaded data version: {:?}", data_version);
-        }
+    fn decode(&self, json_string: &str) -> serde_json::Result<()> {
+        self.install_stored_offsets(&DelayOffsetSerializeWrapper::decode_table(json_string)?);
+        Ok(())
     }
 }
 
@@ -2546,6 +2546,7 @@ mod tests {
             .schedule_message_service_for_test()
             .expect("schedule message service should be configured")
             .clone();
+        service.load_state.finish_load(Ok(())).unwrap();
         service.offset_state.update_offset(1, 10, 1, 1);
         let before = service.offset_state.snapshot();
         let peer = DelayOffsetSerializeWrapper::new(Some(HashMap::from([(2, 20)])), Some(DataVersion::default()));
@@ -2582,6 +2583,7 @@ mod tests {
             r#"{"dataVersion":{"counter":7,"stateVersion":0,"timestamp":1700000000000},"offsetTable":{1:10,2:20}}"#;
         let expected = HashMap::from([(1, 10), (2, 20)]);
         let peer = DelayOffsetSerializeWrapper::decode_table(encoded).expect("Java delay offsets should decode");
+        service.load_state.finish_load(Ok(())).unwrap();
 
         service
             .sync_delay_offset_from_peer(encoded, &peer)
@@ -2591,7 +2593,7 @@ mod tests {
 
         service.offset_state.install_snapshot(&HashMap::new(), None);
         let saved = std::fs::read_to_string(service.config_file_path()).expect("saved delay offsets");
-        service.decode(&saved);
+        service.decode(&saved).unwrap();
         assert_eq!(service.get_offset_table(), expected);
     }
 

@@ -26,11 +26,16 @@ use std::sync::OnceLock;
 use std::sync::Weak;
 
 use crate::config::broker_config::BrokerConfig;
+#[cfg(feature = "rocksdb_store")]
+use crate::config::config_manager::load_database_or_migrate_file;
+use crate::config::config_manager::load_metadata_file;
 use crate::config::config_manager::ConfigManager;
+use crate::config::config_manager::MetadataLoadError;
+use crate::config::config_manager::MetadataLoadState;
 use arc_swap::ArcSwap;
 use cheetah_string::CheetahString;
-use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
 use rocketmq_protocol::protocol::data_version_facade::DataVersionExt;
+use rocketmq_protocol::protocol::fastjson;
 use rocketmq_protocol::protocol::header::query_consumer_offset_response_header::OffsetPlanProof;
 use rocketmq_protocol::protocol::DataVersion;
 use rocketmq_protocol::protocol::RemotingSerializable;
@@ -45,8 +50,8 @@ use serde::Deserialize;
 use serde::Deserializer;
 use serde::Serialize;
 use serde::Serializer;
+#[cfg(feature = "rocksdb_store")]
 use tracing::error;
-use tracing::info;
 use tracing::warn;
 
 use crate::broker_path_config_helper::get_consumer_offset_path;
@@ -125,6 +130,7 @@ pub(crate) struct ConsumerOffsetManager<MS: BrokerReadStore> {
     broker_config: Arc<BrokerConfig>,
     message_store_config: Arc<MessageStoreConfig>,
     consumer_offset_wrapper: ConsumerOffsetWrapper,
+    load_state: MetadataLoadState,
     message_store: ConsumerOffsetStoreCapability<MS>,
     #[cfg(feature = "rocksdb_store")]
     rocksdb_config_manager: Option<Arc<RocksDbBrokerConfigManager>>,
@@ -369,6 +375,7 @@ where
                 pull_offset_table: parking_lot::RwLock::new(HashMap::new()),
                 version_change_counter: AtomicI64::new(0),
             },
+            load_state: MetadataLoadState::new("consumer_offset"),
             message_store: ConsumerOffsetStoreCapability::default(),
             #[cfg(feature = "rocksdb_store")]
             rocksdb_config_manager: None,
@@ -398,6 +405,7 @@ where
 
     #[cfg(feature = "rocksdb_store")]
     pub(crate) fn export_to_json(&self) -> crate::broker_error::BrokerResult<()> {
+        self.load_state.require_loaded()?;
         let json = self.encode_pretty(true);
         if json.is_empty() {
             return Ok(());
@@ -965,6 +973,7 @@ where
         let Some(rocksdb_config_manager) = &self.rocksdb_config_manager else {
             return Ok(());
         };
+        self.load_state.require_loaded()?;
         for key in keys {
             rocksdb_config_manager.delete(key.as_str())?;
         }
@@ -973,90 +982,35 @@ where
     }
 
     #[cfg(feature = "rocksdb_store")]
-    fn load_from_rocksdb_or_migrate_from_file(&self) -> bool {
-        let Some(rocksdb_config_manager) = &self.rocksdb_config_manager else {
-            return false;
+    fn load_from_rocksdb(
+        &self,
+        rocksdb_config_manager: &RocksDbBrokerConfigManager,
+    ) -> crate::broker_error::BrokerResult<()> {
+        let data_version = match rocksdb_config_manager.load_data_version()? {
+            Some(data_version) => Arc::new(data_version),
+            None => self.data_version(),
         };
-        match rocksdb_config_manager.default_cf_is_empty() {
-            Ok(false) => self.load_from_rocksdb(),
-            Ok(true) => self.migrate_config_file_to_rocksdb(),
-            Err(error) => {
-                error!("check consumer offset rocksdb config records failed: {}", error);
-                false
-            }
-        }
-    }
-
-    #[cfg(feature = "rocksdb_store")]
-    fn migrate_config_file_to_rocksdb(&self) -> bool {
-        if !self.config_file_or_backup_exists() {
-            return true;
-        }
-        if !self.load_from_config_file() {
-            return false;
-        }
-        if let Err(error) = self.persist_offsets_to_rocksdb() {
-            error!("migrate consumer offset config file to rocksdb failed: {}", error);
-            return false;
-        }
-        true
-    }
-
-    #[cfg(feature = "rocksdb_store")]
-    fn config_file_or_backup_exists(&self) -> bool {
-        let file_name = self.config_file_path();
-        Path::new(&file_name).exists() || Path::new(format!("{file_name}.bak").as_str()).exists()
-    }
-
-    #[cfg(feature = "rocksdb_store")]
-    fn load_from_rocksdb(&self) -> bool {
-        let Some(rocksdb_config_manager) = &self.rocksdb_config_manager else {
-            return false;
-        };
-
-        let data_version = match rocksdb_config_manager.load_data_version() {
-            Ok(Some(data_version)) => data_version,
-            Ok(None) => self.data_version().as_ref().clone(),
-            Err(error) => {
-                error!("load consumer offset rocksdb dataVersion failed: {}", error);
-                return false;
-            }
-        };
-
-        let records = match rocksdb_config_manager.load_data() {
-            Ok(records) => records,
-            Err(error) => {
-                error!("load consumer offset from rocksdb failed: {}", error);
-                return false;
-            }
-        };
-
-        let mut decoded_offsets = HashMap::with_capacity(records.len());
-        for (key, body) in records {
-            let topic_at_group = match String::from_utf8(key) {
-                Ok(value) => CheetahString::from_string(value),
-                Err(error) => {
-                    error!("decode consumer offset key from rocksdb failed: {}", error);
-                    return false;
-                }
-            };
-            let wrapper = match serde_json::from_slice::<RocksDbOffsetSerializeWrapper>(&body) {
-                Ok(wrapper) => wrapper,
-                Err(error) => {
-                    error!("decode consumer offset value from rocksdb failed: {}", error);
-                    return false;
-                }
-            };
-            decoded_offsets.insert(topic_at_group, wrapper.offset_table);
-        }
+        let decoded_offsets = rocksdb_config_manager
+            .load_data()?
+            .into_iter()
+            .map(|(key, body)| {
+                let topic_at_group = String::from_utf8(key).map_err(|error| {
+                    crate::broker_error::serialization_failed("decode_consumer_offset_key", "utf8", error)
+                })?;
+                let wrapper = serde_json::from_slice::<RocksDbOffsetSerializeWrapper>(&body).map_err(|error| {
+                    crate::broker_error::serialization_failed("decode_consumer_offset", "json", error)
+                })?;
+                Ok((CheetahString::from_string(topic_at_group), wrapper.offset_table))
+            })
+            .collect::<crate::broker_error::BrokerResult<Vec<_>>>()?;
 
         let _transition = self.consumer_offset_wrapper.data_version_transition.lock();
         self.consumer_offset_wrapper
             .offset_table
             .write()
             .extend(decoded_offsets);
-        self.consumer_offset_wrapper.data_version.store(Arc::new(data_version));
-        true
+        self.consumer_offset_wrapper.data_version.store(data_version);
+        Ok(())
     }
 
     #[cfg(feature = "rocksdb_store")]
@@ -1096,35 +1050,6 @@ where
         }
         Ok(())
     }
-
-    fn load_from_config_file(&self) -> bool {
-        let file_name = self.config_file_path();
-        match file_utils::file_to_string(file_name.as_str()) {
-            Ok(content) if content.is_empty() => self.load_from_backup_config_file(file_name.as_str()),
-            Ok(content) => {
-                self.decode(&content);
-                info!("load Config file: {} -----OK", file_name);
-                true
-            }
-            Err(_) => self.load_from_backup_config_file(file_name.as_str()),
-        }
-    }
-
-    fn load_from_backup_config_file(&self, file_name: &str) -> bool {
-        let backup_file_name = format!("{file_name}.bak");
-        match file_utils::file_to_string(backup_file_name.as_str()) {
-            Ok(content) if !content.is_empty() => {
-                self.decode(&content);
-                info!("load Config file: {} -----OK", backup_file_name);
-                true
-            }
-            Ok(_) => true,
-            Err(error) => {
-                error!("load Config file: {} -----Failed: {:?}", backup_file_name, error);
-                false
-            }
-        }
-    }
 }
 
 impl<MS> ConfigManager for ConsumerOffsetManager<MS>
@@ -1140,15 +1065,26 @@ where
         true
     }
 
-    fn load(&self) -> bool {
+    fn load_state(&self) -> &MetadataLoadState {
+        &self.load_state
+    }
+
+    fn load_tables(&self) -> Result<(), MetadataLoadError> {
         #[cfg(feature = "rocksdb_store")]
-        if self.rocksdb_config_manager.is_some() {
-            return self.load_from_rocksdb_or_migrate_from_file();
+        if let Some(database) = &self.rocksdb_config_manager {
+            return load_database_or_migrate_file(
+                self,
+                database,
+                || self.load_from_rocksdb(database),
+                || self.persist_offsets_to_rocksdb(),
+            );
         }
-        self.load_from_config_file()
+        load_metadata_file(self)?;
+        Ok(())
     }
 
     fn persist(&self) -> crate::broker_error::BrokerResult<()> {
+        self.load_state.require_loaded()?;
         #[cfg(feature = "rocksdb_store")]
         if self.rocksdb_config_manager.is_some() {
             return self.persist_offsets_to_rocksdb();
@@ -1180,11 +1116,8 @@ where
         }
     }
 
-    fn decode(&self, json_string: &str) {
-        if json_string.is_empty() {
-            return;
-        }
-        let wrapper = SerdeJsonUtils::from_json_str::<ConsumerOffsetWrapper>(json_string).unwrap();
+    fn decode(&self, json_string: &str) -> serde_json::Result<()> {
+        let wrapper = fastjson::from_str::<ConsumerOffsetWrapper>(json_string)?;
         let data_version = wrapper.data_version.load_full();
         let offset_table = wrapper.offset_table.read().clone();
         let reset_offset_table = wrapper.reset_offset_table.read().clone();
@@ -1201,6 +1134,7 @@ where
             .write()
             .extend(pull_offset_table);
         self.consumer_offset_wrapper.data_version.store(data_version);
+        Ok(())
     }
 }
 
@@ -2039,7 +1973,7 @@ mod tests {
 
         let encoded = manager.encode();
         let restored = new_manager();
-        restored.decode(encoded.as_str());
+        restored.decode(encoded.as_str()).unwrap();
 
         assert_eq!(restored.data_version().counter(), 1);
         assert_eq!(restored.query_then_erase_reset_offset(&topic, &group, 0), Some(5));
@@ -2095,6 +2029,7 @@ mod tests {
         let group = CheetahString::from_static_str("group-a");
         let topic = CheetahString::from_static_str("topic-a");
 
+        manager.load().unwrap();
         manager.commit_offset("127.0.0.1:10911".into(), &group, &topic, 0, 12);
         manager.commit_offset("127.0.0.1:10911".into(), &group, &topic, 1, 24);
         manager.advance_data_version();
@@ -2115,7 +2050,7 @@ mod tests {
                 ),
             );
 
-        assert!(restarted.load());
+        restarted.load().unwrap();
         assert_eq!(restarted.query_offset(&group, &topic, 0), 12);
         assert_eq!(restarted.query_offset(&group, &topic, 1), 24);
         assert_eq!(restarted.data_version().counter(), 1);
@@ -2147,6 +2082,7 @@ mod tests {
         let group = CheetahString::from_static_str("group-a");
         let topic = CheetahString::from_static_str("topic-a");
 
+        manager.load().unwrap();
         manager.commit_offset("127.0.0.1:10911".into(), &group, &topic, 0, 12);
         manager.advance_data_version();
         manager.persist().unwrap();
@@ -2167,7 +2103,7 @@ mod tests {
                 ),
             );
 
-        assert!(restarted.load());
+        restarted.load().unwrap();
         assert_eq!(restarted.query_offset(&group, &topic, 0), -1);
     }
 }

@@ -24,7 +24,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 #[derive(Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct ConsumerFilterData {
     consumer_group: CheetahString,
     topic: CheetahString,

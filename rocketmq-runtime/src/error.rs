@@ -60,6 +60,8 @@ pub enum RuntimeOperation {
     ReadFile,
     /// Reads a file before creating a backup.
     ReadFileBackup,
+    /// Renames a damaged file so that its content is kept.
+    SetAsideFile,
     /// Persists metadata through a compatibility filesystem path.
     PersistMetadata,
     /// Creates a metadata parent directory.
@@ -181,6 +183,7 @@ impl RuntimeOperation {
             Self::ResolveManagedMemoryBudget => "resolve-managed-memory-budget",
             Self::ReadFile => "read-file",
             Self::ReadFileBackup => "read-file-backup",
+            Self::SetAsideFile => "set-aside-file",
             Self::PersistMetadata => "metadata-persistence",
             Self::MetadataCreateParent => "metadata-create-parent",
             Self::MetadataCreateTemporary => "metadata-create-temporary",

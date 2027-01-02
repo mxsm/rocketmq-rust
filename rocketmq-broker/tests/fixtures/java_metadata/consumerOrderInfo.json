@@ -1,0 +1,25 @@
+{
+	"orderInfoCount":1,
+	"orderedConsumptionLevel":"QUEUE",
+	"table":{
+		"OrderPaid@GID_billing":{
+			0:{
+				"a":"attempt-1",
+				"cm":1,
+				"i":30000,
+				"l":1700000000000,
+				"o":[5,1,2],
+				"ot":{
+					6:1700000030000
+				},
+				"popTime":1700000000000
+			},
+			1:{
+				"cm":0,
+				"l":0,
+				"o":[9],
+				"popTime":1700000000000
+			}
+		}
+	}
+}

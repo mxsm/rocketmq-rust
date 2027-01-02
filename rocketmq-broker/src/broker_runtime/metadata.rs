@@ -32,20 +32,25 @@ impl BrokerMetadata {
     }
 }
 
+/// Loads the metadata of one manager and names it in the error.
+pub(super) fn load_metadata(manager: &(impl ConfigManager + ?Sized)) -> Result<(), BrokerStartupError> {
+    manager
+        .load()
+        .map_err(|error| BrokerStartupError::metadata_load(manager.load_state().component(), error))
+}
+
 impl BrokerRuntime {
     /// Loads the Broker's metadata during startup.
     ///
     /// Checks metadata I/O and loads the topic configuration first. Then loads
     /// the topic queue mappings, consumer offsets, subscription groups, consumer
-    /// filters, and consumer order information. All five loaders in this group
-    /// run before their results are checked. Returns `Ok(())` when all loads succeed.
+    /// filters, consumer order information, and message request modes, and stops
+    /// at the first failure.
     ///
     /// # Errors
     ///
-    /// Returns a [`BrokerStartupError`] for a metadata I/O initialization error
-    /// or a failed load. It preserves error sources from metadata I/O and the
-    /// topic configuration coordinator.
-    /// A loader that reports `false` produces an error naming that component.
+    /// Returns a [`BrokerStartupError`] that names the component and keeps the
+    /// source of a metadata I/O initialization error or a failed load.
     pub(super) async fn initialize_metadata(&self) -> Result<(), BrokerStartupError> {
         info!("======Starting initialize metadata========");
         let started = std::time::Instant::now();
@@ -55,49 +60,50 @@ impl BrokerRuntime {
                 error.clone(),
             ));
         }
-        match self.composition.state.topic_config_coordinator().load().await {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(BrokerStartupError::metadata_load("topic_config"));
-            }
-            Err(error) => {
-                return Err(BrokerStartupError::initialization_source("topic_config", error));
-            }
-        }
+        self.composition.state.topic_config_coordinator().load().await?;
         let topic_config_ms = started.elapsed().as_millis();
-        let loaded_components = [
-            (
-                "topic_queue_mapping",
-                self.composition.state.topic_queue_mapping_manager().load(),
-            ),
-            (
-                "consumer_offset",
-                self.composition.state.consumer_offset_manager().load(),
-            ),
-            (
-                "subscription_group",
-                self.composition.state.subscription_group_manager().load(),
-            ),
-            (
-                "consumer_filter",
-                self.composition.state.consumer_filter_manager().load(),
-            ),
-            (
-                "consumer_order_info",
-                self.composition.state.consumer_order_info_manager().load(),
-            ),
-        ];
+        load_metadata(self.composition.state.topic_queue_mapping_manager())?;
+        load_metadata(self.composition.state.consumer_offset_manager())?;
+        load_metadata(self.composition.state.subscription_group_manager())?;
+        load_metadata(self.composition.state.consumer_filter_manager())?;
+        load_metadata(self.composition.state.consumer_order_info_manager())?;
+        load_metadata(&self.composition.state.message_request_mode_manager)?;
         info!(
             "broker metadata load cost: {} ms, topicConfig: {} ms",
             started.elapsed().as_millis(),
             topic_config_ms
         );
-        for (component, loaded) in loaded_components {
-            if !loaded {
-                return Err(BrokerStartupError::metadata_load(component));
-            }
-        }
         Ok(())
+    }
+
+    /// Logs the metadata that was never loaded. The shutdown must not save it, because the tables
+    /// still hold their defaults.
+    pub(super) fn log_metadata_left_unsaved(&self) {
+        let state = &self.composition.state;
+        let load_states = [
+            state.topic_config_manager.as_deref().map(ConfigManager::load_state),
+            Some(state.topic_queue_mapping_manager().load_state()),
+            Some(state.consumer_offset_manager().load_state()),
+            state.subscription_group_manager.as_ref().map(ConfigManager::load_state),
+            state.consumer_filter_manager.as_ref().map(ConfigManager::load_state),
+            state
+                .consumer_order_info_manager
+                .as_deref()
+                .map(ConfigManager::load_state),
+            state.schedule_message_service.as_deref().map(ConfigManager::load_state),
+        ];
+        let components = load_states
+            .into_iter()
+            .flatten()
+            .filter(|load_state| !load_state.is_loaded())
+            .map(MetadataLoadState::component)
+            .collect::<Vec<_>>();
+        if !components.is_empty() {
+            warn!(
+                ?components,
+                "Metadata that was not loaded is not saved, its files are unchanged"
+            );
+        }
     }
 
     pub(super) async fn update_namesrv_addr(&mut self) {

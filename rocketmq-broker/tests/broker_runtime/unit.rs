@@ -14,6 +14,8 @@
 
 use std::collections::BTreeMap;
 
+#[path = "damaged_metadata.rs"]
+mod damaged_metadata;
 #[path = "event_limit.rs"]
 mod event_limit;
 #[path = "pop_property_readback.rs"]
@@ -807,8 +809,9 @@ async fn broker_metadata_io_actor_durably_persists_topic_snapshot() {
     let runtime =
         BrokerRuntime::new_with_service_context(broker_config, message_store_config, context.service_context("broker"));
     let manager = runtime.composition.state.topic_config_manager_handle();
-    manager.update_topic_config(TopicConfig::with_queues("MetadataIoTopic", 2, 3), 0);
     let coordinator = runtime.composition.state.topic_config_coordinator_handle();
+    coordinator.load().await.unwrap();
+    manager.update_topic_config(TopicConfig::with_queues("MetadataIoTopic", 2, 3), 0);
     coordinator.persist_and_wait().await.unwrap();
 
     let actor = runtime
@@ -857,6 +860,8 @@ async fn schedule_role_status_changes_only_after_final_persistence_succeeds() {
     let context = RuntimeContext::from_current("broker-schedule-role-transition-test");
     let service_context = context.service_context("broker");
     let mut runtime = BrokerRuntime::new_with_service_context(broker_config, message_store_config, service_context);
+    let schedule = runtime.composition.state.schedule_message_service();
+    schedule.load_state().finish_load(Ok(())).unwrap();
 
     runtime
         .composition
@@ -3014,16 +3019,14 @@ async fn initialize_controller_mode_broker(runtime: &mut BrokerRuntime, broker_l
         runtime.load_message_store_for_test().await,
         "{broker_label} message store load should succeed"
     );
-    assert!(
-        runtime
-            .composition
-            .state
-            .schedule_message_service
-            .as_mut()
-            .expect("controller mode schedule service")
-            .load(),
-        "{broker_label} schedule service load should succeed"
-    );
+    runtime
+        .composition
+        .state
+        .schedule_message_service
+        .as_ref()
+        .expect("controller mode schedule service")
+        .load()
+        .unwrap_or_else(|error| panic!("{broker_label} schedule service load should succeed: {error}"));
     runtime.initialize_resources();
     runtime.initialize_scheduled_tasks().await;
     assert!(
@@ -3492,6 +3495,7 @@ async fn blocked_runtime_topic_registration_does_not_delay_controller_fencing() 
         ..MessageStoreConfig::default()
     });
     let mut runtime = BrokerRuntime::new(broker_config, message_store_config);
+    runtime.initialize_metadata().await.expect("initialize metadata");
     assert!(runtime.initialize_message_store().await, "initialize message store");
     runtime.composition.state.initialize_controller_mode();
     let admin = runtime.admin_runtime_for_test();
@@ -6480,6 +6484,9 @@ async fn run_metadata_migration_to_rocksdb_case(use_single_rocksdb_for_all_confi
         new_metadata_config_runtime(&temp_root, StoreType::LocalFile, use_single_rocksdb_for_all_configs);
     {
         let inner = file_runtime.runtime_state_mut();
+        inner.topic_config_manager().load().unwrap();
+        inner.consumer_offset_manager().load().unwrap();
+        inner.subscription_group_manager().load().unwrap();
         inner
             .topic_config_manager()
             .update_topic_config(TopicConfig::with_queues(topic.clone(), 3, 5), 0);
@@ -6514,15 +6521,46 @@ async fn run_metadata_migration_to_rocksdb_case(use_single_rocksdb_for_all_confi
         .runtime_state_mut()
         .subscription_group_manager()
         .config_file_path();
+    let report = tokio::time::timeout(
+        Duration::from_secs(5),
+        file_runtime.shutdown_basic_service_with_report(),
+    )
+    .await
+    .expect("file runtime shutdown should finish");
+    assert!(report.is_healthy(), "{report:?}");
     drop(file_runtime);
+
+    // A damaged file without a backup stops the migration and leaves the database empty.
+    let files = [&topic_config_file, &consumer_offset_file, &subscription_group_file];
+    let valid = files.map(|file| std::fs::read_to_string(file).unwrap());
+    for (file, content) in files.iter().zip(&valid) {
+        let _ = std::fs::remove_file(format!("{file}.bak"));
+        std::fs::write(file, &content[..content.len() / 2]).unwrap();
+    }
+    let mut damaged_runtime =
+        new_metadata_config_runtime(&temp_root, StoreType::RocksDB, use_single_rocksdb_for_all_configs);
+    {
+        let inner = damaged_runtime.runtime_state_mut();
+        inner.topic_config_manager().load().unwrap_err();
+        inner.consumer_offset_manager().load().unwrap_err();
+        inner.subscription_group_manager().load().unwrap_err();
+    }
+    tokio::time::timeout(Duration::from_secs(5), damaged_runtime.shutdown_basic_service())
+        .await
+        .expect("damaged runtime shutdown should finish");
+    drop(damaged_runtime);
+    for (file, content) in files.iter().zip(&valid) {
+        assert_eq!(std::fs::read_to_string(file).unwrap(), content[..content.len() / 2]);
+        std::fs::write(file, content).unwrap();
+    }
 
     let mut migrating_runtime =
         new_metadata_config_runtime(&temp_root, StoreType::RocksDB, use_single_rocksdb_for_all_configs);
     {
         let inner = migrating_runtime.runtime_state_mut();
-        assert!(inner.topic_config_manager().load());
-        assert!(inner.consumer_offset_manager().load());
-        assert!(inner.subscription_group_manager().load());
+        inner.topic_config_manager().load().unwrap();
+        inner.consumer_offset_manager().load().unwrap();
+        inner.subscription_group_manager().load().unwrap();
         assert_eq!(
             inner
                 .topic_config_manager()
@@ -6553,9 +6591,9 @@ async fn run_metadata_migration_to_rocksdb_case(use_single_rocksdb_for_all_confi
         new_metadata_config_runtime(&temp_root, StoreType::RocksDB, use_single_rocksdb_for_all_configs);
     {
         let inner = recovered_runtime.runtime_state_mut();
-        assert!(inner.topic_config_manager().load());
-        assert!(inner.consumer_offset_manager().load());
-        assert!(inner.subscription_group_manager().load());
+        inner.topic_config_manager().load().unwrap();
+        inner.consumer_offset_manager().load().unwrap();
+        inner.subscription_group_manager().load().unwrap();
         assert_eq!(
             inner
                 .topic_config_manager()

@@ -22,7 +22,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::config::broker_config::BrokerConfig;
+#[cfg(feature = "rocksdb_store")]
+use crate::config::config_manager::load_database_or_migrate_file;
+use crate::config::config_manager::load_metadata_file;
 use crate::config::config_manager::ConfigManager;
+use crate::config::config_manager::MetadataLoadError;
+use crate::config::config_manager::MetadataLoadState;
 use arc_swap::ArcSwap;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
@@ -34,12 +39,12 @@ use rocketmq_model::common::constant::PermName;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::pop_ack_constants::PopAckConstants;
 use rocketmq_model::common::topic::TopicValidator;
-use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
 use rocketmq_protocol::protocol::body::kv_table::KVTable;
 use rocketmq_protocol::protocol::body::supervised_mutation::ExpectedState;
 use rocketmq_protocol::protocol::body::topic_info_wrapper::topic_config_wrapper::TopicConfigAndMappingSerializeWrapper;
 use rocketmq_protocol::protocol::body::topic_info_wrapper::TopicConfigSerializeWrapper;
 use rocketmq_protocol::protocol::data_version_facade::DataVersionExt;
+use rocketmq_protocol::protocol::fastjson;
 use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_info::TopicQueueMappingInfo;
 use rocketmq_protocol::protocol::DataVersion;
 use rocketmq_protocol::protocol::RemotingSerializable;
@@ -70,6 +75,7 @@ pub(crate) struct TopicConfigManager {
     metadata_transition: parking_lot::Mutex<DataVersion>,
     supervised_dirty_topics: DashMap<CheetahString, u64>,
     persist_lock: Arc<parking_lot::Mutex<()>>,
+    load_state: MetadataLoadState,
     config_file_path: String,
     cluster_reply_topic: Option<CheetahString>,
     real_time_persist_rocksdb_config: AtomicBool,
@@ -198,6 +204,7 @@ impl TopicConfigManager {
             metadata_transition: parking_lot::Mutex::new(DataVersion::default()),
             supervised_dirty_topics: DashMap::new(),
             persist_lock: Arc::new(parking_lot::Mutex::new(())),
+            load_state: MetadataLoadState::new("topic_config"),
             config_file_path: get_topic_config_path(broker_config.store_path_root_dir.as_str()),
             cluster_reply_topic: None,
             real_time_persist_rocksdb_config: AtomicBool::new(message_store_config.real_time_persist_rocksdb_config),
@@ -236,6 +243,7 @@ impl TopicConfigManager {
 
     #[cfg(feature = "rocksdb_store")]
     pub(crate) fn export_to_json(&self) -> crate::broker_error::BrokerResult<()> {
+        self.load_state.require_loaded()?;
         let json = self.encode_pretty(true);
         if json.is_empty() {
             return Ok(());
@@ -1143,78 +1151,18 @@ impl TopicConfigManager {
     }
 
     #[cfg(feature = "rocksdb_store")]
-    fn load_from_rocksdb_or_migrate_from_file(&self) -> bool {
-        let Some(rocksdb_config_manager) = &self.rocksdb_config_manager else {
-            return false;
-        };
-        match rocksdb_config_manager.default_cf_is_empty() {
-            Ok(false) => self.load_from_rocksdb(),
-            Ok(true) => self.migrate_config_file_to_rocksdb(),
-            Err(error) => {
-                error!("check topic rocksdb config records failed: {}", error);
-                false
-            }
-        }
-    }
-
-    #[cfg(feature = "rocksdb_store")]
-    fn migrate_config_file_to_rocksdb(&self) -> bool {
-        if !self.config_file_or_backup_exists() {
-            return true;
-        }
-        if !self.load_from_config_file() {
-            return false;
-        }
-        let (topic_config_table, data_version) = self.metadata_snapshot();
-        if let Err(error) = self.persist_all_topics_to_rocksdb(&topic_config_table, &data_version) {
-            error!("migrate topic config file to rocksdb failed: {}", error);
-            return false;
-        }
-        true
-    }
-
-    #[cfg(feature = "rocksdb_store")]
-    fn config_file_or_backup_exists(&self) -> bool {
-        let file_name = self.config_file_path();
-        Path::new(&file_name).exists() || Path::new(format!("{file_name}.bak").as_str()).exists()
-    }
-
-    #[cfg(feature = "rocksdb_store")]
-    fn load_from_rocksdb(&self) -> bool {
-        let Some(rocksdb_config_manager) = &self.rocksdb_config_manager else {
-            return false;
-        };
-
-        let data_version = match rocksdb_config_manager.load_data_version() {
-            Ok(Some(data_version)) => data_version,
-            Ok(None) => DataVersion::default(),
-            Err(error) => {
-                error!("load topic rocksdb dataVersion failed: {}", error);
-                return false;
-            }
-        };
-
-        let records = match rocksdb_config_manager.load_data() {
-            Ok(records) => records,
-            Err(error) => {
-                error!("load topic config from rocksdb failed: {}", error);
-                return false;
-            }
-        };
-        let mut topic_config_table = HashMap::with_capacity(records.len());
-        for (key, body) in records {
-            match self.decode_topic_config_record(&key, &body) {
-                Ok((topic, config)) => {
-                    topic_config_table.insert(topic, config);
-                }
-                Err(error) => {
-                    error!("decode topic config from rocksdb failed: {}", error);
-                    return false;
-                }
-            }
-        }
+    fn load_from_rocksdb(
+        &self,
+        rocksdb_config_manager: &RocksDbBrokerConfigManager,
+    ) -> crate::broker_error::BrokerResult<()> {
+        let data_version = rocksdb_config_manager.load_data_version()?.unwrap_or_default();
+        let topic_config_table = rocksdb_config_manager
+            .load_data()?
+            .into_iter()
+            .map(|(key, body)| self.decode_topic_config_record(&key, &body))
+            .collect::<Result<HashMap<_, _>, _>>()?;
         self.replace_topic_config_table(topic_config_table, &data_version);
-        true
+        Ok(())
     }
 
     #[cfg(feature = "rocksdb_store")]
@@ -1267,6 +1215,7 @@ impl TopicConfigManager {
     }
 
     pub(crate) fn persist_latest_snapshot(&self) -> crate::broker_error::BrokerResult<DataVersion> {
+        self.load_state.require_loaded()?;
         let _persist = self.persist_lock.lock();
         let (topic_config_table, data_version) = self.metadata_snapshot();
         #[cfg(feature = "rocksdb_store")]
@@ -1289,41 +1238,13 @@ impl TopicConfigManager {
     pub(crate) fn encoded_persistence_snapshot(
         &self,
     ) -> crate::broker_error::BrokerResult<(DataVersion, String, Vec<u8>)> {
+        self.load_state.require_loaded()?;
         let _persist = self.persist_lock.lock();
         let (topic_config_table, data_version) = self.metadata_snapshot();
         let content = TopicConfigSerializeWrapper::new(Some(topic_config_table), Some(data_version.clone()))
             .serialize_json_pretty()
             .map_err(crate::broker_error::storage_write_source)?;
         Ok((data_version, self.config_file_path(), content.into_bytes()))
-    }
-
-    fn load_from_config_file(&self) -> bool {
-        let file_name = self.config_file_path();
-        match file_utils::file_to_string(file_name.as_str()) {
-            Ok(content) if content.is_empty() => self.load_from_backup_config_file(file_name.as_str()),
-            Ok(content) => {
-                self.decode(&content);
-                info!("load Config file: {} -----OK", file_name);
-                true
-            }
-            Err(_) => self.load_from_backup_config_file(file_name.as_str()),
-        }
-    }
-
-    fn load_from_backup_config_file(&self, file_name: &str) -> bool {
-        let backup_file_name = format!("{file_name}.bak");
-        match file_utils::file_to_string(backup_file_name.as_str()) {
-            Ok(content) if !content.is_empty() => {
-                self.decode(&content);
-                info!("load Config file: {} -----OK", backup_file_name);
-                true
-            }
-            Ok(_) => true,
-            Err(error) => {
-                error!("load Config file: {} -----Failed: {:?}", backup_file_name, error);
-                false
-            }
-        }
     }
 }
 
@@ -1337,12 +1258,25 @@ impl ConfigManager for TopicConfigManager {
         true
     }
 
-    fn load(&self) -> bool {
+    fn load_state(&self) -> &MetadataLoadState {
+        &self.load_state
+    }
+
+    fn load_tables(&self) -> Result<(), MetadataLoadError> {
         #[cfg(feature = "rocksdb_store")]
-        if self.rocksdb_config_manager.is_some() {
-            return self.load_from_rocksdb_or_migrate_from_file();
+        if let Some(database) = &self.rocksdb_config_manager {
+            return load_database_or_migrate_file(
+                self,
+                database,
+                || self.load_from_rocksdb(database),
+                || {
+                    let (topic_config_table, data_version) = self.metadata_snapshot();
+                    self.persist_all_topics_to_rocksdb(&topic_config_table, &data_version)
+                },
+            );
         }
-        self.load_from_config_file()
+        load_metadata_file(self)?;
+        Ok(())
     }
 
     fn persist_with_topic(
@@ -1377,19 +1311,15 @@ impl ConfigManager for TopicConfigManager {
         }
     }
 
-    fn decode(&self, json_string: &str) {
-        info!("decode topic config from json string:{}", json_string);
-        if json_string.is_empty() {
-            return;
-        }
-        let mut wrapper = SerdeJsonUtils::from_json_str::<TopicConfigSerializeWrapper>(json_string)
-            .expect("Decode TopicConfigSerializeWrapper from json failed");
+    fn decode(&self, json_string: &str) -> serde_json::Result<()> {
+        let mut wrapper = fastjson::from_str::<TopicConfigSerializeWrapper>(json_string)?;
         let data_version = wrapper.data_version().cloned().unwrap_or_default();
         if let Some(map) = wrapper.take_topic_config_table() {
             self.replace_topic_config_table(map, &data_version);
         } else {
             self.assign_data_version(&data_version);
         }
+        Ok(())
     }
 }
 
@@ -1505,6 +1435,7 @@ mod tests {
     #[test]
     fn committed_runtime_topic_metadata_is_durable_and_disable_is_non_destructive() {
         let (temp_dir, manager) = test_topic_config_manager();
+        manager.load().unwrap();
         let current = BrokerConfig {
             store_path_root_dir: temp_dir.path().to_string_lossy().into_owned().into(),
             auto_create_topic_enable: false,
@@ -1528,7 +1459,7 @@ mod tests {
             .expect("committed route metadata should persist");
 
         let restarted = TopicConfigManager::new(&current, &MessageStoreConfig::default(), false, None);
-        assert!(restarted.load());
+        restarted.load().unwrap();
         let auto_topic = CheetahString::from_static_str(TopicValidator::AUTO_CREATE_TOPIC_KEY_TOPIC);
         assert_eq!(
             restarted
@@ -1635,7 +1566,7 @@ mod tests {
         let encoded = manager.encode_pretty(false);
 
         let (_restart_temp_dir, restarted_manager) = test_topic_config_manager();
-        restarted_manager.decode(&encoded);
+        restarted_manager.decode(&encoded).unwrap();
 
         let config = restarted_manager
             .select_topic_config(&topic)
@@ -1658,13 +1589,13 @@ mod tests {
 
         let (_dir, persisted) = test_topic_config_manager();
         persisted.put_topic_config(TopicConfig::with_queues(broker_topic.clone(), 2, 2));
-        manager.decode(&persisted.encode_pretty(false));
+        manager.decode(&persisted.encode_pretty(false)).unwrap();
         let required = manager.select_topic_config(&cluster_topic).unwrap();
         assert_eq!((required.read_queue_nums, required.write_queue_nums), (1, 1));
         assert_eq!(manager.select_topic_config(&broker_topic).unwrap().write_queue_nums, 2);
 
         persisted.put_topic_config(TopicConfig::with_queues(cluster_topic.clone(), 3, 4));
-        manager.decode(&persisted.encode_pretty(false));
+        manager.decode(&persisted.encode_pretty(false)).unwrap();
         let configured = manager.select_topic_config(&cluster_topic).unwrap();
         assert_eq!((configured.read_queue_nums, configured.write_queue_nums), (3, 4));
     }
@@ -2046,6 +1977,7 @@ mod tests {
     #[test]
     fn topic_state_cas_stays_fail_closed_after_persistence_failure() {
         let (temp_dir, manager) = test_topic_config_manager();
+        manager.load().unwrap();
         manager.persist().expect("persist clean baseline");
         let topic = CheetahString::from_static_str("DirtyStateCasTopic");
         let created = expect_applied(
@@ -2086,7 +2018,7 @@ mod tests {
             ..MessageStoreConfig::default()
         };
         let restarted = TopicConfigManager::new(&broker_config, &message_store_config, false, None);
-        assert!(restarted.load());
+        restarted.load().unwrap();
         assert!(restarted.select_topic_config(&topic).is_none());
     }
 
@@ -2253,6 +2185,7 @@ mod rocksdb_config_tests {
             rocksdb_manager,
             None,
         );
+        topic_manager.load().unwrap();
         topic_manager.update_topic_config(TopicConfig::with_queues("TopicA", 4, 5), 0);
         topic_manager.persist().unwrap();
         drop(topic_manager);
@@ -2269,7 +2202,7 @@ mod rocksdb_config_tests {
             None,
         );
 
-        assert!(restarted_manager.load());
+        restarted_manager.load().unwrap();
         let loaded = restarted_manager
             .get_topic_config("TopicA")
             .expect("topic config should load from rocksdb");
@@ -2295,6 +2228,7 @@ mod rocksdb_config_tests {
             None,
         );
         let topic_name = CheetahString::from_static_str("TopicDelete");
+        topic_manager.load().unwrap();
         topic_manager.update_topic_config(TopicConfig::with_queues(topic_name.clone(), 1, 1), 0);
         topic_manager.persist().unwrap();
         topic_manager.delete_topic_config(&topic_name, 0);
@@ -2313,7 +2247,7 @@ mod rocksdb_config_tests {
             None,
         );
 
-        assert!(restarted_manager.load());
+        restarted_manager.load().unwrap();
         assert!(restarted_manager.get_topic_config(topic_name.as_str()).is_none());
     }
 

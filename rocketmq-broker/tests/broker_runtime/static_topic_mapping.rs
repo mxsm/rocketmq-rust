@@ -66,12 +66,13 @@ async fn stored_mapping_of_another_broker_answers_not_leader_for_queue() {
     }
     let broker_name = runtime.composition.state.broker_config().broker_name().clone();
     let manager = runtime.composition.state.topic_queue_mapping_manager_handle();
-    manager.decode(&format!(
+    let stored = format!(
         r#"{{"topicQueueMappingInfoMap":{{{},{},{}}},"dataVersion":{{"stateVersion":0,"timestamp":1,"counter":1}}}}"#,
         mapping("own-topic", Some(broker_name.as_str())),
         mapping("foreign-topic", Some("another-broker")),
         mapping("nameless-topic", None),
-    ));
+    );
+    manager.decode(&stored).unwrap();
     // The mappings stay: without one, the topic would accept messages like any other.
     for topic in ["own-topic", "foreign-topic", "nameless-topic"] {
         assert!(manager.get_topic_queue_mapping(topic).is_some(), "{topic}");

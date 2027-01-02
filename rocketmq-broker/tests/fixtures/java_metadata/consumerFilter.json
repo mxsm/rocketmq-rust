@@ -1,0 +1,23 @@
+{
+	"filterDataByTopic":{
+		"OrderPaid":{
+			"groupFilterData":{
+				"GID_sql":{
+					"bloomFilterData":{
+						"bitNum":112,
+						"bitPos":[84,95,19]
+					},
+					"bornTime":1700000000000,
+					"clientVersion":1000,
+					"consumerGroup":"GID_sql",
+					"dead":true,
+					"deadTime":4102444800000,
+					"expression":"a > 5",
+					"expressionType":"SQL92",
+					"topic":"OrderPaid"
+				}
+			},
+			"topic":"OrderPaid"
+		}
+	}
+}

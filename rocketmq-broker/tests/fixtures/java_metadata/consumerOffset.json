@@ -1,0 +1,19 @@
+{
+	"dataVersion":{
+		"counter":1,
+		"stateVersion":3,
+		"timestamp":1798902725028
+	},
+	"groupTopicMap":{
+		"GID_billing":[
+			"OrderPaid"
+		]
+	},
+	"offsetTable":{
+		"OrderPaid@GID_billing":{
+			0:4211,
+			1:4198
+		}
+	},
+	"pullOffsetTable":{}
+}

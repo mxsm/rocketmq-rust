@@ -2116,6 +2116,9 @@ mod tests {
 
         {
             let inner_mut = runtime.runtime_state_mut();
+            inner_mut.topic_config_manager().load().unwrap();
+            inner_mut.consumer_offset_manager().load().unwrap();
+            inner_mut.subscription_group_manager().load().unwrap();
             let _ = inner_mut
                 .topic_config_manager()
                 .update_topic_config(TopicConfig::with_queues(topic.clone(), 2, 4), 0);

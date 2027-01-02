@@ -263,6 +263,8 @@ pub struct TopicConfig {
     pub topic_filter_type: TopicFilterType,
     pub topic_sys_flag: u32,
     pub order: bool,
+    /// Absent in files written by Java brokers before version 5.
+    #[serde(default)]
     pub attributes: HashMap<CheetahString, CheetahString>,
 }
 

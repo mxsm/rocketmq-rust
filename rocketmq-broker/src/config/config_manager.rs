@@ -14,15 +14,19 @@
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::path::Path;
 
 use crate::broker_error::BrokerResult as Result;
-use tracing::error;
-use tracing::info;
-use tracing::warn;
 
 use rocketmq_runtime::common::file_utils;
 
-// Define the trait ConfigManager
+pub(crate) use super::metadata_load::read_metadata_file;
+pub use super::metadata_load::MetadataFileProblem;
+pub use super::metadata_load::MetadataLoadError;
+pub use super::metadata_load::MetadataLoadState;
+pub(crate) use super::metadata_load::MetadataSource;
+
+/// A table of Broker metadata that is stored in one JSON file, or in a database.
 pub trait ConfigManager {
     /// Returns whether immutable snapshots may be persisted by the shared
     /// metadata I/O actor.
@@ -33,47 +37,36 @@ pub trait ConfigManager {
         true
     }
 
-    /// Attempts to load the primary configuration file.
+    /// Returns the state that tells whether the stored metadata was loaded.
     ///
-    /// For nonempty primary content, calls [`Self::decode`] and returns `true`
-    /// when that call returns. For an empty or unreadable primary, returns
-    /// the result of [`Self::load_bak`]. With the default backup behavior,
-    /// missing primary and backup files yield `true` without calling `decode`.
-    fn load(&self) -> bool {
-        let file_name = self.config_file_path();
-        let result = file_utils::file_to_string(file_name.as_str());
-        match result {
-            Ok(ref content) => {
-                if content.is_empty() {
-                    warn!("load bak config file");
-                    self.load_bak()
-                } else {
-                    self.decode(content);
-                    info!("load Config file: {} -----OK", file_name);
-                    true
-                }
-            }
-            Err(_) => self.load_bak(),
-        }
+    /// Every writer of the metadata checks it, so that a manager that was not
+    /// loaded cannot replace the stored metadata with its defaults.
+    fn load_state(&self) -> &MetadataLoadState;
+
+    /// Loads the stored metadata and then allows writing it.
+    ///
+    /// Without any stored metadata the manager keeps its defaults, and the
+    /// load succeeds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when stored metadata exists but cannot be used. The
+    /// manager writes nothing until a later load succeeds.
+    fn load(&self) -> std::result::Result<(), MetadataLoadError> {
+        self.load_state().finish_load(self.load_tables())
     }
 
-    /// Attempts to load the backup at the configuration path with `.bak` appended.
+    /// Reads the stored metadata into the tables. The default implementation
+    /// reads the file at [`Self::config_file_path`] or its backup.
     ///
-    /// The default implementation returns `true` for a missing or zero-length
-    /// backup without calling `decode`. For nonempty contents, it calls `decode`
-    /// and returns `true` when that call returns. Other read failures return `false`.
-    fn load_bak(&self) -> bool {
-        let file_name = self.config_file_path();
-        if let Ok(ref content) = file_utils::file_to_string(format!("{}{}", file_name, ".bak").as_str()) {
-            if !content.is_empty() {
-                self.decode(content);
-                info!("load Config file: {}.bak -----OK", file_name);
-            }
-            true
-        } else {
-            error!("load Config file: {}.bak -----Failed", file_name);
-            false
-        }
+    /// Callers use [`Self::load`], which also allows writing the metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when stored metadata exists but cannot be used.
+    fn load_tables(&self) -> std::result::Result<(), MetadataLoadError> {
+        load_metadata_file(self)?;
+        Ok(())
     }
 
     /// Persists the configuration with a topic.
@@ -104,9 +97,11 @@ pub trait ConfigManager {
     ///
     /// # Errors
     ///
-    /// Returns the typed serialization or durability failure. Persistence
-    /// errors are never converted into a successful return value.
+    /// Returns the typed serialization or durability failure, or a lifecycle
+    /// error when the metadata was not loaded. Persistence errors are never
+    /// converted into a successful return value.
     fn persist(&self) -> Result<()> {
+        self.load_state().require_loaded()?;
         let json = self.encode_pretty(true);
         if !json.is_empty() {
             let file_name = self.config_file_path();
@@ -114,14 +109,6 @@ pub trait ConfigManager {
                 .map_err(|error| crate::broker_error::io(std::io::Error::other(error)))?;
         }
         Ok(())
-    }
-
-    /// Decodes the configuration.
-    ///
-    /// This method is a placeholder for decoding the configuration.
-    /// The actual implementation should be provided by the implementer of the trait.
-    fn decode0(&mut self, _key: &[u8], _body: &[u8]) {
-        //nothing to do
     }
 
     /// Stops the configuration manager.
@@ -167,13 +154,53 @@ pub trait ConfigManager {
     /// A `String` representing the encoded configuration, optionally in a pretty format.
     fn encode_pretty(&self, pretty_format: bool) -> String;
 
-    /// Decodes the configuration from a JSON string.
+    /// Replaces the tables with the metadata of a JSON text.
     ///
-    /// This method takes a JSON string representation of the configuration and decodes it
-    /// into the internal representation used by the `ConfigManager`. Implementations should
-    /// update the internal state based on the provided JSON string.
+    /// The text may come from a Java Broker, which leaves integer map keys
+    /// unquoted. Entries that are valid JSON but fail a check are skipped.
     ///
-    /// # Arguments
-    /// * `json_string` - A `&str` representing the configuration in JSON format.
-    fn decode(&self, json_string: &str);
+    /// # Errors
+    ///
+    /// Returns the error of the JSON decoder, with its line and column. The
+    /// tables and the data version are unchanged then.
+    fn decode(&self, json_string: &str) -> serde_json::Result<()>;
+}
+
+/// Reads the metadata file of a manager, or its backup, into the tables.
+///
+/// # Errors
+///
+/// Returns an error when stored metadata exists but cannot be used.
+pub(crate) fn load_metadata_file<M>(manager: &M) -> std::result::Result<MetadataSource, MetadataLoadError>
+where
+    M: ConfigManager + ?Sized,
+{
+    let path = manager.config_file_path();
+    read_metadata_file(Path::new(&path), |json| manager.decode(json)).map(|(source, _)| source)
+}
+
+/// Loads the tables from a database, or moves the metadata file of an earlier
+/// configuration into the database while that is empty.
+///
+/// # Errors
+///
+/// Returns an error when the database fails or the file cannot be used. An
+/// empty database is still empty after an unusable file.
+#[cfg(feature = "rocksdb_store")]
+pub(crate) fn load_database_or_migrate_file<M>(
+    manager: &M,
+    database: &super::rocksdb_manager::RocksDbBrokerConfigManager,
+    load_database: impl FnOnce() -> Result<()>,
+    write_database: impl FnOnce() -> Result<()>,
+) -> std::result::Result<(), MetadataLoadError>
+where
+    M: ConfigManager + ?Sized,
+{
+    if !database.default_cf_is_empty().map_err(MetadataLoadError::Database)? {
+        return load_database().map_err(MetadataLoadError::Database);
+    }
+    match load_metadata_file(manager)? {
+        MetadataSource::Empty => Ok(()),
+        MetadataSource::Primary | MetadataSource::Backup => write_database().map_err(MetadataLoadError::Database),
+    }
 }

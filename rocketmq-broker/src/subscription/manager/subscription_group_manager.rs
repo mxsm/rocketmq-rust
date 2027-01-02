@@ -22,7 +22,12 @@ use std::time::Duration;
 use std::time::Instant;
 
 use crate::config::broker_config::BrokerConfig;
+#[cfg(feature = "rocksdb_store")]
+use crate::config::config_manager::load_database_or_migrate_file;
+use crate::config::config_manager::load_metadata_file;
 use crate::config::config_manager::ConfigManager;
+use crate::config::config_manager::MetadataLoadError;
+use crate::config::config_manager::MetadataLoadState;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::attribute::attribute_util::AttributeUtil;
@@ -30,6 +35,7 @@ use rocketmq_model::common::attribute::subscription_group_attributes::Subscripti
 use rocketmq_model::common::mix_all::is_sys_consumer_group;
 use rocketmq_protocol::protocol::body::supervised_mutation::ExpectedState;
 use rocketmq_protocol::protocol::data_version_facade::DataVersionExt;
+use rocketmq_protocol::protocol::fastjson;
 use rocketmq_protocol::protocol::subscription::subscription_group_config::validate_subscription_group_configs;
 use rocketmq_protocol::protocol::subscription::subscription_group_config::validate_subscription_group_name;
 use rocketmq_protocol::protocol::subscription::subscription_group_config::SubscriptionGroupConfig;
@@ -142,6 +148,7 @@ pub(crate) struct SubscriptionGroupManager {
     #[cfg(feature = "rocksdb_store")]
     rocksdb_config_manager: Option<Arc<RocksDbBrokerConfigManager>>,
     metadata_io: Option<MetadataIoActor>,
+    load_state: MetadataLoadState,
 }
 
 #[derive(Clone)]
@@ -191,6 +198,7 @@ impl SubscriptionGroupManager {
             #[cfg(feature = "rocksdb_store")]
             rocksdb_config_manager: None,
             metadata_io: None,
+            load_state: MetadataLoadState::new("subscription_group"),
         };
         manager.init();
         manager
@@ -208,6 +216,10 @@ impl SubscriptionGroupManager {
             return;
         };
         if !self.supports_metadata_io_actor() {
+            return;
+        }
+        if let Err(error) = self.load_state.require_loaded() {
+            error!(%error, operation, "Failed to persist subscription group mutation");
             return;
         }
 
@@ -253,6 +265,7 @@ impl SubscriptionGroupManager {
             self.persist()?;
             return Ok(crate::broker::metadata_reconciliation::MetadataWriteConclusion::BlockingPersisted);
         }
+        self.load_state.require_loaded()?;
         let content = self.encode_pretty(true);
         if content.is_empty() {
             return Err(crate::broker_error::storage_write_failed(
@@ -296,6 +309,7 @@ impl SubscriptionGroupManager {
 
     #[cfg(feature = "rocksdb_store")]
     pub(crate) fn export_to_json(&self) -> crate::broker_error::BrokerResult<()> {
+        self.load_state.require_loaded()?;
         let json = self.encode_pretty(true);
         if json.is_empty() {
             return Ok(());
@@ -441,125 +455,41 @@ impl SubscriptionGroupManager {
     }
 
     #[cfg(feature = "rocksdb_store")]
-    fn load_from_rocksdb_or_migrate_from_file(&self) -> bool {
-        let Some(rocksdb_config_manager) = &self.rocksdb_config_manager else {
-            return false;
-        };
-        match rocksdb_config_manager.default_cf_is_empty() {
-            Ok(false) => self.load_from_rocksdb(),
-            Ok(true) => self.migrate_config_file_to_rocksdb(),
-            Err(error) => {
-                error!("check subscription group rocksdb config records failed: {}", error);
-                false
-            }
-        }
-    }
-
-    #[cfg(feature = "rocksdb_store")]
-    fn migrate_config_file_to_rocksdb(&self) -> bool {
-        if !self.config_file_or_backup_exists() {
-            return true;
-        }
-        if !self.load_from_config_file() {
-            return false;
-        }
-        if let Err(error) = self.persist_to_rocksdb() {
-            error!("migrate subscription group config file to rocksdb failed: {}", error);
-            return false;
-        }
-        true
-    }
-
-    #[cfg(feature = "rocksdb_store")]
-    fn config_file_or_backup_exists(&self) -> bool {
-        let file_name = self.config_file_path();
-        Path::new(&file_name).exists() || Path::new(format!("{file_name}.bak").as_str()).exists()
-    }
-
-    #[cfg(feature = "rocksdb_store")]
-    fn load_from_rocksdb(&self) -> bool {
-        let Some(rocksdb_config_manager) = &self.rocksdb_config_manager else {
-            return false;
-        };
-
-        match rocksdb_config_manager.load_data_version() {
-            Ok(Some(data_version)) => self.data_version.write().assign_new_one(&data_version),
-            Ok(None) => {}
-            Err(error) => {
-                error!("load subscription group rocksdb dataVersion failed: {}", error);
-                return false;
-            }
-        }
-
-        if !self.load_subscription_groups_from_rocksdb(rocksdb_config_manager) {
-            return false;
-        }
-        self.load_forbidden_from_rocksdb(rocksdb_config_manager)
-    }
-
-    #[cfg(feature = "rocksdb_store")]
-    fn load_subscription_groups_from_rocksdb(&self, rocksdb_config_manager: &RocksDbBrokerConfigManager) -> bool {
-        let records = match rocksdb_config_manager.load_data() {
-            Ok(records) => records,
-            Err(error) => {
-                error!("load subscription groups from rocksdb failed: {}", error);
-                return false;
-            }
-        };
-        for (key, body) in records {
-            let group_name = match String::from_utf8(key) {
-                Ok(value) => CheetahString::from_string(value),
-                Err(error) => {
-                    error!("decode subscription group key from rocksdb failed: {}", error);
-                    return false;
+    fn load_from_rocksdb(
+        &self,
+        rocksdb_config_manager: &RocksDbBrokerConfigManager,
+    ) -> crate::broker_error::BrokerResult<()> {
+        let data_version = rocksdb_config_manager.load_data_version()?;
+        let groups = rocksdb_config_manager
+            .load_data()?
+            .into_iter()
+            .map(|(key, body)| {
+                let (group_name, mut config) = decode_group_record::<SubscriptionGroupConfig>(key, &body)?;
+                if config.group_name().is_empty() {
+                    config.set_group_name(group_name.clone());
                 }
-            };
-            let mut config = match serde_json::from_slice::<SubscriptionGroupConfig>(&body) {
-                Ok(config) => config,
-                Err(error) => {
-                    error!("decode subscription group value from rocksdb failed: {}", error);
-                    return false;
-                }
-            };
-            if config.group_name().is_empty() {
-                config.set_group_name(group_name.clone());
-            }
-            self.subscription_group_table.insert(group_name, Arc::new(config));
-        }
-        true
-    }
+                Ok((group_name, Arc::new(config)))
+            })
+            .collect::<crate::broker_error::BrokerResult<Vec<_>>>()?;
+        let forbidden = rocksdb_config_manager
+            .load_cf_data("forbidden")?
+            .into_iter()
+            .map(|(key, body)| {
+                let (group_name, topics) = decode_group_record::<HashMap<CheetahString, i32>>(key, &body)?;
+                Ok((group_name, topics.into_iter().collect::<DashMap<_, _>>()))
+            })
+            .collect::<crate::broker_error::BrokerResult<Vec<_>>>()?;
 
-    #[cfg(feature = "rocksdb_store")]
-    fn load_forbidden_from_rocksdb(&self, rocksdb_config_manager: &RocksDbBrokerConfigManager) -> bool {
-        let records = match rocksdb_config_manager.load_cf_data("forbidden") {
-            Ok(records) => records,
-            Err(error) => {
-                error!("load subscription forbidden table from rocksdb failed: {}", error);
-                return false;
-            }
-        };
-        for (key, body) in records {
-            let group_name = match String::from_utf8(key) {
-                Ok(value) => CheetahString::from_string(value),
-                Err(error) => {
-                    error!("decode subscription forbidden key from rocksdb failed: {}", error);
-                    return false;
-                }
-            };
-            let topics = match serde_json::from_slice::<HashMap<CheetahString, i32>>(&body) {
-                Ok(topics) => topics,
-                Err(error) => {
-                    error!("decode subscription forbidden value from rocksdb failed: {}", error);
-                    return false;
-                }
-            };
-            let topic_map = DashMap::new();
-            for (topic, value) in topics {
-                topic_map.insert(topic, value);
-            }
-            self.forbidden_table.insert(group_name, topic_map);
+        if let Some(data_version) = data_version {
+            self.data_version.write().assign_new_one(&data_version);
         }
-        true
+        for (group_name, config) in groups {
+            self.subscription_group_table.insert(group_name, config);
+        }
+        for (group_name, topics) in forbidden {
+            self.forbidden_table.insert(group_name, topics);
+        }
+        Ok(())
     }
 
     #[cfg(feature = "rocksdb_store")]
@@ -612,40 +542,25 @@ impl SubscriptionGroupManager {
         let Some(rocksdb_config_manager) = &self.rocksdb_config_manager else {
             return Ok(());
         };
+        self.load_state.require_loaded()?;
         rocksdb_config_manager.delete(group_name)?;
         rocksdb_config_manager.delete_cf("forbidden", group_name)?;
         rocksdb_config_manager.set_kv_data_version(self.data_version.read().clone())?;
         self.flush_rocksdb_config_if_needed(rocksdb_config_manager)
     }
+}
 
-    fn load_from_config_file(&self) -> bool {
-        let file_name = self.config_file_path();
-        match file_utils::file_to_string(file_name.as_str()) {
-            Ok(content) if content.is_empty() => self.load_from_backup_config_file(file_name.as_str()),
-            Ok(content) => {
-                self.decode(&content);
-                info!("load Config file: {} -----OK", file_name);
-                true
-            }
-            Err(_) => self.load_from_backup_config_file(file_name.as_str()),
-        }
-    }
-
-    fn load_from_backup_config_file(&self, file_name: &str) -> bool {
-        let backup_file_name = format!("{file_name}.bak");
-        match file_utils::file_to_string(backup_file_name.as_str()) {
-            Ok(content) if !content.is_empty() => {
-                self.decode(&content);
-                info!("load Config file: {} -----OK", backup_file_name);
-                true
-            }
-            Ok(_) => true,
-            Err(error) => {
-                error!("load Config file: {} -----Failed: {:?}", backup_file_name, error);
-                false
-            }
-        }
-    }
+/// Decodes one database record whose key is a consumer group.
+#[cfg(feature = "rocksdb_store")]
+fn decode_group_record<T: serde::de::DeserializeOwned>(
+    key: Vec<u8>,
+    body: &[u8],
+) -> crate::broker_error::BrokerResult<(CheetahString, T)> {
+    let group_name = String::from_utf8(key)
+        .map_err(|error| crate::broker_error::serialization_failed("decode_subscription_group_key", "utf8", error))?;
+    let value = serde_json::from_slice(body)
+        .map_err(|error| crate::broker_error::serialization_failed("decode_subscription_group", "json", error))?;
+    Ok((CheetahString::from_string(group_name), value))
 }
 
 impl ConfigManager for SubscriptionGroupManager {
@@ -658,15 +573,26 @@ impl ConfigManager for SubscriptionGroupManager {
         true
     }
 
-    fn load(&self) -> bool {
+    fn load_state(&self) -> &MetadataLoadState {
+        &self.load_state
+    }
+
+    fn load_tables(&self) -> Result<(), MetadataLoadError> {
         #[cfg(feature = "rocksdb_store")]
-        if self.rocksdb_config_manager.is_some() {
-            return self.load_from_rocksdb_or_migrate_from_file();
+        if let Some(database) = &self.rocksdb_config_manager {
+            return load_database_or_migrate_file(
+                self,
+                database,
+                || self.load_from_rocksdb(database),
+                || self.persist_to_rocksdb(),
+            );
         }
-        self.load_from_config_file()
+        load_metadata_file(self)?;
+        Ok(())
     }
 
     fn persist(&self) -> crate::broker_error::BrokerResult<()> {
+        self.load_state.require_loaded()?;
         #[cfg(feature = "rocksdb_store")]
         if self.rocksdb_config_manager.is_some() {
             return self.persist_to_rocksdb();
@@ -720,12 +646,8 @@ impl ConfigManager for SubscriptionGroupManager {
         .expect("Failed to serialize subscription group config")
     }
 
-    fn decode(&self, json_string: &str) {
-        if json_string.is_empty() {
-            return;
-        }
-
-        let wrapper = serde_json::from_str::<SubscriptionGroupWrapperInner>(json_string).unwrap_or_default();
+    fn decode(&self, json_string: &str) -> serde_json::Result<()> {
+        let wrapper = fastjson::from_str::<SubscriptionGroupWrapperInner>(json_string)?;
 
         // Load subscription group table
         for (key, config) in wrapper.subscription_group_table {
@@ -761,6 +683,7 @@ impl ConfigManager for SubscriptionGroupManager {
 
         // Update data version
         self.data_version.write().assign_new_one(&wrapper.data_version);
+        Ok(())
     }
 }
 
@@ -1327,13 +1250,13 @@ fn supervised_group_configs_equal(left: &SubscriptionGroupConfig, right: &Subscr
         && left.consume_timeout_minute() == right.consume_timeout_minute()
 }
 
+/// The stored form of the tables. Java brokers omit empty and newer fields.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub(crate) struct SubscriptionGroupWrapperInner {
     //todo dashmap to concurrent safe
     subscription_group_table: HashMap<CheetahString, SubscriptionGroupConfig>,
     forbidden_table: HashMap<CheetahString, HashMap<CheetahString, i32>>,
-    #[serde(default)]
     slow_consumer_markers: HashMap<CheetahString, SlowConsumerDisableMarker>,
     data_version: DataVersion,
 }
@@ -1492,6 +1415,7 @@ mod tests {
         let topic = CheetahString::from_static_str("TopicA");
         let mut config = SubscriptionGroupConfig::new(group.clone());
 
+        manager.load().unwrap();
         manager.update_subscription_group_config(&mut config);
         manager.set_forbidden(&group, &topic, 3);
         drop(manager);
@@ -1506,7 +1430,7 @@ mod tests {
             None,
         );
 
-        assert!(restarted.load());
+        restarted.load().unwrap();
         assert!(restarted.get_group_config(group.as_str()).is_some());
         assert!(restarted.get_forbidden(&group, &topic, 3));
     }
@@ -1548,6 +1472,7 @@ mod tests {
         let topic = CheetahString::from_static_str("TopicA");
         let mut config = SubscriptionGroupConfig::new(group.clone());
 
+        manager.load().unwrap();
         manager.update_subscription_group_config(&mut config);
         manager.set_forbidden(&group, &topic, 3);
         manager.delete_subscription_group_config(group.as_str());
@@ -1563,7 +1488,7 @@ mod tests {
             None,
         );
 
-        assert!(restarted.load());
+        restarted.load().unwrap();
         assert!(restarted.get_group_config(group.as_str()).is_none());
         assert!(!restarted.get_forbidden(&group, &topic, 3));
     }
@@ -1642,7 +1567,7 @@ mod tests {
 
         let encoded = manager.encode_pretty(false);
         let restored = SubscriptionGroupManager::new(manager_config, StateMachineVersionView::default(), None);
-        restored.decode(&encoded);
+        restored.decode(&encoded).unwrap();
         assert_eq!(restored.slow_consumer_marker(&group), Some(marker));
 
         let mut enabled = restored.get_group_config(group.as_str()).unwrap().as_ref().clone();
@@ -1871,6 +1796,7 @@ mod tests {
         };
         let manager_config = SubscriptionGroupManagerConfig::from_configs(&broker_config, &message_store_config);
         let manager = SubscriptionGroupManager::new(manager_config.clone(), StateMachineVersionView::default(), None);
+        manager.load().unwrap();
         manager.persist().expect("persist clean baseline");
         let group = CheetahString::from_static_str("DIRTY_STATE_CAS_GROUP");
         let created = expect_applied(
@@ -1904,7 +1830,7 @@ mod tests {
         assert_eq!(manager.data_version.read().counter(), created.data_version.counter());
 
         let restarted = SubscriptionGroupManager::new(manager_config, StateMachineVersionView::default(), None);
-        assert!(restarted.load());
+        restarted.load().unwrap();
         assert!(!restarted.group_exists(group.as_str()));
     }
 

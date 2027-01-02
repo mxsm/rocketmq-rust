@@ -18,12 +18,18 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use crate::config::config_manager::ConfigManager;
+use crate::config::config_manager::MetadataLoadState;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
+use rocketmq_protocol::protocol::fastjson;
 use rocketmq_protocol::protocol::subscription::subscription_group_config::SubscriptionGroupConfig;
 use rocketmq_runtime::common::time_utils::current_millis;
+use serde::de::IgnoredAny;
+use serde::de::MapAccess;
+use serde::de::Visitor;
 use serde::Deserialize;
+use serde::Deserializer;
 use serde::Serialize;
 use tracing::error;
 use tracing::info;
@@ -43,6 +49,7 @@ type SubscriptionGroupTable = Arc<DashMap<CheetahString, Arc<SubscriptionGroupCo
 
 pub(crate) struct ConsumerOrderInfoManager {
     pub(crate) consumer_order_info_wrapper: parking_lot::Mutex<ConsumerOrderInfoWrapper>,
+    load_state: MetadataLoadState,
     store_path_root_dir: CheetahString,
     topic_config_manager: Arc<TopicConfigManager>,
     subscription_group_table: SubscriptionGroupTable,
@@ -57,6 +64,7 @@ impl ConsumerOrderInfoManager {
     ) -> Self {
         Self {
             consumer_order_info_wrapper: parking_lot::Mutex::new(ConsumerOrderInfoWrapper::default()),
+            load_state: MetadataLoadState::new("consumer_order_info"),
             store_path_root_dir,
             topic_config_manager,
             subscription_group_table,
@@ -66,6 +74,10 @@ impl ConsumerOrderInfoManager {
 }
 
 impl ConfigManager for ConsumerOrderInfoManager {
+    fn load_state(&self) -> &MetadataLoadState {
+        &self.load_state
+    }
+
     fn config_file_path(&self) -> String {
         get_consumer_order_info_path(self.store_path_root_dir.as_str())
     }
@@ -85,16 +97,8 @@ impl ConfigManager for ConsumerOrderInfoManager {
         })
     }
 
-    fn decode(&self, json_string: &str) {
-        if json_string.is_empty() {
-            return;
-        }
-        let wrapper = serde_json::from_str::<ConsumerOrderInfoWrapper>(json_string)
-            .or_else(|_| {
-                serde_json::from_str::<HashMap<CheetahString, HashMap<i32, OrderInfo>>>(json_string)
-                    .map(|table| ConsumerOrderInfoWrapper { table })
-            })
-            .unwrap_or_default();
+    fn decode(&self, json_string: &str) -> serde_json::Result<()> {
+        let wrapper = fastjson::from_str::<ConsumerOrderInfoWrapper>(json_string)?;
         if !wrapper.table.is_empty() {
             for (key, queues) in &wrapper.table {
                 let Some((topic, group)) = key.split_once(TOPIC_GROUP_SEPARATOR) else {
@@ -106,6 +110,7 @@ impl ConfigManager for ConsumerOrderInfoManager {
             }
             self.consumer_order_info_wrapper.lock().table.clone_from(&wrapper.table);
         }
+        Ok(())
     }
 }
 
@@ -417,12 +422,46 @@ fn order_queue(topic: &CheetahString, group: &CheetahString, queue_id: i32) -> O
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize, Clone)]
+#[derive(Debug, Default, Serialize, Clone)]
 pub(crate) struct ConsumerOrderInfoWrapper {
     table: HashMap<CheetahString /* topic@group */, HashMap<i32, OrderInfo>>,
 }
 
+/// Reads the table from the `table` field, or from the whole object as earlier versions wrote it.
+/// Other fields are ignored: a key of the table always holds the separator of topic and group.
+impl<'de> Deserialize<'de> for ConsumerOrderInfoWrapper {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TableVisitor;
+
+        impl<'de> Visitor<'de> for TableVisitor {
+            type Value = ConsumerOrderInfoWrapper;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("consumer order information")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut table = HashMap::new();
+                while let Some(key) = map.next_key::<CheetahString>()? {
+                    if key == "table" {
+                        table.extend(map.next_value::<Option<HashMap<_, _>>>()?.unwrap_or_default());
+                    } else if key.contains(TOPIC_GROUP_SEPARATOR) {
+                        table.insert(key, map.next_value()?);
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(ConsumerOrderInfoWrapper { table })
+            }
+        }
+
+        deserializer.deserialize_map(TableVisitor)
+    }
+}
+
+/// Java brokers omit the fields that hold no value.
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
+#[serde(default)]
 pub(crate) struct OrderInfo {
     #[serde(rename = "popTime")]
     pub(crate) pop_time: u64,
@@ -875,7 +914,7 @@ mod tests {
         assert!(persisted_order.get("0").is_none());
 
         let (restored, _, _) = test_manager();
-        restored.decode(&encoded);
+        restored.decode(&encoded).unwrap();
         assert!(restored.check_block(&CheetahString::from_static_str("attempt-2"), &topic, &group, 0, 30_000,));
         assert_eq!(restored.commit_and_next(&topic, &group, 0, 10, pop_time), 11);
     }
@@ -912,7 +951,7 @@ mod tests {
         // A Broker that starts again still knows when the messages are visible.
         let (restored, _, _) = test_manager();
         let stored = serde_json::to_string(&*manager.consumer_order_info_wrapper.lock()).unwrap();
-        restored.decode(&stored);
+        restored.decode(&stored).unwrap();
         assert_eq!(planned(&restored), planned(&manager));
 
         assert_eq!(manager.commit_and_next(&topic, &group, 0, 10, pop_time), 11);
@@ -948,7 +987,9 @@ mod tests {
             )]),
         )]);
 
-        manager.decode(&serde_json::to_string(&table).expect("serialize legacy table"));
+        manager
+            .decode(&serde_json::to_string(&table).expect("serialize legacy table"))
+            .unwrap();
 
         assert_eq!(manager.commit_and_next(&topic, &group, 0, 10, pop_time), 11);
     }

@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 
-use rocketmq_protocol::protocol::body::delay_offset_body::DelayOffsetBody;
+use rocketmq_protocol::protocol::fastjson;
 use rocketmq_protocol::protocol::DataVersion;
 use serde::Deserialize;
 use serde::Serialize;
@@ -28,9 +28,12 @@ pub struct DelayOffsetSerializeWrapper {
 
 impl DelayOffsetSerializeWrapper {
     /// Decodes a delay offset table whose levels may be unquoted keys, as a Java Broker writes them.
-    pub fn decode_table(json: &str) -> rocketmq_error::Result<Self> {
-        let body = DelayOffsetBody::decode(json.as_bytes())?;
-        Ok(Self::new(body.offset_table, body.data_version))
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the JSON decoder, with its line and column.
+    pub fn decode_table(json: &str) -> serde_json::Result<Self> {
+        fastjson::from_str(json)
     }
 
     pub fn offset_table(&self) -> Option<&HashMap<i32, i64>> {

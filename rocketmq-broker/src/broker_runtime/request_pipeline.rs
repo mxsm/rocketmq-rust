@@ -382,7 +382,7 @@ impl BrokerRuntime {
         let query_assignment_processor = Arc::new(
             QueryAssignmentProcessor::new_with_metadata_io_and_factory(
                 self.composition.state.broker_config_arc(),
-                self.composition.state.message_store_config_arc(),
+                self.composition.state.message_request_mode_manager.clone(),
                 self.composition.state.topic_route_info_manager().clone(),
                 self.composition.state.consumer_manager().assignment_view(),
                 self.composition

@@ -319,6 +319,9 @@ impl BrokerRuntime {
             slave_synchronize.release_runtime_capabilities();
         }
 
+        // Every metadata writer of the shutdown runs after this point.
+        self.log_metadata_left_unsaved();
+
         // Scheduled delivery must drain and persist its final coherent offset snapshot while the
         // message store is still available. Detach the service only after that owned shutdown
         // completes so in-flight delivery cannot observe a missing runtime slot.
@@ -1043,12 +1046,7 @@ impl BrokerRuntime {
         self.lifecycle
             .startup_journal
             .complete(BrokerComponent::BrokerStorePort);
-        if !self.recover_initialize_service().await {
-            return Err(BrokerStartupError::initialization(
-                "broker_services",
-                "service recovery or security initialization returned an unsuccessful status".to_owned(),
-            ));
-        }
+        self.recover_initialize_service().await?;
         self.lifecycle.startup_journal.complete(BrokerComponent::Security);
         Ok(())
     }

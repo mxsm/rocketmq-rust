@@ -218,6 +218,7 @@ mod tests {
                 ..Default::default()
             });
             let manager = TopicConfigManager::new(&broker, &MessageStoreConfig::default(), true, None);
+            manager.load().unwrap();
             let coordinator = Arc::new(TopicConfigCoordinator::new(
                 Arc::new(manager),
                 runtime.service_context("topic-config"),
@@ -226,6 +227,7 @@ mod tests {
                 broker,
                 runtime.service_context("topic-mapping"),
             ));
+            mappings.load().unwrap();
             let store = TopicReplicaStore::new(&coordinator, &mappings);
             Self {
                 runtime,
@@ -301,8 +303,6 @@ mod tests {
 
         // Reload before shutdown can persist an extra copy of the topic table.
         let restarted = Fixture::new(&dir);
-        assert!(restarted.coordinator.load().await.unwrap());
-        assert!(restarted.mappings.load());
         restarted.assert_snapshot(&current);
         restarted.shutdown().await;
         fixture.shutdown().await;

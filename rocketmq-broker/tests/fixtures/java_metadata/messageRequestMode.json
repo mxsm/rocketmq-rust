@@ -1,0 +1,12 @@
+{
+	"messageRequestModeMap":{
+		"OrderPaid":{
+			"GID_billing":{
+				"consumerGroup":"GID_billing",
+				"mode":"POP",
+				"popShareQueueNum":2,
+				"topic":"OrderPaid"
+			}
+		}
+	}
+}
