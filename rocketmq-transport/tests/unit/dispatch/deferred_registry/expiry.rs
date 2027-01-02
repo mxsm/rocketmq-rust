@@ -68,11 +68,14 @@ where
     DeferredParts::new(responder, permit)
 }
 
-fn expect_registered<R>(outcome: DeferredRegistrationResult<R>, context: &str) -> crate::dispatch::DeferredRegistration
+fn expect_registered<R>(
+    registration_result: DeferredRegistrationResult<R>,
+    context: &str,
+) -> crate::dispatch::DeferredRegistration
 where
     R: Send + 'static,
 {
-    match outcome {
+    match registration_result {
         DeferredRegistrationResult::Registered(registration) => registration,
         DeferredRegistrationResult::DuplicateRequest(_) => panic!("{context}: duplicate request"),
         DeferredRegistrationResult::IdentityExhausted(_) => panic!("{context}: identity exhausted"),
