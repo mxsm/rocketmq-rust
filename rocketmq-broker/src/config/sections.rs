@@ -972,7 +972,7 @@ mod tests {
             broker.enable_controller_mode = controller;
             broker.authentication_enabled = authentication;
             broker.authorization_enabled = authorization;
-            let error = validate_security(&broker).err().expect("invalid sync configuration");
+            let error = validate_security(&broker).expect_err("invalid sync configuration");
             assert!(error.to_string().contains("broker.authMetadataSyncEnabled"));
         }
         broker.authorization_enabled = true;
