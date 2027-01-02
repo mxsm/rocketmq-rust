@@ -174,12 +174,10 @@ where
         let control = request.control().clone();
         let opaque = request.original_identity().original_opaque();
         normalize_born_time(request.command_mut());
-        let Ok(header) = request
+        let header = request
             .command()
             .decode_command_custom_header::<PopMessageRequestHeader>()
-        else {
-            return self.invalid_reply(opaque);
-        };
+            .map_err(crate::broker_error::invalid_argument_source)?;
         let target = header
             .topic_request_header
             .as_ref()
@@ -251,9 +249,7 @@ where
         let opaque = request.opaque();
         let request_header = match request.decode_command_custom_header::<PopMessageRequestHeader>() {
             Ok(header) => header,
-            Err(_) => {
-                return self.initial_invalid_reply(opaque);
-            }
+            Err(error) => return Err(crate::broker_error::invalid_argument_source(error)),
         };
         let policy = self.context.policy.snapshot();
         let retry_policy = self.retry_policy_for_group(&request_header.consumer_group);

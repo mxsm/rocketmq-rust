@@ -283,13 +283,9 @@ impl<MS: BrokerStorePort> LiteSubscriptionCtlProcessor<MS> {
         &self,
         request: &mut RemotingRequest,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
-        let original_opaque = request.original_identity().original_opaque();
-        let command_factory = self.context.command_factory;
         let result = self.process_command(request.command_mut()).await;
         crate::processor::response_assembly::immediate_outcome_from_command_result(
-            &command_factory,
             result,
-            original_opaque,
             "LiteSubscriptionCtlProcessor command dispatch completed without a response",
         )
     }

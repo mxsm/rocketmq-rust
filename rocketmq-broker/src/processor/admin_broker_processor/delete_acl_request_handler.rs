@@ -14,7 +14,6 @@
 
 use std::sync::Arc;
 
-use rocketmq_error::SharedError;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::header::delete_acl_request_header::DeleteAclRequestHeader;
@@ -48,8 +47,7 @@ impl DeleteAclRequestHandler {
             ));
         }
 
-        match self
-            .auth_admin_service
+        self.auth_admin_service
             .delete_acl(
                 request_header.subject.as_str(),
                 request_header
@@ -58,14 +56,7 @@ impl DeleteAclRequestHandler {
                     .map(|policy_type| policy_type.as_str()),
                 request_header.resource.as_ref().map(|resource| resource.as_str()),
             )
-            .await
-        {
-            Ok(()) => Ok(Some(RemotingCommand::create_success_response_command())),
-            Err(error) => Ok(Some(map_error_response(response, error))),
-        }
+            .await?;
+        Ok(Some(RemotingCommand::create_success_response_command()))
     }
-}
-
-fn map_error_response(response: RemotingCommand, error: SharedError) -> RemotingCommand {
-    super::map_auth_admin_error_response(response, error)
 }

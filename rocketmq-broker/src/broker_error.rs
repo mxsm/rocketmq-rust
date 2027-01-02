@@ -41,6 +41,7 @@ use rocketmq_error::CORE_SERIALIZATION_FAILED;
 use rocketmq_error::CORE_SERVICE_FAILED;
 use rocketmq_error::PROTOCOL_BODY_INVALID;
 use rocketmq_error::PROTOCOL_HEADER_INVALID;
+use rocketmq_error::PROTOCOL_REQUEST_UNSUPPORTED;
 use rocketmq_error::PROTOCOL_RESPONSE_FAILED;
 use rocketmq_error::ROUTE_TOPIC_INCONSISTENT;
 use rocketmq_error::STORAGE_CAPACITY_EXHAUSTED;
@@ -57,18 +58,22 @@ pub(crate) fn from_shared(source: SharedError) -> SharedError {
     source
 }
 
+#[track_caller]
 pub(crate) fn from_canonical(error: Error) -> SharedError {
     shared(error)
 }
 
+#[track_caller]
 pub(crate) fn auth_service_error(error: AuthServiceError) -> SharedError {
     shared(Error::from(error))
 }
 
+#[track_caller]
 pub(crate) fn client_not_started() -> SharedError {
     shared(Error::new(&CLIENT_LIFECYCLE_NOT_STARTED))
 }
 
+#[track_caller]
 pub(crate) fn client_invalid_state(expected: &'static str, actual: impl AsRef<str>) -> SharedError {
     shared(
         Error::new(&CLIENT_LIFECYCLE_INVALID_STATE).with_context(
@@ -79,6 +84,7 @@ pub(crate) fn client_invalid_state(expected: &'static str, actual: impl AsRef<st
     )
 }
 
+#[track_caller]
 pub(crate) fn invalid_argument(_message: impl Into<String>) -> SharedError {
     shared(
         Error::new(&CORE_ARGUMENT_INVALID)
@@ -86,6 +92,7 @@ pub(crate) fn invalid_argument(_message: impl Into<String>) -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn invalid_argument_source(source: impl StdError + Send + Sync + 'static) -> SharedError {
     shared(
         Error::caused_by(&CORE_ARGUMENT_INVALID, source)
@@ -93,6 +100,7 @@ pub(crate) fn invalid_argument_source(source: impl StdError + Send + Sync + 'sta
     )
 }
 
+#[track_caller]
 pub(crate) fn internal(operation: &'static str, source: impl StdError + Send + Sync + 'static) -> SharedError {
     shared(
         Error::caused_by(&CORE_INTERNAL_FAILURE, source).with_context(
@@ -103,6 +111,7 @@ pub(crate) fn internal(operation: &'static str, source: impl StdError + Send + S
     )
 }
 
+#[track_caller]
 pub(crate) fn invariant_violated(_invariant: &'static str) -> SharedError {
     shared(
         Error::new(&CORE_INTERNAL_FAILURE)
@@ -110,6 +119,7 @@ pub(crate) fn invariant_violated(_invariant: &'static str) -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn configuration_invalid(key: &'static str) -> SharedError {
     shared(
         Error::new(&CORE_CONFIGURATION_INVALID).with_context(
@@ -121,6 +131,7 @@ pub(crate) fn configuration_invalid(key: &'static str) -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn configuration_invalid_source(
     key: &'static str,
     source: impl StdError + Send + Sync + 'static,
@@ -135,6 +146,7 @@ pub(crate) fn configuration_invalid_source(
     )
 }
 
+#[track_caller]
 pub(crate) fn io(source: std::io::Error) -> SharedError {
     shared(
         Error::caused_by(&CORE_IO_FAILED, source).with_context(
@@ -145,6 +157,7 @@ pub(crate) fn io(source: std::io::Error) -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn timeout(operation: &'static str, timeout_ms: u64) -> SharedError {
     shared(
         Error::new(&CORE_OPERATION_TIMED_OUT).with_context(
@@ -155,6 +168,7 @@ pub(crate) fn timeout(operation: &'static str, timeout_ms: u64) -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn service_failed(operation: &'static str) -> SharedError {
     shared(
         Error::new(&CORE_SERVICE_FAILED)
@@ -162,6 +176,7 @@ pub(crate) fn service_failed(operation: &'static str) -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn not_initialized(component: impl AsRef<str>) -> SharedError {
     shared(
         Error::new(&CORE_LIFECYCLE_NOT_INITIALIZED).with_context(
@@ -172,6 +187,7 @@ pub(crate) fn not_initialized(component: impl AsRef<str>) -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn not_initialized_source(
     component: impl AsRef<str>,
     source: impl StdError + Send + Sync + 'static,
@@ -185,6 +201,7 @@ pub(crate) fn not_initialized_source(
     )
 }
 
+#[track_caller]
 pub(crate) fn serialization_failed(
     operation: &'static str,
     format: &'static str,
@@ -200,6 +217,7 @@ pub(crate) fn serialization_failed(
     )
 }
 
+#[track_caller]
 pub(crate) fn serialization_failure(operation: &'static str, format: impl AsRef<str>) -> SharedError {
     shared(
         Error::new(&CORE_SERIALIZATION_FAILED).with_context(
@@ -211,6 +229,7 @@ pub(crate) fn serialization_failure(operation: &'static str, format: impl AsRef<
     )
 }
 
+#[track_caller]
 pub(crate) fn request_body_invalid(operation: &'static str, _reason: impl Into<String>) -> SharedError {
     shared(
         Error::new(&PROTOCOL_BODY_INVALID).with_context(
@@ -221,6 +240,7 @@ pub(crate) fn request_body_invalid(operation: &'static str, _reason: impl Into<S
     )
 }
 
+#[track_caller]
 pub(crate) fn request_body_source(
     operation: &'static str,
     source: impl StdError + Send + Sync + 'static,
@@ -234,6 +254,13 @@ pub(crate) fn request_body_source(
     )
 }
 
+/// A request code that no processor of this Broker handles.
+#[track_caller]
+pub(crate) fn request_unsupported() -> SharedError {
+    shared(Error::new(&PROTOCOL_REQUEST_UNSUPPORTED))
+}
+
+#[track_caller]
 pub(crate) fn request_header_error(_message: impl Into<String>) -> SharedError {
     shared(
         Error::new(&PROTOCOL_HEADER_INVALID)
@@ -241,6 +268,7 @@ pub(crate) fn request_header_error(_message: impl Into<String>) -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn request_header_source(
     operation: &'static str,
     source: impl StdError + Send + Sync + 'static,
@@ -254,6 +282,7 @@ pub(crate) fn request_header_source(
     )
 }
 
+#[track_caller]
 pub(crate) fn response_process_failed(operation: &'static str, _reason: impl Into<String>) -> SharedError {
     shared(
         Error::new(&PROTOCOL_RESPONSE_FAILED).with_context(
@@ -264,6 +293,7 @@ pub(crate) fn response_process_failed(operation: &'static str, _reason: impl Int
     )
 }
 
+#[track_caller]
 pub(crate) fn response_process_source(
     operation: &'static str,
     source: impl StdError + Send + Sync + 'static,
@@ -277,10 +307,12 @@ pub(crate) fn response_process_source(
     )
 }
 
+#[track_caller]
 pub(crate) fn broker_operation_failed(operation: &'static str, code: i32, _message: impl Into<String>) -> SharedError {
     broker_operation_failed_with_address(operation, code, _message, None)
 }
 
+#[track_caller]
 pub(crate) fn broker_operation_failed_with_address(
     operation: &'static str,
     code: i32,
@@ -297,6 +329,7 @@ pub(crate) fn broker_operation_failed_with_address(
     shared(Error::new(&BROKER_OPERATION_FAILED).with_context(context))
 }
 
+#[track_caller]
 pub(crate) fn broker_operation_source(
     operation: &'static str,
     code: i32,
@@ -329,6 +362,7 @@ pub(crate) fn broker_response_code(error: &Error) -> Option<i32> {
         })
 }
 
+#[track_caller]
 pub(crate) fn broker_task_failed(task: &'static str, source: impl StdError + Send + Sync + 'static) -> SharedError {
     shared(
         Error::caused_by(&BROKER_TASK_FAILED, source).with_context(
@@ -340,12 +374,14 @@ pub(crate) fn broker_task_failed(task: &'static str, source: impl StdError + Sen
     )
 }
 
+#[track_caller]
 pub(crate) fn permission_denied(operation: impl AsRef<str>) -> SharedError {
     shared(
         Error::new(&AUTH_PERMISSION_DENIED).with_context(ErrorContext::new().with_text(fields::OPERATION, operation)),
     )
 }
 
+#[track_caller]
 pub(crate) fn authentication_failed(_reason: impl Into<String>) -> SharedError {
     shared(
         Error::new(&AUTH_CREDENTIALS_INVALID)
@@ -353,6 +389,7 @@ pub(crate) fn authentication_failed(_reason: impl Into<String>) -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn auth_configuration_invalid(key: &'static str, _reason: impl Into<String>) -> SharedError {
     shared(
         Error::new(&AUTH_CONFIGURATION_INVALID).with_context(
@@ -363,6 +400,7 @@ pub(crate) fn auth_configuration_invalid(key: &'static str, _reason: impl Into<S
     )
 }
 
+#[track_caller]
 pub(crate) fn auth_reload_failed(_path: impl Into<String>, _reason: impl Into<String>) -> SharedError {
     shared(
         Error::new(&AUTH_CONFIGURATION_RELOAD_FAILED).with_context(
@@ -373,10 +411,12 @@ pub(crate) fn auth_reload_failed(_path: impl Into<String>, _reason: impl Into<St
     )
 }
 
+#[track_caller]
 pub(crate) fn topic_not_found(topic: impl AsRef<str>) -> SharedError {
     shared(Error::new(&BROKER_TOPIC_NOT_FOUND).with_context(ErrorContext::new().with_text(fields::TOPIC, topic)))
 }
 
+#[track_caller]
 pub(crate) fn storage_read_failed() -> SharedError {
     shared(
         Error::new(&STORAGE_READ_FAILED).with_context(
@@ -387,6 +427,7 @@ pub(crate) fn storage_read_failed() -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn storage_read_source(source: impl StdError + Send + Sync + 'static) -> SharedError {
     shared(
         Error::caused_by(&STORAGE_READ_FAILED, source).with_context(
@@ -397,6 +438,7 @@ pub(crate) fn storage_read_source(source: impl StdError + Send + Sync + 'static)
     )
 }
 
+#[track_caller]
 pub(crate) fn storage_write_failed(_path: impl Into<String>, _reason: impl Into<String>) -> SharedError {
     shared(
         Error::new(&STORAGE_WRITE_FAILED).with_context(
@@ -407,6 +449,7 @@ pub(crate) fn storage_write_failed(_path: impl Into<String>, _reason: impl Into<
     )
 }
 
+#[track_caller]
 pub(crate) fn storage_write_source(source: impl StdError + Send + Sync + 'static) -> SharedError {
     shared(
         Error::caused_by(&STORAGE_WRITE_FAILED, source).with_context(
@@ -417,6 +460,7 @@ pub(crate) fn storage_write_source(source: impl StdError + Send + Sync + 'static
     )
 }
 
+#[track_caller]
 pub(crate) fn storage_exhausted() -> SharedError {
     shared(
         Error::new(&STORAGE_CAPACITY_EXHAUSTED).with_context(
@@ -427,6 +471,7 @@ pub(crate) fn storage_exhausted() -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn route_inconsistent(topic: impl AsRef<str>) -> SharedError {
     shared(
         Error::new(&ROUTE_TOPIC_INCONSISTENT).with_context(

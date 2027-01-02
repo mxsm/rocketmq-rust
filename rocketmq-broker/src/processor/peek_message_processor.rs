@@ -21,7 +21,6 @@ use crate::config::broker_config::BrokerConfig;
 use bytes::Bytes;
 use bytes::BytesMut;
 use cheetah_string::CheetahString;
-use rocketmq_error::PublicErrorView;
 use rocketmq_model::common::constant::PermName;
 use rocketmq_model::common::key_builder::KeyBuilder;
 use rocketmq_model::common::FAQUrl;
@@ -35,8 +34,6 @@ use rocketmq_store::BrokerReadWriteStore;
 use rocketmq_store::BrokerStatsManager;
 use rocketmq_store::GetMessageResult;
 use rocketmq_store::GetMessageStatus;
-use rocketmq_transport::api::error_response as remoting_error_response;
-use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestOrigin;
 use rocketmq_transport::api::RequestProcessor;
@@ -212,14 +209,10 @@ impl<MS: BrokerReadWriteStore> PeekMessageProcessor<MS> {
         &self,
         request: &mut RemotingRequest,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
-        let original_opaque = request.original_identity().original_opaque();
-        let command_factory = self.context.command_factory;
         let request_source = request_origin_label(request.origin());
         let result = self.process_command(request.command_mut(), &request_source).await;
         crate::processor::response_assembly::immediate_outcome_from_command_result(
-            &command_factory,
             result,
-            original_opaque,
             "PeekMessageProcessor command dispatch completed without a response",
         )
     }
@@ -249,22 +242,8 @@ impl<MS: BrokerReadWriteStore> PeekMessageProcessor<MS> {
             .set_opaque(request.opaque());
 
         // Decode request header
-        let request_header = match request.decode_command_custom_header::<PeekMessageRequestHeader>() {
-            Ok(header) => header,
-            Err(e) => {
-                error!(
-                    "Failed to decode PeekMessageRequestHeader: {:?}, channel: {}",
-                    e, request_source
-                );
-                return Ok(Some(remoting_error_response(
-                    PublicErrorView::descriptor_only(&rocketmq_error::PROTOCOL_HEADER_INVALID),
-                    RemotingErrorTarget::Reply {
-                        factory: &self.context.command_factory,
-                        opaque: request.opaque(),
-                    },
-                )));
-            }
-        };
+        let request_header =
+            request.decode_required_header::<PeekMessageRequestHeader>("decode peek-message request header")?;
 
         if !PermName::is_readable(self.context.policy.broker_permission.get()) {
             let response = response.set_code(ResponseCode::NoPermission).set_remark(format!(

@@ -15,8 +15,6 @@
 use std::net::SocketAddr;
 
 use rand::RngExt;
-use rocketmq_error::PublicErrorView;
-use rocketmq_error::SharedError;
 use rocketmq_error::AUTH_PERMISSION_DENIED;
 use rocketmq_error::CORE_ARGUMENT_INVALID;
 use rocketmq_model::common::constant::PermName;
@@ -25,8 +23,6 @@ use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::header::notification_request_header::NotificationRequestHeader;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_store::BrokerReadWriteStore;
-use rocketmq_transport::api::error_response as remoting_error_response;
-use rocketmq_transport::api::RemotingErrorTarget;
 use tracing::error;
 use tracing::warn;
 
@@ -195,17 +191,5 @@ where
             has_msg,
             filter_contract,
         }))
-    }
-
-    pub(super) fn notification_error_response(&self, error: &SharedError, opaque: i32) -> RemotingCommand {
-        let view = error
-            .public_view()
-            .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-        let response = self
-            .context
-            .command_factory
-            .create_java_default_error_response_command()
-            .set_opaque(opaque);
-        remoting_error_response(view, RemotingErrorTarget::Existing(response))
     }
 }

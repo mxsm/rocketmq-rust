@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use crate::auth::auth_admin_service::AuthAdminService;
-use rocketmq_error::SharedError;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::protocol::header::list_users_request_header::ListUsersRequestHeader;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
@@ -36,23 +35,17 @@ impl ListUsersRequestHandler {
         request: &mut RemotingCommand,
     ) -> crate::broker_error::BrokerResult<Option<RemotingCommand>> {
         let request_header = request.decode_command_custom_header::<ListUsersRequestHeader>()?;
-        let response = RemotingCommand::create_java_default_error_response_command();
 
-        match self
+        let users = self
             .auth_admin_service
             .list_users(non_empty(request_header.filter.as_str()))
-            .await
-        {
-            Ok(users) => {
-                let success = RemotingCommand::create_success_response_command();
-                Ok(Some(if users.is_empty() {
-                    success
-                } else {
-                    success.set_body(users.encode()?)
-                }))
-            }
-            Err(error) => Ok(Some(map_error_response(response, error))),
-        }
+            .await?;
+        let success = RemotingCommand::create_success_response_command();
+        Ok(Some(if users.is_empty() {
+            success
+        } else {
+            success.set_body(users.encode()?)
+        }))
     }
 }
 
@@ -62,8 +55,4 @@ fn non_empty(value: &str) -> Option<&str> {
     } else {
         Some(value)
     }
-}
-
-fn map_error_response(response: RemotingCommand, error: SharedError) -> RemotingCommand {
-    super::map_auth_admin_error_response(response, error)
 }

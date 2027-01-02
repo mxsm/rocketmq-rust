@@ -3083,7 +3083,10 @@ async fn timer_message_store_returns_configured_store() {
 #[tokio::test]
 async fn initialize_message_store_reuses_store_owned_timer_message_store() {
     let temp_root = std::env::temp_dir().join(format!("rocketmq-rust-broker-runtime-timer-{}", current_millis()));
-    let broker_config = Arc::new(BrokerConfig::default());
+    let broker_config = Arc::new(BrokerConfig {
+        store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
+        ..BrokerConfig::default()
+    });
     let message_store_config = Arc::new(MessageStoreConfig {
         store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
         ..MessageStoreConfig::default()
@@ -3115,7 +3118,10 @@ async fn initialize_message_store_reuses_store_owned_timer_message_store() {
 #[tokio::test]
 async fn escape_bridge_provider_does_not_retain_message_store_root() {
     let temp_root = std::env::temp_dir().join(format!("rocketmq-rust-broker-fast-failure-{}", current_millis()));
-    let broker_config = Arc::new(BrokerConfig::default());
+    let broker_config = Arc::new(BrokerConfig {
+        store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
+        ..BrokerConfig::default()
+    });
     let message_store_config = Arc::new(MessageStoreConfig {
         store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
         ..MessageStoreConfig::default()
@@ -3175,7 +3181,10 @@ async fn escape_bridge_provider_does_not_retain_message_store_root() {
 #[tokio::test]
 async fn broker_shutdown_waits_for_admitted_store_reads_before_lifecycle_access() {
     let temp_root = std::env::temp_dir().join(format!("rocketmq-rust-broker-store-exclusive-{}", current_millis()));
-    let broker_config = Arc::new(BrokerConfig::default());
+    let broker_config = Arc::new(BrokerConfig {
+        store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
+        ..BrokerConfig::default()
+    });
     let message_store_config = Arc::new(MessageStoreConfig {
         store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
         ..MessageStoreConfig::default()
@@ -3219,7 +3228,10 @@ async fn broker_shutdown_waits_for_admitted_store_reads_before_lifecycle_access(
 #[tokio::test]
 async fn shared_append_port_preserves_single_and_batch_receipts_without_retaining_store() {
     let temp_root = std::env::temp_dir().join(format!("rocketmq-rust-broker-shared-append-{}", current_millis()));
-    let broker_config = Arc::new(BrokerConfig::default());
+    let broker_config = Arc::new(BrokerConfig {
+        store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
+        ..BrokerConfig::default()
+    });
     let message_store_config = Arc::new(MessageStoreConfig {
         store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
         mapped_file_size_commit_log: TEST_COMMIT_LOG_FILE_SIZE,
@@ -3298,7 +3310,10 @@ async fn shared_append_port_preserves_single_and_batch_receipts_without_retainin
 #[tokio::test]
 async fn admin_runtime_does_not_retain_message_store_root() {
     let temp_root = std::env::temp_dir().join(format!("rocketmq-rust-broker-admin-owner-{}", current_millis()));
-    let broker_config = Arc::new(BrokerConfig::default());
+    let broker_config = Arc::new(BrokerConfig {
+        store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
+        ..BrokerConfig::default()
+    });
     let message_store_config = Arc::new(MessageStoreConfig {
         store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
         ..MessageStoreConfig::default()

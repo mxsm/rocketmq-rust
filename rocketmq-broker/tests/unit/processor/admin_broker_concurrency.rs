@@ -28,6 +28,7 @@ use rocketmq_auth::UserType;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::body::user_info::UserInfo;
+use rocketmq_protocol::protocol::header::create_topic_request_header::CreateTopicRequestHeader;
 use rocketmq_protocol::protocol::header::create_user_request_header::CreateUserRequestHeader;
 use rocketmq_protocol::protocol::header::get_user_request_headers::GetUserRequestHeader;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
@@ -58,6 +59,7 @@ use super::AdminBrokerProcessor;
 use crate::auth::auth_admin_service::AuthAdminService;
 use crate::broker_runtime::BrokerRuntime;
 use crate::config::broker_config::BrokerConfig;
+use crate::config::config_manager::ConfigManager;
 use crate::processor::dispatcher::BrokerProcessorType;
 use crate::transaction::queue::default_transactional_message_service::DefaultTransactionalMessageService;
 
@@ -154,6 +156,11 @@ impl AdminFixture {
             ..MessageStoreConfig::default()
         });
         let runtime = BrokerRuntime::new(broker_config, message_store_config);
+        runtime
+            .admin_runtime_for_test()
+            .topic_config_manager()
+            .load()
+            .expect("load the empty topic table");
         let provider_registry =
             ProviderRegistry::local(&AuthConfig::default()).expect("create in-memory auth registry");
         let auth_admin_service = Arc::new(AuthAdminService::with_provider_registry(provider_registry));
@@ -417,6 +424,115 @@ async fn original_code_mutation_body() {
             response_code: Some(ResponseCode::Success as i32),
         }]
     );
+
+    fixture.finish().await;
+}
+
+/// Collects what the transport logs about failed requests in this test process.
+///
+/// The transport runs a request on a task of its own, so a subscriber of the test thread would not
+/// see the line.
+#[derive(Clone, Default)]
+struct FailureLines(Arc<Mutex<Vec<String>>>);
+
+impl FailureLines {
+    fn of_process() -> &'static Self {
+        static LINES: std::sync::OnceLock<FailureLines> = std::sync::OnceLock::new();
+        LINES.get_or_init(|| {
+            let lines = FailureLines::default();
+            tracing::subscriber::set_global_default(lines.clone())
+                .expect("no other Broker unit test installs a process-wide subscriber");
+            lines
+        })
+    }
+}
+
+impl tracing::Subscriber for FailureLines {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target().ends_with("::failed_request")
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Text(String);
+        impl tracing::field::Visit for Text {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.push_str(&format!("{}={value:?} ", field.name()));
+            }
+        }
+        let mut text = Text(String::new());
+        event.record(&mut text);
+        self.0.lock().push(text.0);
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[test]
+fn a_failed_topic_update_writes_one_line_with_its_cause() {
+    run_admin_test("admin-failed-topic-update", |owner| {
+        owner.block_on(failed_topic_update_body());
+    });
+}
+
+async fn failed_topic_update_body() {
+    const SECRET: &str = "body-that-no-log-may-show";
+
+    crate::register_error_recognizers();
+    let lines = FailureLines::of_process();
+    let fixture = AdminFixture::new(None);
+    // A directory with the name of the file: no write can replace it.
+    let topics = crate::broker_path_config_helper::get_topic_config_path(&fixture.temp_root.to_string_lossy());
+    std::fs::create_dir_all(std::path::Path::new(&topics).join("occupied")).expect("block the topic file");
+
+    let mut request = RemotingCommand::create_request_command(
+        RequestCode::UpdateAndCreateTopic,
+        CreateTopicRequestHeader {
+            topic: CheetahString::from_static_str("UnwritableTopic"),
+            default_topic: CheetahString::from_static_str("TBW102"),
+            read_queue_nums: 4,
+            write_queue_nums: 4,
+            perm: 6,
+            topic_filter_type: CheetahString::from_static_str("SINGLE_TAG"),
+            topic_sys_flag: None,
+            order: false,
+            attributes: None,
+            force: None,
+            topic_request_header: None,
+        },
+    )
+    .set_body(SECRET.as_bytes().to_vec());
+    request.make_custom_header_to_net();
+
+    let outcome = Box::pin(fixture.harness().dispatch(None, request))
+        .await
+        .expect("the Broker answers the failed update");
+
+    let EmbeddedDispatchResult::Reply(plan) = outcome else {
+        panic!("a failed topic update must be answered")
+    };
+    assert_ne!(ResponseCode::from(plan.response_code()), ResponseCode::Success);
+    let lines: Vec<_> = lines
+        .0
+        .lock()
+        .iter()
+        .filter(|line| line.contains("request=UpdateAndCreateTopic"))
+        .cloned()
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("topics.json"), "{lines:?}");
+    assert!(lines[0].contains("<- I/O error: "), "{lines:?}");
+    assert!(!lines[0].contains("unrecognized"), "{lines:?}");
+    assert!(!lines[0].contains(SECRET), "{lines:?}");
 
     fixture.finish().await;
 }

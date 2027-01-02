@@ -44,6 +44,7 @@ mod dispatch;
 mod error;
 mod error_helpers;
 mod error_response;
+mod failed_request;
 mod file_region;
 mod file_region_io;
 mod file_region_writer;

@@ -15,6 +15,7 @@
 //! Affine ownership of one deferred response.
 
 use std::fmt;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use tracing::Instrument;
@@ -34,6 +35,7 @@ use super::ResponseTransitionResult;
 use super::WriteProgress;
 use crate::admission::AdmissionClass;
 use crate::contract::TransportContractViolation;
+use crate::failed_request::RequestSummary;
 use crate::request_ordering::RequestOrdering;
 use crate::session_executor::DeferredResumeExecutor;
 use crate::session_view::SessionId;
@@ -179,6 +181,7 @@ impl DeferredResponseSeed {
         let state = Arc::new(ResponseState::observed(self.telemetry, original.original_code()));
         DeferredResponder {
             original,
+            peer: None,
             sink: Some(self.sink),
             state,
             session_id: self.session_id,
@@ -206,6 +209,7 @@ impl DeferredResponseSeed {
 #[must_use]
 pub struct DeferredResponder {
     original: OriginalRequestIdentity,
+    peer: Option<SocketAddr>,
     sink: Option<ResponseSink>,
     state: Arc<ResponseState>,
     session_id: SessionId,
@@ -217,6 +221,16 @@ pub struct DeferredResponder {
 }
 
 impl DeferredResponder {
+    /// Keeps the address of the client for the log of a failed resume.
+    pub(crate) fn with_peer(mut self, peer: Option<SocketAddr>) -> Self {
+        self.peer = peer;
+        self
+    }
+
+    pub(crate) const fn request_summary(&self) -> RequestSummary {
+        RequestSummary::new(self.original.original_code(), self.peer, self.original.is_one_way())
+    }
+
     /// Returns the immutable process-local request identity.
     #[must_use]
     pub const fn request_id(&self) -> RequestId {

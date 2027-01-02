@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use rocketmq_auth::AuthRuntime;
 use rocketmq_auth::RemotingAuthContext;
+use rocketmq_error::Error;
 use rocketmq_error::PublicErrorView;
 use rocketmq_error::PROTOCOL_REQUEST_UNSUPPORTED;
 use rocketmq_protocol::code::request_code::RequestCode;
@@ -32,6 +33,7 @@ use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_store::BrokerStorePort;
 use rocketmq_transport::api::error_response;
+use rocketmq_transport::api::failed_request_response;
 use rocketmq_transport::api::IngressRequestView;
 use rocketmq_transport::api::RejectRequestDecision;
 use rocketmq_transport::api::RemotingErrorTarget;
@@ -39,6 +41,7 @@ use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RemotingResponse;
 use rocketmq_transport::api::RequestOrdering;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::RequestSummary;
 use rocketmq_transport::api::ResponseAction;
 use rocketmq_transport::api::ResponseObservation;
 use tracing::warn;
@@ -419,6 +422,7 @@ where
 {
     async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
         let original = request.original_identity();
+        let summary = RequestSummary::from(&*request);
         let request_code = original.original_code();
         let opaque = original.original_opaque();
         let code = RequestCode::from(request_code);
@@ -445,34 +449,14 @@ where
         };
         if let Some(reason) = denial {
             let error = crate::broker_error::authentication_failed(reason);
-            let context = error.context();
-            let view = PublicErrorView::try_new(error.descriptor(), context)
-                .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-            let response = error_response(
-                view,
-                RemotingErrorTarget::Reply {
-                    factory: &self.command_factory,
-                    opaque,
-                },
-            );
-            return BrokerResponseParts::from_command(response)?.into_response_action();
+            return self.failure_outcome(summary, opaque, &error);
         }
 
         if !is_privileged_maintenance_request(RequestCode::from(request_code)) {
             match &self.auth {
                 BrokerAuthState::Unconfigured => {
                     let error = crate::broker_error::authentication_failed("Broker authentication is not configured");
-                    let context = error.context();
-                    let view = PublicErrorView::try_new(error.descriptor(), context)
-                        .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-                    let response = error_response(
-                        view,
-                        RemotingErrorTarget::Reply {
-                            factory: &self.command_factory,
-                            opaque,
-                        },
-                    );
-                    return BrokerResponseParts::from_command(response)?.into_response_action();
+                    return self.failure_outcome(summary, opaque, &error);
                 }
                 BrokerAuthState::DisabledByValidatedConfig => {}
                 BrokerAuthState::Runtime(auth_runtime) => {
@@ -480,16 +464,7 @@ where
                         Ok(auth_context) => auth_context,
                         Err(error) => {
                             let error = crate::broker_error::auth_service_error(error);
-                            let view = PublicErrorView::try_new(error.descriptor(), error.context())
-                                .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-                            let response = error_response(
-                                view,
-                                RemotingErrorTarget::Reply {
-                                    factory: &self.command_factory,
-                                    opaque,
-                                },
-                            );
-                            return BrokerResponseParts::from_command(response)?.into_response_action();
+                            return self.failure_outcome(summary, opaque, &error);
                         }
                     };
                     if let Err(error) = auth_runtime
@@ -497,16 +472,7 @@ where
                         .await
                     {
                         let error = crate::broker_error::auth_service_error(error);
-                        let view = PublicErrorView::try_new(error.descriptor(), error.context())
-                            .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-                        let response = error_response(
-                            view,
-                            RemotingErrorTarget::Reply {
-                                factory: &self.command_factory,
-                                opaque,
-                            },
-                        );
-                        return BrokerResponseParts::from_command(response)?.into_response_action();
+                        return self.failure_outcome(summary, opaque, &error);
                     }
                     if let Some(sync) = &self.auth_sync {
                         if let Some(code) = Box::pin(sync.forward_if_follower(request, &auth_context, code)).await {
@@ -527,14 +493,7 @@ where
             None => match self.default_request_processor.as_ref() {
                 Some(processor) => (processor.as_ref().clone(), true),
                 None => {
-                    let response = error_response(
-                        PublicErrorView::descriptor_only(&PROTOCOL_REQUEST_UNSUPPORTED),
-                        RemotingErrorTarget::Reply {
-                            factory: &self.command_factory,
-                            opaque,
-                        },
-                    );
-                    return BrokerResponseParts::from_command(response)?.into_response_action();
+                    return self.failure_outcome(summary, opaque, &crate::broker_error::request_unsupported());
                 }
             },
         };
@@ -548,7 +507,13 @@ where
                 request,
             )
             .await;
-        map_request_header_error(&self.command_factory, result, opaque)
+        match result {
+            // The header was decoded for the Broker, so the Broker's own factory answers it.
+            Err(error) if error.descriptor() == &rocketmq_error::PROTOCOL_HEADER_INVALID => {
+                self.failure_outcome(summary, opaque, &error)
+            }
+            result => result,
+        }
     }
 
     fn reject_request(&self, code: i32) -> RejectRequestDecision {
@@ -585,6 +550,24 @@ impl<P> BrokerRequestProcessor<P>
 where
     P: RequestProcessor + Clone + Sync + 'static,
 {
+    /// Answers a request that failed and logs the cause.
+    fn failure_outcome(
+        &self,
+        request: RequestSummary,
+        opaque: i32,
+        error: &Error,
+    ) -> crate::broker_error::BrokerResult<ResponseAction> {
+        let response = failed_request_response(
+            request,
+            error,
+            RemotingErrorTarget::Reply {
+                factory: &self.command_factory,
+                opaque,
+            },
+        );
+        BrokerResponseParts::from_command(response)?.into_response_action()
+    }
+
     async fn process_with_optional_fast_failure(
         &self,
         queue_kind: Option<crate::latency::broker_fast_failure::FastFailureQueueKind>,
@@ -608,6 +591,7 @@ where
         };
 
         let opaque = request.original_identity().original_opaque();
+        let summary = RequestSummary::from(&*request);
         let metadata = fast_failure_dispatch::FastFailureRequestMetadata::from_command(request.command());
         let admission = match fast_failure_dispatch::try_admit(broker_fast_failure, queue_kind, metadata) {
             Ok(admission) => admission,
@@ -643,19 +627,7 @@ where
         run.finish();
         match result {
             Ok(outcome) => Ok(outcome),
-            Err(error) => {
-                let context = error.context();
-                let view = PublicErrorView::try_new(error.descriptor(), context)
-                    .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-                let response = error_response(
-                    view,
-                    RemotingErrorTarget::Reply {
-                        factory: &self.command_factory,
-                        opaque,
-                    },
-                );
-                BrokerResponseParts::from_command(response)?.into_response_action()
-            }
+            Err(error) => self.failure_outcome(summary, opaque, &error),
         }
     }
 }
@@ -683,29 +655,6 @@ struct SendOrderingRelease;
 impl Drop for SendOrderingRelease {
     fn drop(&mut self) {
         rocketmq_transport::api::release_request_ordering();
-    }
-}
-
-fn map_request_header_error(
-    command_factory: &RemotingCommandFactory,
-    result: crate::broker_error::BrokerResult<ResponseAction>,
-    opaque: i32,
-) -> crate::broker_error::BrokerResult<ResponseAction> {
-    match result {
-        Err(error) if error.descriptor() == &rocketmq_error::PROTOCOL_HEADER_INVALID => {
-            let context = error.context();
-            let view = PublicErrorView::try_new(error.descriptor(), context)
-                .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-            let response = error_response(
-                view,
-                RemotingErrorTarget::Reply {
-                    factory: command_factory,
-                    opaque,
-                },
-            );
-            BrokerResponseParts::from_command(response)?.into_response_action()
-        }
-        result => result,
     }
 }
 

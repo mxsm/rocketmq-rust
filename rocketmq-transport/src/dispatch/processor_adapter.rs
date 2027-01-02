@@ -17,7 +17,6 @@
 use std::future::Future;
 use std::net::SocketAddr;
 
-use rocketmq_error::PublicErrorView;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory;
 
@@ -31,6 +30,9 @@ use crate::base::pending_request_table::PendingRequestOwner;
 use crate::base::pending_request_table::PendingRequestTable;
 use crate::base::pending_request_table::PendingResponseDisposition;
 use crate::contract::TransportContractViolation;
+use crate::error_response::RemotingErrorTarget;
+use crate::failed_request::failed_request_response;
+use crate::failed_request::RequestSummary;
 use crate::hook_registry::HookSnapshot;
 use crate::remoting::inner::run_after_rpc_hooks;
 use crate::remoting::inner::run_before_rpc_hooks;
@@ -466,12 +468,10 @@ where
                     apply_after_hook(request, candidate, hook_snapshot, remote_address)?
                 }
                 Err(error) => {
-                    let context = error.context();
-                    let view = PublicErrorView::try_new(error.descriptor(), context)
-                        .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-                    let command = crate::error_response::error_response(
-                        view,
-                        crate::error_response::RemotingErrorTarget::Fresh(&application_remoting_command_factory()),
+                    let command = failed_request_response(
+                        RequestSummary::from(&*request),
+                        &error,
+                        RemotingErrorTarget::Fresh(&application_remoting_command_factory()),
                     );
                     InternalProcessorCandidate::failure(
                         ResponseAction::Reply(RemotingResponse::command(command)?),
@@ -517,12 +517,10 @@ fn apply_after_hook(
             let failure = failure
                 .map(InternalFailureOrigin::after_hook_error)
                 .unwrap_or(InternalFailureOrigin::AfterHook);
-            let context = error.context();
-            let view = PublicErrorView::try_new(error.descriptor(), context)
-                .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-            let command = crate::error_response::error_response(
-                view,
-                crate::error_response::RemotingErrorTarget::Fresh(&application_remoting_command_factory()),
+            let command = failed_request_response(
+                RequestSummary::from(&*request),
+                &error,
+                RemotingErrorTarget::Fresh(&application_remoting_command_factory()),
             );
             Ok(InternalProcessorCandidate::failure(
                 ResponseAction::Reply(RemotingResponse::command(command)?),

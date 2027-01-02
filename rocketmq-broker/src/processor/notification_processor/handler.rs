@@ -84,9 +84,7 @@ where
             .decode_command_custom_header::<NotificationRequestHeader>()
         {
             Ok(header) => header,
-            Err(_) => {
-                return self.invalid_reply(request.original_identity().original_opaque());
-            }
+            Err(error) => return Err(crate::broker_error::invalid_argument_source(error)),
         };
 
         let opaque = request.original_identity().original_opaque();
@@ -95,7 +93,7 @@ where
             .await
         {
             Ok(notification_core_decision) => notification_core_decision,
-            Err(error) => return command_outcome(self.notification_error_response(&error, opaque)),
+            Err(error) => return Err(error),
         };
         match notification_core_decision {
             NotificationCoreDecision::Reply(response) => command_outcome(response),

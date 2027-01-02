@@ -242,14 +242,10 @@ impl<MS: BrokerWriteStore> RecallMessageProcessor<MS> {
         &self,
         request: &mut RemotingRequest,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
-        let original_opaque = request.original_identity().original_opaque();
-        let command_factory = self.context.command_factory;
         let remote_address = crate::processor::born_host::trusted_born_host(request.origin())?;
         let result = self.process_command(request.command_mut(), remote_address).await;
         crate::processor::response_assembly::immediate_outcome_from_command_result(
-            &command_factory,
             result,
-            original_opaque,
             "RecallMessageProcessor command dispatch completed without a response",
         )
     }

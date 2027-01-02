@@ -247,34 +247,6 @@ fn assert_notification_header(
     assert!(!header.polling_full);
 }
 
-fn assert_owner_error_response_state(
-    processor: &NotificationProcessor<BrokerMessageStore>,
-    response: &rocketmq_protocol::protocol::remoting_command::RemotingCommand,
-    expected_code: ResponseCode,
-    expected_opaque: i32,
-    expected_remark: &'static str,
-) {
-    let owner_seed = processor
-        .context
-        .command_factory
-        .create_java_default_error_response_command()
-        .set_opaque(expected_opaque);
-    assert_eq!(response.code(), expected_code as i32);
-    assert_eq!(response.opaque(), expected_opaque);
-    assert_eq!(response.remark().map(CheetahString::as_str), Some(expected_remark));
-    assert_eq!(response.version(), owner_seed.version());
-    assert_eq!(response.serialize_type(), owner_seed.serialize_type());
-    assert_eq!(response.flag(), owner_seed.flag());
-    assert_eq!(response.ext_fields(), owner_seed.ext_fields());
-    assert_eq!(response.body(), owner_seed.body());
-    assert_eq!(
-        response.command_custom_header_ref().is_some(),
-        owner_seed.command_custom_header_ref().is_some()
-    );
-    assert_eq!(response.suspended(), owner_seed.suspended());
-    assert!(response.is_response_type());
-}
-
 #[tokio::test]
 async fn notification_deferred_actual_store_reread_builds_empty_then_found_response_headers() {
     let (mut runtime, root) = runtime("empty-then-found").await;
@@ -321,14 +293,6 @@ async fn notification_core_characterizes_permission_topic_group_queue_filter_and
         Ok(_) => panic!("broker permission denial must be canonical"),
     };
     assert_eq!(denied_error.descriptor(), &rocketmq_error::AUTH_PERMISSION_DENIED);
-    let denied_response = denied.notification_error_response(&denied_error, 20_001);
-    assert_owner_error_response_state(
-        &denied,
-        &denied_response,
-        ResponseCode::NoPermission,
-        20_001,
-        "Permission was denied",
-    );
     drop((denied, denied_bridge));
 
     let (processor, escape_bridge) = processor(&mut runtime);
@@ -376,14 +340,6 @@ async fn notification_core_characterizes_permission_topic_group_queue_filter_and
         Ok(_) => panic!("queue validation must be canonical"),
     };
     assert_eq!(queue_error.descriptor(), &rocketmq_error::CORE_ARGUMENT_INVALID);
-    let queue_response = processor.notification_error_response(&queue_error, 20_002);
-    assert_owner_error_response_state(
-        &processor,
-        &queue_response,
-        ResponseCode::InvalidParameter,
-        20_002,
-        "Argument is invalid",
-    );
 
     let _ = runtime
         .runtime_state_mut()
@@ -397,14 +353,6 @@ async fn notification_core_characterizes_permission_topic_group_queue_filter_and
         Ok(_) => panic!("unreadable topic must be canonical"),
     };
     assert_eq!(topic_error.descriptor(), &rocketmq_error::AUTH_PERMISSION_DENIED);
-    let topic_denied = processor.notification_error_response(&topic_error, 20_003);
-    assert_owner_error_response_state(
-        &processor,
-        &topic_denied,
-        ResponseCode::NoPermission,
-        20_003,
-        "Permission was denied",
-    );
     let _ = runtime
         .runtime_state_mut()
         .topic_config_manager_handle()
@@ -424,14 +372,6 @@ async fn notification_core_characterizes_permission_topic_group_queue_filter_and
         Ok(_) => panic!("disabled group must be canonical"),
     };
     assert_eq!(group_error.descriptor(), &rocketmq_error::AUTH_PERMISSION_DENIED);
-    let group_denied = processor.notification_error_response(&group_error, 20_004);
-    assert_owner_error_response_state(
-        &processor,
-        &group_denied,
-        ResponseCode::NoPermission,
-        20_004,
-        "Permission was denied",
-    );
     disabled_group.set_consume_enable(true);
     assert!(runtime
         .runtime_state_mut()

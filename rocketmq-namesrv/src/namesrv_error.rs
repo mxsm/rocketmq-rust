@@ -33,6 +33,7 @@ pub(crate) fn from_error(error: Error) -> SharedError {
     shared(error)
 }
 
+#[track_caller]
 pub(crate) fn invalid_configuration(key: impl AsRef<str>) -> SharedError {
     shared(
         Error::new(&rocketmq_error::CORE_CONFIGURATION_INVALID).with_context(
@@ -44,6 +45,7 @@ pub(crate) fn invalid_configuration(key: impl AsRef<str>) -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn invalid_configuration_source(
     key: impl AsRef<str>,
     source: impl StdError + Send + Sync + 'static,
@@ -58,6 +60,7 @@ pub(crate) fn invalid_configuration_source(
     )
 }
 
+#[track_caller]
 pub(crate) fn io(operation: impl AsRef<str>, source: impl StdError + Send + Sync + 'static) -> SharedError {
     shared(
         Error::caused_by(&rocketmq_error::CORE_IO_FAILED, source).with_context(
@@ -68,14 +71,17 @@ pub(crate) fn io(operation: impl AsRef<str>, source: impl StdError + Send + Sync
     )
 }
 
+#[track_caller]
 pub(crate) fn storage_read(source: impl StdError + Send + Sync + 'static) -> SharedError {
     storage_failure(&rocketmq_error::STORAGE_READ_FAILED, "read", source)
 }
 
+#[track_caller]
 pub(crate) fn storage_write(source: impl StdError + Send + Sync + 'static) -> SharedError {
     storage_failure(&rocketmq_error::STORAGE_WRITE_FAILED, "write", source)
 }
 
+#[track_caller]
 fn storage_failure(
     descriptor: &'static rocketmq_error::ErrorDescriptor,
     operation: &'static str,
@@ -92,6 +98,7 @@ fn storage_failure(
     )
 }
 
+#[track_caller]
 pub(crate) fn serialization(
     operation: impl AsRef<str>,
     format: impl AsRef<str>,
@@ -107,6 +114,7 @@ pub(crate) fn serialization(
     )
 }
 
+#[track_caller]
 pub(crate) fn not_initialized(component: impl AsRef<str>) -> SharedError {
     shared(
         Error::new(&rocketmq_error::CORE_LIFECYCLE_NOT_INITIALIZED).with_context(
@@ -117,6 +125,7 @@ pub(crate) fn not_initialized(component: impl AsRef<str>) -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn invariant(invariant: impl AsRef<str>) -> SharedError {
     shared(
         Error::new(&rocketmq_error::CORE_INTERNAL_FAILURE)
@@ -124,6 +133,7 @@ pub(crate) fn invariant(invariant: impl AsRef<str>) -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn startup(operation: impl AsRef<str>, source: impl StdError + Send + Sync + 'static) -> SharedError {
     shared(
         Error::caused_by(&rocketmq_error::CORE_SERVICE_FAILED, source)
@@ -131,6 +141,7 @@ pub(crate) fn startup(operation: impl AsRef<str>, source: impl StdError + Send +
     )
 }
 
+#[track_caller]
 pub(crate) fn startup_state(operation: impl AsRef<str>) -> SharedError {
     shared(
         Error::new(&rocketmq_error::CORE_SERVICE_FAILED)
@@ -138,6 +149,7 @@ pub(crate) fn startup_state(operation: impl AsRef<str>) -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn authentication_failed() -> SharedError {
     shared(
         Error::new(&rocketmq_error::AUTH_CREDENTIALS_INVALID)
@@ -145,6 +157,7 @@ pub(crate) fn authentication_failed() -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn permission_denied(operation: impl AsRef<str>) -> SharedError {
     shared(
         Error::new(&rocketmq_error::AUTH_PERMISSION_DENIED)
@@ -152,6 +165,7 @@ pub(crate) fn permission_denied(operation: impl AsRef<str>) -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn request_body_invalid(operation: impl AsRef<str>) -> SharedError {
     shared(
         Error::new(&rocketmq_error::PROTOCOL_BODY_INVALID).with_context(
@@ -162,6 +176,7 @@ pub(crate) fn request_body_invalid(operation: impl AsRef<str>) -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn request_body_source(
     operation: impl AsRef<str>,
     source: impl StdError + Send + Sync + 'static,
@@ -175,6 +190,7 @@ pub(crate) fn request_body_source(
     )
 }
 
+#[track_caller]
 pub(crate) fn response_source(
     operation: impl AsRef<str>,
     source: impl StdError + Send + Sync + 'static,
@@ -188,6 +204,7 @@ pub(crate) fn response_source(
     )
 }
 
+#[track_caller]
 pub(crate) fn rpc_response_failed(code: i32) -> SharedError {
     shared(
         Error::new(&rocketmq_error::RPC_RESPONSE_FAILED).with_context(
@@ -198,6 +215,7 @@ pub(crate) fn rpc_response_failed(code: i32) -> SharedError {
     )
 }
 
+#[track_caller]
 pub(crate) fn cluster_not_found(cluster: impl AsRef<str>) -> SharedError {
     shared(
         Error::new(&rocketmq_error::ROUTE_CLUSTER_NOT_FOUND)

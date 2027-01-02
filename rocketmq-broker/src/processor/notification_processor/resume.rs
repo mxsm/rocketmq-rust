@@ -58,13 +58,9 @@ where
             _ => None,
         };
         let (header, effective_peer) = request.into_parts();
-        let notification_core_decision = match self
+        let notification_core_decision = self
             .execute_notification_core(&header, effective_peer, 0, frozen_filter)
-            .await
-        {
-            Ok(notification_core_decision) => notification_core_decision,
-            Err(error) => return Ok(self.notification_error_response(&error, 0)),
-        };
+            .await?;
         match notification_core_decision {
             NotificationCoreDecision::Reply(command) => Ok(command),
             NotificationCoreDecision::Ready(ready) => Ok(super::response::compose_notification_response(

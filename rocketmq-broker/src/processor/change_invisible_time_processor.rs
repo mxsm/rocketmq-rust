@@ -265,14 +265,10 @@ impl<MS: BrokerReadWriteStore> ChangeInvisibleTimeProcessor<MS> {
         &self,
         request: &mut RemotingRequest,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
-        let original_opaque = request.original_identity().original_opaque();
-        let command_factory = self.context.command_factory;
         let request_source = request_origin_label(request.origin());
         let result = self.process_command(request.command_mut(), &request_source).await;
         crate::processor::response_assembly::immediate_outcome_from_command_result(
-            &command_factory,
             result,
-            original_opaque,
             "ChangeInvisibleTimeProcessor command dispatch completed without a response",
         )
     }

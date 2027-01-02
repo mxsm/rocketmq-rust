@@ -78,11 +78,13 @@ use rocketmq_store::StoreHealthSnapshot;
 use rocketmq_store::SyncFlushRuntimeInfo;
 use rocketmq_store_api::MessageAppender;
 use rocketmq_transport::api::error_response as remoting_error_response;
+use rocketmq_transport::api::failed_request_response;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestId;
 use rocketmq_transport::api::RequestOrigin;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::RequestSummary;
 use rocketmq_transport::api::ResponseAction;
 use rocketmq_transport::api::ResponseObservation;
 use tracing::debug;
@@ -305,37 +307,19 @@ where
         let original = request.original_identity();
         let origin = request.origin().clone();
         let control = request.control().clone();
+        let summary = RequestSummary::from(&*request);
         let (receive_span, parsed_request) = self.receive_span_and_request(request.command());
-        let result = self
-            .process_request(
-                origin,
-                control,
-                original.request_id(),
-                original.original_code(),
-                original.original_opaque(),
-                original.is_one_way(),
-                request.command_mut(),
-                parsed_request,
-            )
-            .instrument(receive_span)
-            .await;
-        match result {
-            Ok(outcome) => Ok(outcome),
-            Err(error) if error.descriptor() == &rocketmq_error::PROTOCOL_HEADER_INVALID => {
-                let context = error.context();
-                let view = PublicErrorView::try_new(error.descriptor(), context)
-                    .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-                BrokerResponseParts::from_command(remoting_error_response(
-                    view,
-                    RemotingErrorTarget::Reply {
-                        factory: &self.inner.context.command_factory,
-                        opaque: original.original_opaque(),
-                    },
-                ))?
-                .into_response_action()
-            }
-            Err(error) => Err(error),
-        }
+        self.process_request(
+            origin,
+            control,
+            original.request_id(),
+            summary,
+            original.original_opaque(),
+            request.command_mut(),
+            parsed_request,
+        )
+        .instrument(receive_span)
+        .await
     }
 
     async fn process_request(
@@ -343,13 +327,12 @@ where
         origin: RequestOrigin,
         control: rocketmq_transport::api::RequestControlView,
         request_id: RequestId,
-        original_code: i32,
+        summary: RequestSummary,
         original_opaque: i32,
-        original_oneway: bool,
         request: &mut RemotingCommand,
         parsed_request: Option<ParsedSendRequest>,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
-        let request_code = RequestCode::from(original_code);
+        let request_code = RequestCode::from(summary.code());
         debug!("SendMessageProcessor received request code: {:?}", request_code);
         match request_code {
             RequestCode::SendMessage | RequestCode::SendMessageV2 | RequestCode::SendBatchMessage => {
@@ -358,7 +341,7 @@ where
                     inbound_peer,
                     control,
                     request_id,
-                    original_oneway,
+                    summary,
                     request_code,
                     request,
                     parsed_request,
@@ -368,9 +351,7 @@ where
             RequestCode::ConsumerSendMsgBack => {
                 let result = self.inner.consumer_send_msg_back(request).await;
                 crate::processor::response_assembly::immediate_outcome_from_command_result(
-                    &self.inner.context.command_factory,
                     result,
-                    original_opaque,
                     "SendMessageProcessor consumer send-back completed without a response",
                 )
             }
@@ -390,7 +371,7 @@ where
         inbound_peer: SocketAddr,
         control: rocketmq_transport::api::RequestControlView,
         request_id: RequestId,
-        original_oneway: bool,
+        summary: RequestSummary,
         request_code: RequestCode,
         request: &mut RemotingCommand,
         parsed_request: Option<ParsedSendRequest>,
@@ -456,7 +437,7 @@ where
                 inbound_peer,
                 control,
                 request_id,
-                original_oneway,
+                summary,
                 request,
                 send_message_context,
                 request_header,
@@ -470,7 +451,7 @@ where
                 inbound_peer,
                 control,
                 request_id,
-                original_oneway,
+                summary,
                 request,
                 send_message_context,
                 request_header,
@@ -562,7 +543,7 @@ where
         inbound_peer: SocketAddr,
         control: rocketmq_transport::api::RequestControlView,
         request_id: RequestId,
-        original_oneway: bool,
+        summary: RequestSummary,
         request: &mut RemotingCommand,
         mut send_message_context: SendMessageContext,
         request_header: SendMessageRequestHeader,
@@ -720,7 +701,7 @@ where
             );
             return self.finish_send_message_response(
                 request_id,
-                original_oneway,
+                summary.is_one_way(),
                 completion,
                 response,
                 send_message_context,
@@ -747,21 +728,16 @@ where
                 );
                 processor.prepare_send_store_reply(
                     request_id,
-                    original_oneway,
+                    summary.is_one_way(),
                     completion,
                     response,
                     send_message_context,
                 )
             }
-            Err(error) => {
-                let view = error
-                    .public_view()
-                    .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-                (
-                    remoting_error_response(view, RemotingErrorTarget::Existing(response)),
-                    StoreHookCompletion::NoAfterHook,
-                )
-            }
+            Err(error) => (
+                failed_request_response(summary, error.canonical(), RemotingErrorTarget::Existing(response)),
+                StoreHookCompletion::NoAfterHook,
+            ),
         })
         .await
         .map_err(|error| crate::broker_error::internal("send-message-store", error))?;
@@ -779,7 +755,7 @@ where
         inbound_peer: SocketAddr,
         control: rocketmq_transport::api::RequestControlView,
         request_id: RequestId,
-        original_oneway: bool,
+        summary: RequestSummary,
         request: &mut RemotingCommand,
         mut send_message_context: SendMessageContext,
         request_header: SendMessageRequestHeader,
@@ -891,10 +867,45 @@ where
             .has_send_message_hook()
             .then(|| SendHookMetadata::capture(request, policy));
         let processor = self;
-        let reply =
-            if is_inner_batch {
-                let mut store = self.inner.context.store.clone();
-                append_message_with_control_reply(control, &mut store, message, move |result| match result {
+        let reply = if is_inner_batch {
+            let mut store = self.inner.context.store.clone();
+            append_message_with_control_reply(control, &mut store, message, move |result| match result {
+                Ok(receipt) => {
+                    let completion = processor.handle_put_message_result(
+                        receipt,
+                        &mut response,
+                        hook_metadata,
+                        topic.as_str(),
+                        transaction_id,
+                        None,
+                        &mut send_message_context,
+                        queue_id,
+                        start,
+                        &mut mapping_context,
+                        topic_message_type,
+                        MessageType::NormalMsg,
+                    );
+                    processor.prepare_send_store_reply(
+                        request_id,
+                        summary.is_one_way(),
+                        completion,
+                        response,
+                        send_message_context,
+                    )
+                }
+                Err(error) => (
+                    failed_request_response(summary, error.canonical(), RemotingErrorTarget::Existing(response)),
+                    StoreHookCompletion::NoAfterHook,
+                ),
+            })
+            .await
+        } else {
+            let mut store = self.inner.context.store.clone();
+            append_message_with_control_reply(
+                control,
+                &mut store,
+                AppendBatch::new(message),
+                move |result| match result {
                     Ok(receipt) => {
                         let completion = processor.handle_put_message_result(
                             receipt,
@@ -912,64 +923,21 @@ where
                         );
                         processor.prepare_send_store_reply(
                             request_id,
-                            original_oneway,
+                            summary.is_one_way(),
                             completion,
                             response,
                             send_message_context,
                         )
                     }
-                    Err(error) => {
-                        let view = error
-                            .public_view()
-                            .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-                        (
-                            remoting_error_response(view, RemotingErrorTarget::Existing(response)),
-                            StoreHookCompletion::NoAfterHook,
-                        )
-                    }
-                })
-                .await
-            } else {
-                let mut store = self.inner.context.store.clone();
-                append_message_with_control_reply(control, &mut store, AppendBatch::new(message), move |result| {
-                    match result {
-                        Ok(receipt) => {
-                            let completion = processor.handle_put_message_result(
-                                receipt,
-                                &mut response,
-                                hook_metadata,
-                                topic.as_str(),
-                                transaction_id,
-                                None,
-                                &mut send_message_context,
-                                queue_id,
-                                start,
-                                &mut mapping_context,
-                                topic_message_type,
-                                MessageType::NormalMsg,
-                            );
-                            processor.prepare_send_store_reply(
-                                request_id,
-                                original_oneway,
-                                completion,
-                                response,
-                                send_message_context,
-                            )
-                        }
-                        Err(error) => {
-                            let view = error
-                                .public_view()
-                                .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-                            (
-                                remoting_error_response(view, RemotingErrorTarget::Existing(response)),
-                                StoreHookCompletion::NoAfterHook,
-                            )
-                        }
-                    }
-                })
-                .await
-            }
-            .map_err(|error| crate::broker_error::internal("send-batch-message-store", error))?;
+                    Err(error) => (
+                        failed_request_response(summary, error.canonical(), RemotingErrorTarget::Existing(response)),
+                        StoreHookCompletion::NoAfterHook,
+                    ),
+                },
+            )
+            .await
+        }
+        .map_err(|error| crate::broker_error::internal("send-batch-message-store", error))?;
         let (response_action, _) = reply.into_parts();
         Ok(response_action)
     }
