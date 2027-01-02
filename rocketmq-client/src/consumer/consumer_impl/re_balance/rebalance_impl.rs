@@ -312,6 +312,48 @@ where
         }
     }
 
+    async fn try_add_pull_queue(
+        &self,
+        sub_rebalance: &R,
+        consumer_group: &ConsumerGroupName,
+        mq: &MessageQueue,
+    ) -> crate::ClientResult<Option<PullRequest>> {
+        // Offset-store operations may perform I/O. Prepare the queue without a table
+        // guard, then use a short conditional insert to resolve concurrent rebalances.
+        sub_rebalance.remove_dirty_offset(mq).await;
+        let pq = Arc::new(sub_rebalance.create_process_queue());
+        pq.set_locked(true);
+        let next_offset = sub_rebalance.compute_pull_from_where_with_exception(mq).await?;
+        if next_offset < 0 {
+            warn!(
+                "doRebalance, {:?}, add new mq failed, {}",
+                consumer_group,
+                mq.topic_str()
+            );
+            return Ok(None);
+        }
+
+        let inserted = {
+            let mut process_queue_table = self.process_queue_table.write().await;
+            let can_insert = !process_queue_table.contains_key(mq);
+            if can_insert {
+                process_queue_table.insert(mq.clone(), pq.clone());
+            }
+            can_insert
+        };
+        if !inserted {
+            info!(
+                "doRebalance, {:?}, mq already exists, {}",
+                consumer_group,
+                mq.topic_str()
+            );
+            return Ok(None);
+        }
+        info!("doRebalance, {:?}, add a new mq, {}", consumer_group, mq.topic_str());
+        let request = PullRequest::new(consumer_group.clone(), mq.clone(), pq, next_offset);
+        Ok(Some(request))
+    }
+
     async fn remove_process_queue_if_current(&self, mq: &MessageQueue, expected: &Arc<ProcessQueue>) -> bool {
         let mut process_queue_table = self.process_queue_table.write().await;
         let is_current = process_queue_table
@@ -827,42 +869,9 @@ where
                     continue;
                 }
 
-                // Offset-store operations may perform I/O. Prepare the queue without a table
-                // guard, then use a short conditional insert to resolve concurrent rebalances.
-                sub_rebalance_impl.remove_dirty_offset(mq).await;
-                let pq = Arc::new(sub_rebalance_impl.create_process_queue());
-                pq.set_locked(true);
-                let Ok(next_offset) = sub_rebalance_impl.compute_pull_from_where_with_exception(mq).await else {
-                    continue;
-                };
-                if next_offset < 0 {
-                    warn!(
-                        "doRebalance, {:?}, add new mq failed, {}",
-                        consumer_group,
-                        mq.topic_str()
-                    );
-                    continue;
-                }
-
-                let inserted = {
-                    let mut process_queue_table = self.process_queue_table.write().await;
-                    if process_queue_table.contains_key(mq) {
-                        false
-                    } else {
-                        process_queue_table.insert(mq.clone(), pq.clone());
-                        true
-                    }
-                };
-                if inserted {
-                    info!("doRebalance, {:?}, add a new mq, {}", consumer_group, mq.topic_str());
-                    pull_request_list.push(PullRequest::new(consumer_group.clone(), mq.clone(), pq, next_offset));
+                if let Ok(Some(request)) = self.try_add_pull_queue(&sub_rebalance_impl, &consumer_group, mq).await {
+                    pull_request_list.push(request);
                     changed = true;
-                } else {
-                    info!(
-                        "doRebalance, {:?}, mq already exists, {}",
-                        consumer_group,
-                        mq.topic_str()
-                    );
                 }
             }
 
@@ -1018,48 +1027,18 @@ where
                 continue;
             }
 
-            sub_rebalance_impl.remove_dirty_offset(mq).await;
-            let pq = Arc::new(sub_rebalance_impl.create_process_queue());
-            pq.set_locked(true);
-            let next_offset = match sub_rebalance_impl.compute_pull_from_where_with_exception(mq).await {
-                Ok(next_offset) => next_offset,
-                Err(error) => {
-                    info!(
-                        "doRebalance, {:?}, compute offset failed, {}, error={}",
-                        consumer_group,
-                        mq.topic_str(),
-                        error
-                    );
-                    continue;
+            match self.try_add_pull_queue(&sub_rebalance_impl, &consumer_group, mq).await {
+                Ok(Some(request)) => {
+                    pull_request_list.push(request);
+                    changed = true;
                 }
-            };
-            if next_offset < 0 {
-                warn!(
-                    "doRebalance, {:?}, add new mq failed, {}",
+                Ok(None) => {}
+                Err(error) => info!(
+                    "doRebalance, {:?}, compute offset failed, {}, error={}",
                     consumer_group,
-                    mq.topic_str()
-                );
-                continue;
-            }
-
-            let inserted = {
-                let mut process_queue_table = process_queue_table_cloned.write().await;
-                let can_insert = !process_queue_table.contains_key(mq);
-                if can_insert {
-                    process_queue_table.insert(mq.clone(), pq.clone());
-                }
-                can_insert
-            };
-            if inserted {
-                info!("doRebalance, {:?}, add a new mq, {}", consumer_group, mq.topic_str());
-                pull_request_list.push(PullRequest::new(consumer_group.clone(), mq.clone(), pq, next_offset));
-                changed = true;
-            } else {
-                info!(
-                    "doRebalance, {:?}, mq already exists, {}",
-                    consumer_group,
-                    mq.topic_str()
-                );
+                    mq.topic_str(),
+                    error
+                ),
             }
         }
 
