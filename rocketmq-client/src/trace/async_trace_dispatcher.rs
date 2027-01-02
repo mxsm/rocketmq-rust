@@ -388,8 +388,10 @@ impl AsyncTraceDispatcher {
 
     /// Asynchronously shuts down the dispatcher without blocking the current Tokio worker.
     ///
-    /// Concurrent callers await the same shutdown sequence, so pending traces
-    /// are flushed and the worker is joined at most once.
+    /// Concurrent callers await the same shutdown sequence, which attempts to
+    /// flush pending traces and joins the worker at most once. A flush failure
+    /// is logged and shutdown continues. Completion does not guarantee delivery
+    /// of all pending traces to the broker.
     pub async fn shutdown_async(&self) {
         if !self.state.is_started.load(Ordering::SeqCst) {
             if self.shutdown_completion.get().is_none() {
