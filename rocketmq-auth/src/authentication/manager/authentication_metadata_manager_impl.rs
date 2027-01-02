@@ -396,20 +396,19 @@ where
             }
         };
 
-        // Delete user from authentication provider
-        let delete_user_result = auth_provider
-            .delete_user(username)
-            .await
-            .map_err(|e| self.handle_exception(e));
+        // The user goes first, as in the admin service of the Broker. What does not exist counts as
+        // deleted, so that repeating a failed call finishes the work.
+        let missing_is_deleted = |result: ManagerResult<()>| match result {
+            Err(error) if error.kind() != AuthFailureKind::NotFound => Err(self.handle_exception(error)),
+            _ => Ok(()),
+        };
+        missing_is_deleted(auth_provider.delete_user(username).await)?;
 
-        // Also delete related ACLs from authorization provider
         let authz_guard = self.authorization_metadata_provider.read().await;
         if let Some(authz_provider) = &*authz_guard {
-            let user = User::of(username);
-            let _ = authz_provider.delete_acl(&user).await; // Ignore ACL deletion errors
+            missing_is_deleted(authz_provider.delete_acl(&User::of(username)).await)?;
         }
 
-        delete_user_result?;
         info!("User '{}' and related ACLs deleted successfully", username);
         Ok(())
     }

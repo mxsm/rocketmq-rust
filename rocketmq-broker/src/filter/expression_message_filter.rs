@@ -205,6 +205,7 @@ mod tests {
             Arc::new(BrokerConfig::default()),
             Arc::new(MessageStoreConfig::default()),
         )
+        .unwrap()
     }
 
     fn sql_subscription(topic: &str, expression: &str) -> SubscriptionData {

@@ -645,6 +645,16 @@ impl TopicRequestHandler {
             topic_queue_mapping_detail.topic_queue_mapping_info.bname =
                 Some(broker_runtime_inner.broker_config().broker_name().clone());
         }
+        if !broker_runtime_inner
+            .topic_queue_mapping_manager()
+            .is_own_mapping(&topic_queue_mapping_detail)
+        {
+            return Ok(Some(
+                response
+                    .set_code(ResponseCode::InvalidParameter)
+                    .set_remark("Static Topic mapping must name the Broker that receives it"),
+            ));
+        }
         // The mapping goes first: a rejected one must leave the topic as it was.
         if let Err(error) = broker_runtime_inner
             .topic_queue_mapping_manager()
@@ -1433,9 +1443,14 @@ mod tests {
             },
         );
         request.make_custom_header_to_net();
-        for name in [None, Some("other-topic".into())] {
+        for (name, broker) in [
+            (None, None),
+            (Some("other-topic"), None),
+            (Some("static-topic"), Some("another-broker")),
+        ] {
             let mut detail = TopicQueueMappingDetail::default();
-            detail.topic_queue_mapping_info.topic = name;
+            detail.topic_queue_mapping_info.topic = name.map(CheetahString::from_static_str);
+            detail.topic_queue_mapping_info.bname = broker.map(CheetahString::from_static_str);
             request.set_body_mut_ref(detail.encode().unwrap());
             let response = TopicRequestHandler::new()
                 .update_and_create_static_topic(&config_handler, &metadata, code, &mut request)

@@ -112,7 +112,10 @@ pub trait AuthenticationMetadataManager: Send + Sync {
     /// * `Err(AuthServiceError)` - Validation failed or update error
     async fn update_user(&self, user: User) -> ManagerResult<()>;
 
-    /// Delete a user by username.
+    /// Delete a user and its ACL by username.
+    ///
+    /// The user is deleted first. A user or an ACL that does not exist counts as deleted, so a call
+    /// that failed can be repeated until nothing is left.
     ///
     /// # Arguments
     ///
@@ -120,8 +123,9 @@ pub trait AuthenticationMetadataManager: Send + Sync {
     ///
     /// # Returns
     ///
-    /// * `Ok(())` - User deleted successfully
-    /// * `Err(AuthServiceError)` - Username is blank or deletion error
+    /// * `Ok(())` - Neither the user nor its ACL exists any more
+    /// * `Err(AuthServiceError)` - Username is blank, or one of the two could not be deleted. The ACL
+    ///   stays when the user could not be deleted
     async fn delete_user(&self, username: &str) -> ManagerResult<()>;
 
     /// Get a user by username.

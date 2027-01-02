@@ -24,6 +24,8 @@ mod send_back_identity;
 mod send_policy;
 #[path = "shutdown_events.rs"]
 mod shutdown_events;
+#[path = "static_topic_mapping.rs"]
+mod static_topic_mapping;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;

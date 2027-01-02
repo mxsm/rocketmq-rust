@@ -535,6 +535,8 @@ fn validate_high_availability(
     })
 }
 
+const STORE_ROOT_REQUIRED: &str = "must name a directory; there is no default without a home directory";
+
 fn validate_storage(broker: &BrokerConfig, store: &MessageStoreConfig) -> Result<StorageConfig, BrokerConfigError> {
     if store.enable_dledger_commit_log
         || store.enable_dleger_commit_log
@@ -572,14 +574,14 @@ fn validate_storage(broker: &BrokerConfig, store: &MessageStoreConfig) -> Result
         return Err(BrokerConfigError::invalid(
             ConfigSection::Storage,
             "broker.storePathRootDir",
-            "must not be blank",
+            STORE_ROOT_REQUIRED,
         ));
     }
     if store.store_path_root_dir.trim().is_empty() {
         return Err(BrokerConfigError::invalid(
             ConfigSection::Storage,
             "store.storePathRootDir",
-            "must not be blank",
+            STORE_ROOT_REQUIRED,
         ));
     }
     if store.mapped_file_size_commit_log == 0 {
@@ -790,6 +792,20 @@ fn validate_resources(broker: &BrokerConfig, store: &MessageStoreConfig) -> Resu
             "must be in [1, 1024]",
         ));
     }
+    if !(1..=99).contains(&broker.max_error_rate_of_bloom_filter) {
+        return Err(BrokerConfigError::invalid(
+            ConfigSection::Resources,
+            "broker.maxErrorRateOfBloomFilter",
+            "must be in [1, 99]",
+        ));
+    }
+    if broker.expect_consumer_num_use_filter < 1 {
+        return Err(BrokerConfigError::invalid(
+            ConfigSection::Resources,
+            "broker.expectConsumerNumUseFilter",
+            "must be at least 1",
+        ));
+    }
     let metadata_io_max_pending_bytes = usize::try_from(broker.metadata_io_max_pending_bytes)
         .ok()
         .filter(|bytes| *bytes > 0)
@@ -991,6 +1007,48 @@ mod tests {
         let error = validate_storage(&broker, &store).expect_err("zero timer precision must fail startup");
 
         assert!(error.to_string().contains("store.timerPrecisionMs"));
+    }
+
+    #[test]
+    fn filter_settings_outside_their_range_fail_startup() {
+        let validate = |error_rate, consumers| {
+            let broker = BrokerConfig {
+                max_error_rate_of_bloom_filter: error_rate,
+                expect_consumer_num_use_filter: consumers,
+                ..BrokerConfig::default()
+            };
+            ValidatedConfigSections::validate(&broker, &MessageStoreConfig::default())
+        };
+        for error_rate in [1, 99] {
+            validate(error_rate, 1).expect("both ends of the range are valid");
+        }
+        for (error_rate, consumers, field, range) in [
+            (0, 32, "broker.maxErrorRateOfBloomFilter", "[1, 99]"),
+            (100, 32, "broker.maxErrorRateOfBloomFilter", "[1, 99]"),
+            (20, 0, "broker.expectConsumerNumUseFilter", "at least 1"),
+        ] {
+            let error = validate(error_rate, consumers).expect_err("out of range").to_string();
+            assert!(error.contains(field) && error.contains(range), "{error}");
+        }
+    }
+
+    #[test]
+    fn missing_store_directories_are_asked_for() {
+        let broker = BrokerConfig::default();
+        let store = MessageStoreConfig {
+            store_path_root_dir: CheetahString::empty(),
+            ..MessageStoreConfig::default()
+        };
+        let error = ValidatedConfigSections::validate(&broker, &store)
+            .expect_err("there is no directory to use")
+            .to_string();
+        assert!(error.contains("store.storePathRootDir"), "{error}");
+
+        let store = MessageStoreConfig {
+            store_path_root_dir: CheetahString::from_static_str("/data/store"),
+            ..MessageStoreConfig::default()
+        };
+        ValidatedConfigSections::validate(&broker, &store).expect("a configured directory is enough");
     }
 
     #[test]

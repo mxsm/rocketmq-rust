@@ -93,13 +93,11 @@ mod defaults {
         PermName::PERM_WRITE | PermName::PERM_READ
     }
 
+    /// Empty without a home directory. The configuration checks then ask for `storePathRootDir`.
     pub fn store_path_root_dir() -> CheetahString {
         dirs::home_dir()
+            .map(|home| home.join("store").to_string_lossy().into_owned().into())
             .unwrap_or_default()
-            .join("store")
-            .to_string_lossy()
-            .into_owned()
-            .into()
     }
 
     pub fn use_single_rocksdb_for_all_configs() -> bool {

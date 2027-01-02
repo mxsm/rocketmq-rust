@@ -74,6 +74,10 @@ impl FakeProvider {
     }
 }
 
+fn missing() -> AuthServiceError {
+    AuthServiceError::new(AuthOperation::ManageMetadata, AuthFailureKind::NotFound)
+}
+
 impl UserMetadataRead for FakeProvider {
     fn lookup_user<'a>(&'a self, username: &'a str) -> ProviderFuture<'a, User> {
         Box::pin(async move {
@@ -81,12 +85,7 @@ impl UserMetadataRead for FakeProvider {
             if self.hold_read.load(Ordering::Acquire) {
                 self.release_read.notified().await;
             }
-            self.users
-                .lock()
-                .unwrap()
-                .get(username)
-                .cloned()
-                .ok_or_else(|| AuthServiceError::new(AuthOperation::ManageMetadata, AuthFailureKind::NotFound))
+            self.users.lock().unwrap().get(username).cloned().ok_or_else(missing)
         })
     }
 }
@@ -106,8 +105,9 @@ impl UserMetadataPort for FakeProvider {
 
     fn delete_user<'a>(&'a self, username: &'a str) -> ProviderFuture<'a, ()> {
         Box::pin(async move {
-            self.users.lock().unwrap().remove(username);
-            Ok(())
+            self.step("delete_user")?;
+            let removed = self.users.lock().unwrap().remove(username);
+            removed.map(drop).ok_or_else(missing)
         })
     }
 
@@ -144,8 +144,9 @@ impl AclMetadataPort for FakeProvider {
 
     fn delete_acl<'a>(&'a self, subject: &'a SubjectKey) -> ProviderFuture<'a, ()> {
         Box::pin(async move {
-            self.acls.lock().unwrap().remove(subject.subject_key());
-            Ok(())
+            self.step("delete_acl")?;
+            let removed = self.acls.lock().unwrap().remove(subject.subject_key());
+            removed.map(drop).ok_or_else(missing)
         })
     }
 
@@ -320,6 +321,57 @@ async fn same_named_provider_instances_isolate_metadata_strategies_and_cached_de
         AuthorizationDecision::Deny(_)
     ));
     second.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn delete_user_reports_the_failed_step_and_a_repetition_finishes_it() {
+    use crate::AuthenticationMetadataManager;
+    use rocketmq_security_api::Action;
+
+    let provider = Arc::new(FakeProvider::default());
+    let alice = User::of_with_type("alice", "secret", UserType::Normal);
+    let policy = Policy::of(
+        vec![Resource::of_topic("orders")],
+        vec![Action::Pub],
+        None,
+        crate::PolicyDecision::Allow,
+    );
+    provider
+        .create_acl(Acl::of_subject_and_policy(&alice, policy))
+        .await
+        .unwrap();
+    provider.create_user(alice).await.unwrap();
+    provider
+        .create_user(User::of_with_type("bob", "secret", UserType::Normal))
+        .await
+        .unwrap();
+    let runtime = builder(AuthConfig::default(), provider.bundle()).build().await.unwrap();
+    let manager = crate::AuthenticationMetadataManagerImpl::with_registry(&runtime.provider_registry);
+    let left = || {
+        (
+            provider.users.lock().unwrap().len(),
+            provider.acls.lock().unwrap().len(),
+        )
+    };
+
+    // A user that is still there keeps its permissions.
+    *provider.fail.lock().unwrap() = Some("delete_user");
+    let error = manager.delete_user("alice").await.unwrap_err();
+    assert_eq!(error.kind(), AuthFailureKind::Unavailable);
+    assert_eq!(left(), (2, 1));
+
+    *provider.fail.lock().unwrap() = Some("delete_acl");
+    let error = manager.delete_user("alice").await.unwrap_err();
+    assert_eq!(error.kind(), AuthFailureKind::Unavailable);
+    assert_eq!(left(), (1, 1));
+
+    *provider.fail.lock().unwrap() = None;
+    manager.delete_user("alice").await.unwrap();
+    assert_eq!(left(), (1, 0));
+    // This one never had an ACL.
+    manager.delete_user("bob").await.unwrap();
+    assert_eq!(left(), (0, 0));
+    runtime.shutdown().await.unwrap();
 }
 
 #[tokio::test]
