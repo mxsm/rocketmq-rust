@@ -41,6 +41,8 @@ use crate::UserMetadataRead;
 struct FakeProvider {
     users: Mutex<HashMap<String, User>>,
     acls: Mutex<HashMap<String, Acl>>,
+    next_acl: Mutex<Option<Acl>>,
+    acl_reads: std::sync::atomic::AtomicUsize,
     events: Arc<Mutex<Vec<String>>>,
     name: &'static str,
     fail: Mutex<Option<&'static str>>,
@@ -116,7 +118,15 @@ impl UserMetadataPort for FakeProvider {
 
 impl AclMetadataRead for FakeProvider {
     fn lookup_acl<'a>(&'a self, subject: &'a SubjectKey) -> ProviderFuture<'a, Option<Acl>> {
-        Box::pin(async move { Ok(self.acls.lock().unwrap().get(subject.subject_key()).cloned()) })
+        Box::pin(async move {
+            self.acl_reads.fetch_add(1, Ordering::Relaxed);
+            let mut acls = self.acls.lock().unwrap();
+            let current = acls.get(subject.subject_key()).cloned();
+            if let Some(next) = self.next_acl.lock().unwrap().take() {
+                acls.insert(next.subject_key().to_owned(), next);
+            }
+            Ok(current)
+        })
     }
 }
 
@@ -536,4 +546,58 @@ async fn provider_startup_retains_primary_and_all_cleanup_failures_for_retry() {
         .retry_cleanup_until(ShutdownDeadline::after(Duration::from_secs(1)))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn group_upsert_cannot_combine_create_and_update_from_different_acl_versions() {
+    use rocketmq_protocol::code::request_code::RequestCode;
+    use rocketmq_security_api::Action;
+
+    let provider = Arc::new(FakeProvider::default());
+    let mut user = User::of_with_type("alice", "test-password", UserType::Normal);
+    user.set_user_status(UserStatus::Enable);
+    provider.create_user(user.clone()).await.unwrap();
+    let grant = |actions| {
+        Acl::of_subject_and_policy(
+            &user,
+            Policy::of(
+                vec![Resource::of_group("workers".to_owned())],
+                actions,
+                None,
+                crate::PolicyDecision::Allow,
+            ),
+        )
+    };
+    let config = AuthConfig {
+        authorization_enabled: true,
+        ..Default::default()
+    };
+    let runtime = builder(config, provider.bundle()).build().await.unwrap();
+    let ctx = RemotingAuthContext::network("127.0.0.1", "test");
+    let mut cmd = RemotingCommand::create_remoting_command(RequestCode::UpdateAndCreateSubscriptionGroup.to_i32())
+        .set_body(r#"{"groupName":"workers"}"#);
+    cmd.add_ext_field("AccessKey", "alice");
+    let service = runtime.authorization_service();
+    for detailed in [true, false] {
+        provider.update_acl(grant(vec![Action::Create])).await.unwrap();
+        *provider.next_acl.lock().unwrap() = Some(grant(vec![Action::Update]));
+        provider.acl_reads.store(0, Ordering::Relaxed);
+        provider.events.lock().unwrap().clear();
+        if detailed {
+            assert_eq!(
+                service.authorize_remoting_detailed(&ctx, &cmd).await.unwrap(),
+                DetailedDecision::Deny
+            );
+        } else {
+            assert!(service.authorize_remoting(&ctx, &cmd).await.is_err());
+        }
+        assert_eq!(provider.acl_reads.load(Ordering::Relaxed), 1);
+        assert_eq!(provider.events.lock().unwrap().as_slice(), [".read"]);
+    }
+    provider
+        .update_acl(grant(vec![Action::Create, Action::Update]))
+        .await
+        .unwrap();
+    service.authorize_remoting(&ctx, &cmd).await.unwrap();
+    runtime.shutdown().await.unwrap();
 }

@@ -102,7 +102,7 @@ struct TargetEntry {
     resource: Arc<str>,
     owner: Option<u64>,
     durable_generation: Option<MetadataGeneration>,
-    reconciliation_required: bool,
+    unconfirmed: Option<MetadataGeneration>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -122,6 +122,8 @@ struct RegistrationInner {
     resource: Arc<str>,
     owner: u64,
     durable_generation: Option<MetadataGeneration>,
+    /// The specific failed replacement this exclusive writer may supersede.
+    repair: Option<MetadataGeneration>,
 }
 
 #[derive(Debug)]
@@ -179,7 +181,7 @@ impl MetadataTargetRegistry {
         state
             .targets
             .get(target)
-            .is_some_and(|entry| entry.reconciliation_required)
+            .is_some_and(|entry| entry.unconfirmed.is_some())
     }
 
     #[cfg(test)]
@@ -188,7 +190,7 @@ impl MetadataTargetRegistry {
         target: &Path,
         resource: Arc<str>,
     ) -> RuntimeResult<MetadataTargetRegistrationStatus> {
-        self.register_with_identity(target, resource, None)
+        self.register_with_identity(target, resource, None, None)
     }
 
     pub(crate) fn register_with_identity(
@@ -196,6 +198,7 @@ impl MetadataTargetRegistry {
         target: &Path,
         resource: Arc<str>,
         expected: Option<&MetadataTargetIdentity>,
+        repair: Option<MetadataGeneration>,
     ) -> RuntimeResult<MetadataTargetRegistrationStatus> {
         let target = normalize_target(target)?;
         let mut state = self.inner.state.lock();
@@ -210,8 +213,11 @@ impl MetadataTargetRegistry {
             ));
         }
 
+        if repair.is_some() && expected.is_none() {
+            return Ok(MetadataTargetRegistrationStatus::ReconciliationRequired);
+        }
         if let Some(entry) = state.targets.get(&target) {
-            if entry.reconciliation_required {
+            if entry.unconfirmed != repair {
                 return Ok(MetadataTargetRegistrationStatus::ReconciliationRequired);
             }
             if entry.resource != resource || entry.owner.is_some() {
@@ -227,7 +233,7 @@ impl MetadataTargetRegistry {
             resource: Arc::clone(&resource),
             owner: None,
             durable_generation: None,
-            reconciliation_required: false,
+            unconfirmed: None,
         });
         entry.owner = Some(owner);
         let durable_generation = entry.durable_generation;
@@ -241,6 +247,7 @@ impl MetadataTargetRegistry {
                     resource,
                     owner,
                     durable_generation,
+                    repair,
                 }),
             },
         ))
@@ -265,7 +272,7 @@ impl MetadataTargetRegistry {
             fenced_targets: state
                 .targets
                 .values()
-                .filter(|entry| entry.reconciliation_required)
+                .filter(|entry| entry.unconfirmed.is_some())
                 .count(),
             remaining_capacity: self.inner.max_entries.saturating_sub(state.targets.len()),
         }
@@ -289,7 +296,7 @@ impl MetadataTargetRegistry {
         {
             return Ok(MetadataTargetRetirementStatus::HistoryChanged);
         }
-        if entry.reconciliation_required {
+        if entry.unconfirmed.is_some() {
             return Ok(MetadataTargetRetirementStatus::ReconciliationRequired);
         }
         if entry.owner.is_some() {
@@ -305,6 +312,7 @@ impl MetadataTargetRegistry {
         resource: &Arc<str>,
         owner: u64,
         generation: MetadataGeneration,
+        repair: Option<MetadataGeneration>,
     ) -> bool {
         let mut state = self.inner.state.lock();
         let Some(entry) = state.targets.get_mut(target) else {
@@ -312,6 +320,12 @@ impl MetadataTargetRegistry {
         };
         if entry.resource != *resource || entry.owner != Some(owner) {
             return false;
+        }
+        if let Some(unconfirmed) = repair {
+            if entry.unconfirmed != Some(unconfirmed) || generation <= unconfirmed {
+                return false;
+            }
+            entry.unconfirmed = None;
         }
         entry.durable_generation = Some(
             entry
@@ -336,6 +350,7 @@ impl MetadataTargetRegistry {
         target: &NormalizedMetadataTarget,
         resource: &Arc<str>,
         owner: u64,
+        generation: MetadataGeneration,
     ) -> bool {
         let mut state = self.inner.state.lock();
         let Some(entry) = state.targets.get_mut(target) else {
@@ -344,7 +359,7 @@ impl MetadataTargetRegistry {
         if entry.resource != *resource || entry.owner != Some(owner) {
             return false;
         }
-        entry.reconciliation_required = true;
+        entry.unconfirmed = Some(generation);
         true
     }
 }
@@ -358,15 +373,22 @@ impl MetadataTargetRegistration {
     }
 
     pub(crate) fn record_durable(&self, generation: MetadataGeneration) -> bool {
-        self.inner
-            .registry
-            .record_durable(&self.inner.target, &self.inner.resource, self.inner.owner, generation)
+        self.inner.registry.record_durable(
+            &self.inner.target,
+            &self.inner.resource,
+            self.inner.owner,
+            generation,
+            self.inner.repair,
+        )
     }
 
-    pub(crate) fn record_reconciliation_required(&self) -> bool {
-        self.inner
-            .registry
-            .record_reconciliation_required(&self.inner.target, &self.inner.resource, self.inner.owner)
+    pub(crate) fn record_reconciliation_required(&self, generation: MetadataGeneration) -> bool {
+        self.inner.registry.record_reconciliation_required(
+            &self.inner.target,
+            &self.inner.resource,
+            self.inner.owner,
+            generation,
+        )
     }
 
     /// Returns whether the bound target still requires reconciliation.
@@ -378,6 +400,10 @@ impl MetadataTargetRegistration {
     /// is skipped on that path.
     pub(crate) fn reconciliation_required(&self) -> bool {
         self.inner.registry.requires_reconciliation(&self.inner.target)
+    }
+
+    pub(crate) fn is_repair(&self) -> bool {
+        self.inner.repair.is_some()
     }
 }
 
@@ -457,7 +483,7 @@ mod tests {
         };
 
         assert!(!registration.reconciliation_required());
-        assert!(registration.record_reconciliation_required());
+        assert!(registration.record_reconciliation_required(MetadataGeneration::new(1)));
         assert!(
             registration.reconciliation_required(),
             "a cached registration must observe an unconfirmed replacement"
@@ -585,11 +611,59 @@ mod tests {
                 panic!("a fresh target must not require reconciliation")
             }
         };
-        assert!(registration.record_reconciliation_required());
+        assert!(registration.record_reconciliation_required(MetadataGeneration::new(1)));
         drop(registration);
         assert!(matches!(
             registry.register(&target, resource).unwrap(),
             MetadataTargetRegistrationStatus::ReconciliationRequired
+        ));
+    }
+
+    #[test]
+    fn reconciliation_is_exclusive_and_only_a_newer_durable_replacement_releases_the_fence() {
+        let registry = MetadataTargetRegistry::new();
+        let path = std::env::temp_dir().join("rocketmq-runtime-repair");
+        let resource = Arc::<str>::from("resource");
+        let MetadataTargetRegistrationStatus::Registered(initial) = registry.register(&path, resource.clone()).unwrap()
+        else {
+            panic!("new target");
+        };
+        let identity = initial.identity();
+        let pending = MetadataGeneration::new(3);
+        assert!(initial.record_reconciliation_required(pending));
+        drop(initial);
+
+        let unrelated = MetadataTargetIdentity(Arc::new(()));
+        let register =
+            |expected, generation| registry.register_with_identity(&path, resource.clone(), expected, Some(generation));
+        assert!(matches!(
+            register(None, pending).unwrap(),
+            MetadataTargetRegistrationStatus::ReconciliationRequired
+        ));
+        assert!(matches!(
+            register(Some(&identity), MetadataGeneration::new(2)).unwrap(),
+            MetadataTargetRegistrationStatus::ReconciliationRequired
+        ));
+        assert!(register(Some(&unrelated), pending).is_err());
+        let MetadataTargetRegistrationStatus::Registered(repair) = register(Some(&identity), pending).unwrap() else {
+            panic!("matching target and pending generation");
+        };
+        assert!(matches!(
+            register(Some(&identity), pending).unwrap(),
+            MetadataTargetRegistrationStatus::Conflict
+        ));
+        assert!(!repair.record_durable(pending));
+        drop(repair);
+        assert_eq!(registry.stats().fenced_targets, 1);
+        let MetadataTargetRegistrationStatus::Registered(retry) = register(Some(&identity), pending).unwrap() else {
+            panic!("failed repair must be retryable");
+        };
+        assert!(retry.record_durable(MetadataGeneration::new(4)));
+        assert_eq!(registry.stats().fenced_targets, 0);
+        drop(retry);
+        assert!(matches!(
+            registry.register(&path, resource).unwrap(),
+            MetadataTargetRegistrationStatus::Registered(_)
         ));
     }
 
@@ -630,8 +704,8 @@ mod tests {
             panic!("retired capacity");
         };
         assert_ne!(identity, next.identity());
-        assert!(!registry.record_durable(&target, &resource, old_owner, MetadataGeneration::new(99)));
-        assert!(!registry.record_reconciliation_required(&target, &resource, old_owner));
+        assert!(!registry.record_durable(&target, &resource, old_owner, MetadataGeneration::new(99), None));
+        assert!(!registry.record_reconciliation_required(&target, &resource, old_owner, MetadataGeneration::new(99)));
         assert_eq!(next.durable_generation(), None);
         assert!(!next.reconciliation_required());
         assert_eq!(registry.stats().retained_targets, 1);

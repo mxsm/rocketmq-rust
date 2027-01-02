@@ -48,6 +48,21 @@ const CASES: &[Case] = &[
         details: &["alice", "ACL", "east"],
     },
     Case {
+        args: &[
+            "auth",
+            "reconcile",
+            "-f",
+            "ADDR",
+            "-t",
+            "target.example:10911",
+            "-u",
+            "alice",
+            "--apply",
+            "--prune",
+        ],
+        details: &["prune", "alice", "ACL", "ADDR", "target.example:10911"],
+    },
+    Case {
         args: &["broker", "cleanExpiredCQ", "-c", "east", "-t", "Orders"],
         details: &["all topics", "east", "Orders"],
     },
@@ -145,12 +160,12 @@ const CASES: &[Case] = &[
 ];
 
 #[test]
-fn every_delete_cleanup_removal_reset_and_skip_has_a_confirmation_case_and_yes_flag() {
+fn every_destructive_command_has_a_confirmation_case_and_yes_flag() {
     let root = RocketMQCli::command();
     let mut found = BTreeSet::new();
     for domain in root.get_subcommands() {
         for leaf in domain.get_subcommands() {
-            if ["delete", "clean", "remove", "reset", "skip"]
+            if ["delete", "clean", "remove", "reset", "skip", "reconcile"]
                 .iter()
                 .any(|prefix| leaf.get_name().starts_with(prefix))
             {

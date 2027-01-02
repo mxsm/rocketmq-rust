@@ -236,6 +236,10 @@ impl BrokerRuntime {
             result &= self.initial_acl().await;
             if result {
                 result &= self.initial_rpc_hooks();
+                // The auth runtime and the outbound signer must exist before scheduling the first poll.
+                if result {
+                    result &= self.schedule_auth_synchronize();
+                }
             }
         }
         result

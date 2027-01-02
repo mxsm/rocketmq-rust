@@ -1312,6 +1312,10 @@ pub struct BrokerConfig {
 
     #[serde(default = "defaults::authentication_enabled")]
     pub authentication_enabled: bool,
+    /// Replicate dynamic users, ACLs, Topic configuration and static queue mappings in a Rust Controller HA group.
+    /// Requires authentication, authorization and a separate group key file.
+    #[serde(default)]
+    pub auth_metadata_sync_enabled: bool,
 
     #[serde(default = "defaults::authentication_provider")]
     pub authentication_provider: CheetahString,
@@ -1618,6 +1622,7 @@ impl Default for BrokerConfig {
             acl_file_watch_enabled: defaults::acl_file_watch_enabled(),
             acl_file_watch_interval_millis: defaults::acl_file_watch_interval_millis(),
             authentication_enabled: defaults::authentication_enabled(),
+            auth_metadata_sync_enabled: false,
             authentication_provider: defaults::authentication_provider(),
             authentication_metadata_provider: defaults::authentication_metadata_provider(),
             authentication_strategy: defaults::authentication_strategy(),
@@ -2152,6 +2157,10 @@ impl BrokerConfig {
         properties.insert(
             "authenticationEnabled".into(),
             self.authentication_enabled.to_string().into(),
+        );
+        properties.insert(
+            "authMetadataSyncEnabled".into(),
+            self.auth_metadata_sync_enabled.to_string().into(),
         );
         properties.insert("authenticationProvider".into(), self.authentication_provider.clone());
         properties.insert(

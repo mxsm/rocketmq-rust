@@ -37,6 +37,7 @@ use rocketmq_store::EpochLog;
 use rocketmq_store::EpochStart;
 #[cfg(test)]
 use rocketmq_store::StoreError;
+use tokio::sync::watch;
 use tokio::sync::Mutex as TokioMutex;
 use tracing::warn;
 
@@ -56,6 +57,9 @@ use crate::processor::send_message_processor::capability::SendMessagePolicyState
 use crate::slave::slave_synchronize::SlaveMasterAddress;
 use crate::topic::manager::topic_config_manager::TopicConfigManager;
 
+mod auth_lease;
+mod auth_recovery;
+mod auth_sync;
 mod bootstrap;
 pub(crate) mod sync_state_set;
 
@@ -72,6 +76,14 @@ const MASTER_LOG_TIMEOUT_MILLIS: u64 = 3_000;
 /// Failed requests a replica puts up with: a master that does not answer at all is not busy.
 const MASTER_LOG_FAILURES: u32 = 5;
 
+/// Keep admission decisions and the Controller view they refer to under the same short lock.
+#[derive(Default)]
+struct ControllerMetadata {
+    replicas: Option<ReplicasManager>,
+    auth_sync: Option<auth_sync::AuthSync>,
+    auth_lease: Option<auth_lease::AuthWriteLease>,
+}
+
 /// Shared controller state with a separate asynchronous operation gate.
 ///
 /// The parking-lot mutex protects only short, synchronous ReplicasManager
@@ -79,25 +91,62 @@ const MASTER_LOG_FAILURES: u32 = 5;
 /// for serialization and release the state guard before awaiting.
 #[derive(Clone, Default)]
 pub(crate) struct BrokerControllerState {
-    replicas: Arc<Mutex<Option<ReplicasManager>>>,
+    metadata: Arc<Mutex<ControllerMetadata>>,
+    auth_changes: watch::Sender<u64>,
+    auth_recovery: Arc<auth_recovery::RecoveryConfig>,
+    // Serialize a metadata writer with Controller admission, never with the polls it waits for.
+    auth_write_gate: Arc<TokioMutex<()>>,
     operation_gate: Arc<TokioMutex<()>>,
 }
 
 impl BrokerControllerState {
     pub(crate) fn install(&self, replicas_manager: ReplicasManager) {
-        *self.replicas.lock() = Some(replicas_manager);
+        let mut metadata = self.metadata.lock();
+        metadata.replicas = Some(replicas_manager);
+        metadata.auth_lease = None;
+        if let Some(auth_sync) = metadata.auth_sync.as_mut() {
+            *auth_sync = Default::default();
+            drop(metadata);
+            self.notify_auth_change();
+        }
     }
 
     pub(crate) fn is_initialized(&self) -> bool {
-        self.replicas.lock().is_some()
+        self.metadata.lock().replicas.is_some()
     }
 
     pub(crate) fn replicas_snapshot(&self) -> Option<ReplicasManager> {
-        self.replicas.lock().clone()
+        self.metadata.lock().replicas.clone()
     }
 
     pub(crate) fn with_replicas_mut<T>(&self, operation: impl FnOnce(&mut ReplicasManager) -> T) -> Option<T> {
-        self.replicas.lock().as_mut().map(operation)
+        let mut metadata = self.metadata.lock();
+        let ControllerMetadata {
+            replicas,
+            auth_sync,
+            auth_lease,
+        } = &mut *metadata;
+        let manager = replicas.as_mut()?;
+        let authority = manager.write_authority();
+        let broker_id = manager.broker_controller_id();
+        let set_epoch = manager.sync_state_set_epoch();
+        let result = operation(manager);
+        let authority_changed = authority != manager.write_authority() || broker_id != manager.broker_controller_id();
+        if authority_changed {
+            *auth_lease = None;
+        }
+        if let Some(sync) = auth_sync {
+            if authority_changed {
+                *sync = Default::default();
+            } else if set_epoch != manager.sync_state_set_epoch() {
+                sync.membership_changed(manager);
+            } else {
+                return Some(result);
+            }
+            drop(metadata);
+            self.notify_auth_change();
+        }
+        Some(result)
     }
 
     pub(crate) async fn lock_operation(&self) -> tokio::sync::MutexGuard<'_, ()> {
@@ -250,9 +299,14 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
     )]
     /// What the master of `master_epoch` reports of its CommitLog, once it took that term up.
     ///
-    /// A replica that never hears from it goes on without, and replicates from its own end: the
-    /// HA client could not reach that master either.
-    async fn fetch_master_log(&self, master_address: &CheetahString, master_epoch: i32) -> Option<MasterLog> {
+    /// With auth sync the master can temporarily refuse this RPC until its first lease.
+    /// Only the legacy path may proceed from its own end without the master's history.
+    async fn fetch_master_log(
+        &self,
+        master_address: &CheetahString,
+        master_epoch: i32,
+        require_exact_epoch: bool,
+    ) -> Option<MasterLog> {
         let mut failures = 0;
         for _ in 0..MASTER_LOG_ATTEMPTS {
             if self.shutdown.load(Ordering::Acquire) {
@@ -274,7 +328,10 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
                             })
                             .collect(),
                     );
-                    if epochs.last_epoch().is_some_and(|epoch| epoch >= master_epoch) {
+                    if epochs
+                        .last_epoch()
+                        .is_some_and(|epoch| epoch == master_epoch || (!require_exact_epoch && epoch > master_epoch))
+                    {
                         return Some(MasterLog {
                             epochs,
                             end_offset: i64::try_from(cache.get_max_offset()).unwrap_or(i64::MAX),
@@ -290,7 +347,14 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
             }
             tokio::time::sleep(MASTER_LOG_RETRY_DELAY).await;
         }
-        warn!(%master_address, master_epoch, "joining a master without its log; a replica ahead of it stays ahead");
+        if require_exact_epoch {
+            warn!(
+                master_epoch,
+                "Deferring replica admission until the master epoch log is available"
+            );
+        } else {
+            warn!(%master_address, master_epoch, "joining a master without its log; a replica ahead of it stays ahead");
+        }
         None
     }
 
@@ -304,7 +368,15 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
         sync_state_set: std::collections::HashSet<i64>,
     ) -> crate::broker_error::BrokerResult<bool> {
         let _operation_guard = self.controller.lock_operation().await;
-        let (role_change_report, controller_broker_id) = self
+        // Notifications, registration and elections all reach this boundary. A
+        // retained master id alone is not proof that its local files survived.
+        if !self
+            .controller
+            .permits_initial_master(new_master_broker_id, new_master_epoch)
+        {
+            return Ok(false);
+        }
+        let (mut role_change_report, controller_broker_id) = self
             .controller
             .with_replicas_mut(|replicas_manager| {
                 replicas_manager
@@ -332,6 +404,9 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
         let _ = self
             .store
             .sync_controller_sync_state_set(controller_broker_id as i64, &role_change_report.sync_state_set);
+        let auth_sync = self
+            .controller
+            .begin_auth_role(&mut role_change_report, new_master_epoch);
         let Some(role) = role_change_report.role else {
             return Ok(true);
         };
@@ -339,7 +414,7 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
         // Revoke old authority before waiting for config serialization. Store
         // remains fail-closed until the role transition finishes and a
         // quorum-committed heartbeat installs a lease for the new authority.
-        let _ = self.store.fence_controller_writes();
+        self.controller.fence_controller_writes(&self.store);
         self.escape_policy.fence_controller_role();
         let previous_store_role = self.config.store_snapshot().broker_role;
         let target_store_role = role_change_report.target_broker_role().unwrap_or(previous_store_role);
@@ -358,8 +433,15 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
         // After the fence: this waits for the new master to finish its own promotion.
         let master_log = match role_change_report.slave_master_address() {
             Some(master_address) => {
-                self.fetch_master_log(master_address, role_change_report.master_epoch)
-                    .await
+                let log = self
+                    .fetch_master_log(master_address, role_change_report.master_epoch, auth_sync)
+                    .await;
+                if auth_sync && log.is_none() {
+                    // A partial epoch history can prevent the previous master rejoining
+                    // after a later failover. Retry on the next Controller refresh.
+                    return Ok(false);
+                }
+                log
             }
             None => None,
         };
@@ -444,6 +526,15 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
         self.escape_policy
             .update_controller_role(role, role_change_report.master_epoch);
         self.role_state.set_isolated(false);
+        if role == BrokerReplicaRole::Master {
+            self.controller.bind_auth_master(
+                role_change_report.master_epoch,
+                &self.store,
+                &self.role_state,
+                &self.shutdown,
+            );
+        }
+        self.controller.finish_auth_role();
         if role_change_report.should_register_to_namesrv && self.registration.register().await.is_err() {
             tracing::warn!("failed to register broker after controller role transition");
         }

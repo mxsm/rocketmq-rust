@@ -200,6 +200,32 @@ impl AuthorizationContextSpec {
     }
 }
 
+// Provider mirrors are shared by gRPC and remoting. A delayed lookup must not
+// overwrite a more recent revocation between refresh and evaluation. Use a
+// bounded set of async locks so unknown names cannot grow a per-user lock map.
+struct RemoteAuthMetadata {
+    service: Arc<dyn MetadataService>,
+    hash: std::hash::RandomState,
+    locks: [tokio::sync::Mutex<()>; 64],
+}
+
+impl RemoteAuthMetadata {
+    fn new(service: Arc<dyn MetadataService>) -> Self {
+        Self {
+            service,
+            hash: std::hash::RandomState::new(),
+            locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
+        }
+    }
+
+    async fn lock(&self, username: &str) -> tokio::sync::MutexGuard<'_, ()> {
+        use std::hash::BuildHasher;
+
+        let index = self.hash.hash_one(username.trim()) as usize % self.locks.len();
+        self.locks[index].lock().await
+    }
+}
+
 #[derive(Clone)]
 pub struct ProxyAuthRuntime {
     config: ProxyAuthConfig,
@@ -210,7 +236,7 @@ pub struct ProxyAuthRuntime {
     authentication_provider: Arc<DefaultAuthenticationProvider>,
     authorization_provider: Arc<DefaultAuthorizationProvider>,
     authentication_builder: DefaultAuthenticationContextBuilder,
-    metadata_service: Option<Arc<dyn MetadataService>>,
+    remote_metadata: Option<Arc<RemoteAuthMetadata>>,
     authentication_whitelist: HashSet<String>,
     authorization_whitelist: HashSet<String>,
 }
@@ -257,7 +283,7 @@ impl ProxyAuthRuntime {
             authentication_provider: Arc::new(authentication_provider),
             authorization_provider: Arc::new(authorization_provider),
             authentication_builder: DefaultAuthenticationContextBuilder::new(),
-            metadata_service,
+            remote_metadata: metadata_service.map(RemoteAuthMetadata::new).map(Arc::new),
             authentication_whitelist: parse_whitelist(&config.authentication_whitelist),
             authorization_whitelist: parse_whitelist(&config.authorization_whitelist),
         }))
@@ -321,7 +347,7 @@ impl ProxyAuthRuntime {
             )));
         }
 
-        self.sync_user_metadata(username.as_deref()).await?;
+        let _refresh = self.refresh_metadata(username.as_deref(), None).await?;
 
         if requires_authentication {
             self.authentication_provider
@@ -362,8 +388,11 @@ impl ProxyAuthRuntime {
             return Ok(());
         }
 
-        self.sync_user_metadata(Some(principal.username())).await?;
-        self.sync_acl_metadata(user_subject_key(principal.username()).as_str())
+        let _refresh = self
+            .refresh_metadata(
+                Some(principal.username()),
+                Some(&user_subject_key(principal.username())),
+            )
             .await?;
 
         for context in contexts {
@@ -430,9 +459,11 @@ impl ProxyAuthRuntime {
             )));
         }
 
-        if should_sync_remoting_auth_metadata(command.code()) {
-            self.sync_user_metadata(username.as_deref()).await?;
-        }
+        let _refresh = if should_sync_remoting_auth_metadata(command.code()) {
+            self.refresh_metadata(username.as_deref(), None).await?
+        } else {
+            None
+        };
 
         if requires_authentication {
             self.authentication_provider
@@ -475,19 +506,17 @@ impl ProxyAuthRuntime {
             .authorization_provider
             .new_contexts_from_remoting_command(auth_context, command)
             .map_err(map_authorization_error)?;
-        let sync_metadata = should_sync_remoting_auth_metadata(command.code());
-        if sync_metadata {
-            self.sync_user_metadata(access_key_from_command(command)).await?;
-        }
-        for context in contexts {
-            if sync_metadata {
-                if let Some(subject_key) = context.subject_key() {
-                    self.sync_acl_metadata(subject_key).await?;
-                }
-            }
+        let _refresh = if should_sync_remoting_auth_metadata(command.code()) {
+            // The provider validates a single subject across all contexts. Refresh it once.
+            let subject = contexts.first().and_then(|item| item.subject_key());
+            self.refresh_metadata(access_key_from_command(command), subject).await?
+        } else {
+            None
+        };
+        if !contexts.is_empty() {
             let decision = self
                 .authorization_provider
-                .authorize(&context)
+                .authorize_all(&contexts)
                 .await
                 .map_err(map_authorization_error)?;
             require_authorization_allow(decision)?;
@@ -495,10 +524,27 @@ impl ProxyAuthRuntime {
         Ok(())
     }
 
-    async fn sync_user_metadata(&self, username: Option<&str>) -> ProxyResult<()> {
-        let Some(metadata_service) = self.metadata_service.as_ref() else {
-            return Ok(());
+    async fn refresh_metadata(
+        &self,
+        username: Option<&str>,
+        subject: Option<&str>,
+    ) -> ProxyResult<Option<tokio::sync::MutexGuard<'_, ()>>> {
+        let Some(remote) = &self.remote_metadata else {
+            return Ok(None);
         };
+        let guard = remote.lock(username.unwrap_or_default()).await;
+        self.sync_user_metadata(remote.service.as_ref(), username).await?;
+        if let Some(subject) = subject {
+            self.sync_acl_metadata(remote.service.as_ref(), subject).await?;
+        }
+        Ok(Some(guard))
+    }
+
+    async fn sync_user_metadata(
+        &self,
+        metadata_service: &dyn MetadataService,
+        username: Option<&str>,
+    ) -> ProxyResult<()> {
         let Some(username) = username.map(str::trim).filter(|username| !username.is_empty()) else {
             return Ok(());
         };
@@ -512,6 +558,9 @@ impl ProxyAuthRuntime {
             .and_then(crate::auth_metadata::user_from_info);
         match user {
             Some(user) => {
+                if user.username().as_str() != username {
+                    return Err(CanonicalError::new(&rocketmq_error::PROTOCOL_BODY_INVALID).into());
+                }
                 let existing = match provider.get_user(user.username().as_str()).await {
                     Ok(existing) => Some(existing),
                     Err(error) if error.kind() == AuthFailureKind::NotFound => None,
@@ -539,10 +588,7 @@ impl ProxyAuthRuntime {
         Ok(())
     }
 
-    async fn sync_acl_metadata(&self, subject: &str) -> ProxyResult<()> {
-        let Some(metadata_service) = self.metadata_service.as_ref() else {
-            return Ok(());
-        };
+    async fn sync_acl_metadata(&self, metadata_service: &dyn MetadataService, subject: &str) -> ProxyResult<()> {
         let subject = MetadataSubject::parse(subject)?;
         let context = ProxyContext::for_internal_client("SyncAuthMetadata", "proxy-auth");
         let provider = self.provider_registry.authorization_metadata_provider();
@@ -555,6 +601,9 @@ impl ProxyAuthRuntime {
             .flatten();
         match acl {
             Some(acl) => {
+                if acl.subject_key() != subject.subject_key() || acl.subject_type() != subject.subject_type() {
+                    return Err(CanonicalError::new(&rocketmq_error::PROTOCOL_BODY_INVALID).into());
+                }
                 let existing = provider.get_acl(&subject).await.map_err(map_authorization_error)?;
                 if existing.as_ref() == Some(&acl) {
                     return Ok(());
@@ -1029,8 +1078,10 @@ mod tests {
 
     #[derive(Default)]
     struct TestAuthMetadataService {
-        users: HashMap<String, UserInfo>,
-        acls: HashMap<String, AclInfo>,
+        users: std::sync::Mutex<HashMap<String, UserInfo>>,
+        acls: std::sync::Mutex<HashMap<String, AclInfo>>,
+        fail_acl: std::sync::atomic::AtomicBool,
+        user_reads: std::sync::atomic::AtomicUsize,
         release_user: Option<Arc<tokio::sync::Notify>>,
     }
 
@@ -1095,10 +1146,11 @@ mod tests {
             username: &'a str,
         ) -> rocketmq_proxy_core::ProxyServiceFuture<'a, Option<UserInfo>> {
             Box::pin(async move {
+                self.user_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if let Some(release) = &self.release_user {
                     release.notified().await;
                 }
-                Ok(self.users.get(username).cloned())
+                Ok(self.users.lock().unwrap().get(username).cloned())
             })
         }
 
@@ -1107,7 +1159,12 @@ mod tests {
             _context: &'a rocketmq_proxy_core::ProxyContext,
             subject: &'a str,
         ) -> rocketmq_proxy_core::ProxyServiceFuture<'a, Option<AclInfo>> {
-            Box::pin(async move { Ok(self.acls.get(subject).cloned()) })
+            Box::pin(async move {
+                if self.fail_acl.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(canonical::broker_not_found("test").into());
+                }
+                Ok(self.acls.lock().unwrap().get(subject).cloned())
+            })
         }
     }
 
@@ -1151,22 +1208,8 @@ mod tests {
         assert_eq!(signer.access_key().as_str(), "inner");
     }
 
-    #[tokio::test]
-    async fn metadata_service_refreshes_local_user_and_acl_providers() {
-        let test_dir = unique_test_dir("proxy-auth-metadata-sync");
-        let user = normal_user("alice", "secret");
-        let acl = Acl::of(
-            "User:alice",
-            SubjectType::User,
-            Policy::of(
-                vec![PolicyResource::of_topic("TopicA")],
-                vec![Action::Pub],
-                None,
-                PolicyDecision::Allow,
-            ),
-        );
-        let metadata_service = TestAuthMetadataService {
-            release_user: None,
+    fn alice_metadata() -> TestAuthMetadataService {
+        TestAuthMetadataService {
             users: HashMap::from([(
                 "alice".to_owned(),
                 UserInfo {
@@ -1175,7 +1218,8 @@ mod tests {
                     user_type: Some(CheetahString::from_static_str("Normal")),
                     user_status: Some(CheetahString::from_static_str("Enable")),
                 },
-            )]),
+            )])
+            .into(),
             acls: HashMap::from([(
                 "User:alice".to_owned(),
                 AclInfo {
@@ -1190,8 +1234,26 @@ mod tests {
                         }]),
                     }]),
                 },
-            )]),
-        };
+            )])
+            .into(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn metadata_service_refreshes_local_user_and_acl_providers() {
+        let test_dir = unique_test_dir("proxy-auth-metadata-sync");
+        let user = normal_user("alice", "secret");
+        let acl = Acl::of(
+            "User:alice",
+            SubjectType::User,
+            Policy::of(
+                vec![PolicyResource::of_topic("TopicA")],
+                vec![Action::Pub],
+                None,
+                PolicyDecision::Allow,
+            ),
+        );
         let runtime = ProxyAuthRuntime::from_proxy_config_with_metadata_service(
             &ProxyAuthConfig {
                 authentication_enabled: true,
@@ -1199,14 +1261,18 @@ mod tests {
                 auth_config_path: test_dir.join("auth-store").to_string_lossy().into_owned(),
                 ..ProxyAuthConfig::default()
             },
-            Some(Arc::new(metadata_service)),
+            Some(Arc::new(alice_metadata())),
         )
         .await
         .expect("runtime should build")
         .expect("runtime should be enabled");
 
-        runtime.sync_user_metadata(Some("alice")).await.unwrap();
-        runtime.sync_acl_metadata("User:alice").await.unwrap();
+        drop(
+            runtime
+                .refresh_metadata(Some("alice"), Some("User:alice"))
+                .await
+                .unwrap(),
+        );
         let generation_after_initial_sync = runtime.acl_generation();
 
         let stored_user = runtime
@@ -1226,12 +1292,115 @@ mod tests {
             .unwrap();
         assert_eq!(stored_acl, acl);
 
-        runtime.sync_user_metadata(Some("alice")).await.unwrap();
-        runtime.sync_acl_metadata("User:alice").await.unwrap();
+        drop(
+            runtime
+                .refresh_metadata(Some("alice"), Some("User:alice"))
+                .await
+                .unwrap(),
+        );
         assert_eq!(runtime.acl_generation(), generation_after_initial_sync);
 
         runtime.shutdown().await.expect("runtime should shut down");
         let _ = fs::remove_dir_all(test_dir);
+    }
+
+    #[tokio::test]
+    async fn remote_metadata_revocation_and_outage_apply_to_remoting_and_existing_grpc_principals() {
+        use std::sync::atomic::Ordering;
+
+        let temp = tempfile::tempdir().unwrap();
+        let metadata = Arc::new(alice_metadata());
+        let runtime = ProxyAuthRuntime::from_proxy_config_with_metadata_service(
+            &ProxyAuthConfig {
+                authentication_enabled: true,
+                authorization_enabled: true,
+                auth_config_path: temp.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            Some(metadata.clone()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let command = send_message_command("TopicA", "alice", "secret");
+        let context = remoting_auth_context("127.0.0.1", "channel");
+        let principal = runtime
+            .authenticate_remoting(&command, &context)
+            .await
+            .unwrap()
+            .unwrap();
+        let actions = [AuthorizationContextSpec {
+            resource: PolicyResource::of_topic("TopicA"),
+            actions: vec![Action::Pub],
+        }];
+        let grpc = || runtime.authorize_request("SendMessage", Some(&principal), &actions);
+        let remoting = || runtime.authorize_remoting(&context, &command);
+        grpc().await.unwrap();
+        remoting().await.unwrap();
+        let generation = runtime.acl_generation();
+
+        metadata.fail_acl.store(true, Ordering::SeqCst);
+        for error in [grpc().await.unwrap_err(), remoting().await.unwrap_err()] {
+            assert_eq!(error.descriptor(), &rocketmq_error::BROKER_LOOKUP_NOT_FOUND);
+        }
+        metadata.fail_acl.store(false, Ordering::SeqCst);
+        let acl = metadata.acls.lock().unwrap().remove("User:alice").unwrap();
+        for error in [grpc().await.unwrap_err(), remoting().await.unwrap_err()] {
+            assert_eq!(error.descriptor(), &rocketmq_error::AUTH_PERMISSION_DENIED);
+        }
+        assert!(runtime.acl_generation() > generation);
+        let mut wrong_subject = acl.clone();
+        wrong_subject.subject = Some("User:bob".into());
+        metadata.acls.lock().unwrap().insert("User:alice".into(), wrong_subject);
+        assert_eq!(
+            grpc().await.unwrap_err().descriptor(),
+            &rocketmq_error::PROTOCOL_BODY_INVALID
+        );
+        metadata.acls.lock().unwrap().insert("User:alice".into(), acl);
+        remoting().await.unwrap();
+        grpc().await.unwrap();
+
+        metadata.users.lock().unwrap().get_mut("alice").unwrap().user_status = Some("Disable".into());
+        assert!(runtime.authenticate_remoting(&command, &context).await.is_err());
+        assert!(grpc().await.is_err());
+        metadata.users.lock().unwrap().remove("alice");
+        assert!(remoting().await.is_err());
+        assert!(grpc().await.is_err());
+        runtime.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn remote_metadata_serializes_same_user_refresh_until_the_decision_finishes() {
+        use std::sync::atomic::Ordering;
+
+        let temp = tempfile::tempdir().unwrap();
+        let metadata = Arc::new(alice_metadata());
+        let runtime = ProxyAuthRuntime::from_proxy_config_with_metadata_service(
+            &ProxyAuthConfig {
+                authentication_enabled: true,
+                auth_config_path: temp.path().to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            Some(metadata.clone()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let decision = runtime.refresh_metadata(Some("alice"), None).await.unwrap();
+        let other = runtime.clone();
+        let command = send_message_command("TopicA", "alice", "secret");
+        let context = remoting_auth_context("127.0.0.1", "channel");
+        let mut next = Box::pin(other.authenticate_remoting(&command, &context));
+        assert!(futures::poll!(next.as_mut()).is_pending());
+        assert_eq!(metadata.user_reads.load(Ordering::SeqCst), 1);
+        metadata.users.lock().unwrap().get_mut("alice").unwrap().username = Some("bob".into());
+        drop(decision);
+        assert_eq!(
+            next.await.unwrap_err().descriptor(),
+            &rocketmq_error::PROTOCOL_BODY_INVALID
+        );
+        assert_eq!(metadata.user_reads.load(Ordering::SeqCst), 2);
+        runtime.shutdown().await.unwrap();
     }
 
     #[tokio::test]
@@ -1490,6 +1659,59 @@ accounts:
 
         restarted.shutdown().await.expect("runtime should shut down");
         let _ = fs::remove_dir_all(test_dir);
+    }
+
+    #[tokio::test]
+    async fn remoting_authorization_checks_each_admin_write_resource() {
+        use rocketmq_model::common::config::TopicConfig;
+        use rocketmq_protocol::protocol::body::create_topic_list_request_body::CreateTopicListRequestBody;
+        use rocketmq_protocol::protocol::RemotingSerializable;
+
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = ProxyAuthRuntime::from_proxy_config(&ProxyAuthConfig {
+            authentication_enabled: true,
+            authorization_enabled: true,
+            auth_config_path: temp.path().to_string_lossy().into_owned(),
+            ..ProxyAuthConfig::default()
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        runtime.create_user(normal_user("operator", "secret")).await.unwrap();
+        runtime
+            .create_acl(Acl::of(
+                "operator",
+                SubjectType::User,
+                Policy::of(
+                    vec![PolicyResource::of_topic("A"), PolicyResource::of_group("A".into())],
+                    vec![Action::Create],
+                    None,
+                    PolicyDecision::Allow,
+                ),
+            ))
+            .await
+            .unwrap();
+        let context = remoting_auth_context("127.0.0.1", "admin-write");
+        let topics = |names: &[&str]| {
+            let body = CreateTopicListRequestBody {
+                topic_config_list: names.iter().map(|name| TopicConfig::new(*name)).collect(),
+            };
+            RemotingCommand::create_remoting_command(RequestCode::UpdateAndCreateTopicList)
+                .set_body(body.encode().unwrap())
+        };
+        let allowed = sign_remoting_command(topics(&["A"]), "operator", "secret");
+        runtime.authenticate_remoting(&allowed, &context).await.unwrap();
+        runtime.authorize_remoting(&context, &allowed).await.unwrap();
+
+        let group = RemotingCommand::create_remoting_command(RequestCode::UpdateAndCreateSubscriptionGroup)
+            .set_body(r#"{"groupName":"A"}"#);
+        for denied in [topics(&["A", "B"]), group] {
+            let command = sign_remoting_command(denied, "operator", "secret");
+            runtime.authenticate_remoting(&command, &context).await.unwrap();
+            let error = runtime.authorize_remoting(&context, &command).await.unwrap_err();
+            assert_eq!(error.descriptor(), &rocketmq_error::AUTH_PERMISSION_DENIED);
+        }
+        runtime.shutdown().await.unwrap();
     }
 
     #[tokio::test]

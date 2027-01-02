@@ -24,7 +24,7 @@ CLI 将本地分派和远端执行分开处理。
   远端域命令校验原有 ACL 环境变量。`doctor` 仅使用所选环境的凭据引用。
   远端命令初始化远程通信默认值，退出时先关闭客户端，再关闭运行时。
 - 私有命令目录从 Clap 提取规范名称、别名、选项和互斥约束，按完整命令路径记录已核查的副作用。
-  17 个命令域共 102 个命令，涵盖 94 个活跃 Java 操作和 8 个 Rust 扩展。别名、自动生成的帮助、独立的 `show`、`find`、`explain`、`context show`、`doctor`
+  17 个命令域共 103 个命令，涵盖 94 个活跃 Java 操作和 9 个 Rust 扩展。别名、自动生成的帮助、独立的 `show`、`find`、`explain`、`context show`、`doctor`
   和两个已排除的 BrokerContainer 操作不计入域命令。
 - **命令适配器**：各 subcommand 将 CLI 参数转换为 `rocketmq-admin-core` request DTO，调用 core service，并渲染结构化结果。
 - **Core services**：`rocketmq-admin-core` 持有 CLI 和 TUI 复用的 admin request model、service、routing 和 RPC-facing 行为。
@@ -1361,7 +1361,7 @@ Delete topic Orders from every Broker of east? [y/N]
 | --- | --- |
 | `topic` | `deleteTopic` |
 | `consumer` | `deleteSubGroup` |
-| `auth` | `deleteUser`、`deleteAcl` |
+| `auth` | `deleteUser`、`deleteAcl`、`reconcile --apply` |
 | `nameserver` | `deleteKvConfig` |
 | `broker` | `cleanUnusedTopic`、`cleanExpiredCQ`、`deleteExpiredCommitLog`、`removeColdDataFlowCtrGroupConfig`、`resetMasterFlushOffset` |
 | `controller` | `cleanBrokerMetadata` |
@@ -1393,6 +1393,71 @@ CLI 还会尝试删除该组的重试和死信 Topic。用 `-b` 指定单台 Bro
 其他预览需要远端读取，客户端启动时还可能执行 NameServer 地址发现。
 远端预览遇到必要读取失败、返回的成员信息不完整或没有匹配目标时会以错误退出。
 列出地址不能证明目标可达，也不能证明当前身份有权变更。
+
+## 在 HA 集群中写入和核对用户及 ACL
+
+执行 `auth createUser`、`updateUser`、`deleteUser`、`createAcl`、`updateAcl` 或 `deleteAcl` 时，
+`-b HOST:PORT` 直接访问指定 Broker。Rust 认证元数据同步开启时，副本拒绝此类定向写入，
+写入主节点的变更会同步到整个组。`-c CLUSTER` 按 NameServer 返回的集群快照，对所有主从 Broker
+地址去重后逐一写入。两个更新命令现在也会写入从节点。CLI 复用现有的 Broker RPC，不提供后台自动同步。
+
+`auth` 命令默认使用 `HmacSHA256` 签名。访问要求 `HmacSHA1` 的 Java 5.5 Broker 时，提供 ACL
+凭据并为本次命令指定 `--signature-algorithm HmacSHA1`。同一条命令访问的所有节点都使用指定算法，
+包括 `reconcile` 的源端和目标端。CLI 不会更换算法重试。显式指定算法必须提供凭据。
+传输认证数据时请使用启用证书验证的 TLS。
+
+```bash
+rocketmq-admin-cli auth getUser -b java-broker.example:10911 -u alice --signature-algorithm HmacSHA1
+```
+
+离线节点可能已从 NameServer 注销。使用 `-c` 时，可多次指定 `--expect-broker HOST:PORT`，
+或用逗号分隔多个注册地址，检查是否有节点缺席。CLI 仍会写入所有已注册的节点。
+预期地址未出现在快照中时，CLI 将其标为 `missing`，不会向该地址发起请求。
+
+```bash
+rocketmq-admin-cli auth updateAcl -c east -s User:alice -r Topic:Orders -a Pub -d Allow \
+  --expect-broker broker-a.example:10911,broker-b.example:10911
+```
+
+集群写入未全部成功时，标准错误会列出每个 Broker 的状态。`applied` 表示 Broker 已确认写入。
+请逐台核对标为 `denied`、`failed` 或 `missing` 的节点。
+全部被拒绝时退出码为 `77`，部分失败或结果不完整时为 `70`。已成功的写入不会回滚。
+
+写入结果不确定时，CLI 会查询 Broker 的运行时统计信息。若启用了 Rust 认证元数据同步，
+`-b` 和 `-c` 都会报告 `replication_unconfirmed`，退出码为 `70`。变更可能已在主节点生效，
+单节点读回无法确认复制结果。请先核对当前主节点和各副本的状态，再决定是否重试。
+使用 `-c` 时，只有成功查询统计信息且响应中没有 `authWriteScope` 字段（Java 或独立 Rust 节点），
+才会在读回结果匹配时标为 `verified`。查询失败或读回无法确认时，该节点标为 `unconfirmed`。
+CLI 不会自动重试写入。
+
+Broker 重新加入集群后，选择状态可信的源节点（`-f`），核对一个用户及其 ACL。
+第一条命令只读，发现差异时退出码非零。第二条命令会**修改独立目标节点**（`-t`）。
+
+```bash
+rocketmq-admin-cli auth reconcile -f broker-a.example:10911 -t broker-b.example:10911 -u alice
+rocketmq-admin-cli auth reconcile -f broker-a.example:10911 -t broker-b.example:10911 -u alice --apply
+```
+
+请先检查用户变更类型和 ACL 条目数。如果修复需要删除目标节点独有的用户或 ACL 条目，
+CLI 会在写入前停止，除非同时指定 `--apply --prune`。凭据缺失或被掩码时无法确认两端一致。
+修复未全部成功时，先重新执行只读核对，再决定是否重试。
+
+`copyUser`、`copyAcl` 和 `reconcile --apply` 默认只允许本地写入。若目标启用了 Rust 认证元数据同步，
+请指定当前主节点，并用 `--target-group CLUSTER/BROKER` 明确选择**整个目标组**。
+该操作需要读取两端的运行时统计信息。源和目标必须属于不同的组。同组内只做只读核对，由主节点自动同步副本。
+角色或已发布版本发生变化可能导致修复中止，请重新核对后再继续。
+组内复制未确认时，`reconcile` 会报告 `ReplicationUnconfirmed` 并停止，`confirmedWrites`
+不计入本次写入。批量复制到 HA 组时，当前项标为 `replication_unconfirmed`，其余未执行项标为
+`not_attempted`。
+
+```bash
+rocketmq-admin-cli auth reconcile -f source.example:10911 -t master.example:10911 -u alice --apply --target-group east/broker-a
+```
+
+建议使用独立的管理员账号。ACL 存在差异时，修复过程会保持目标用户禁用，直到完成校验。
+操作中断后请先检查用户是否仍处于禁用状态。`copyUser` 仅复制用户信息，保留账号状态。
+全量复制也会逐个读取完整用户信息，写入后逐个读回核对。密码缺失或被掩码时拒绝复制。
+需要同时迁移用户和 ACL 时请使用 `reconcile`。
 
 ## 复制用户、ACL 和重置位点
 
@@ -1479,7 +1544,7 @@ rocketmq-admin-cli topic topicList
 
 | Domain | 作用 |
 | --- | --- |
-| `auth` | User 和 ACL 的 create、update、delete、list、get、copy 操作。 |
+| `auth` | 创建、更新、删除、列举、查询、复制和核对用户及 ACL。 |
 | `broker` | Broker config、status、cleanup、cold-data flow control、timer、epoch 和 CommitLog 操作。 |
 | `cluster` | Cluster listing 和 cluster-wide send latency diagnostics。 |
 | `connection` | Consumer 和 producer connection inspection。 |

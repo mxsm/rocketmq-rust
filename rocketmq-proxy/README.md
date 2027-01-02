@@ -52,6 +52,21 @@ the application's injected parent context. Injected service managers and custom 
 context. Cleanup stops dependency health, the Broker Remoting handler, the dependency task group, authentication,
 and the parent Proxy task group, in that order, using one shared deadline and collecting cleanup failures.
 
+### Cluster startup
+
+The built-in Cluster backend checks NameServer for a master in the configured
+cluster and reads its runtime metadata before binding gRPC or Remoting. Both
+reads share one probe deadline. Java Brokers may omit `authWriteScope`. If a
+Broker supplies it, the scope must be available and match the cluster and Broker
+group. A successful probe confirms access to this Broker's metadata only.
+
+During a cold start, the Proxy retries transient failures, timeouts and Broker
+permission denials for up to 60 seconds in total. An HA Broker awaiting its first
+lease can return the same denial as invalid credentials. The Proxy keeps the
+configured signer on every attempt, so a permanent denial can delay startup
+failure by up to a minute. Shutdown cancels the wait. Local mode keeps its
+single initial probe.
+
 ## Protocol Surface
 
 ### gRPC
@@ -261,7 +276,8 @@ aclFileWatchEnabled = false
 | `runtime.consumerResponsePermits` | `1024` | Maximum concurrent Receive/Pull response streams retaining broker results. |
 | `runtime.consumerResponseBytes` | `67108864` | Hard retained-byte budget shared by Receive/Pull response streams. |
 | `runtime.*RatePerSecond` | `0` | Optional per-boundary QPS limits; zero disables rate limiting without changing inflight permits. |
-| `cluster.metadataCacheTtlMs` | `5000` | Metadata cache TTL used by cluster clients and auth metadata refresh. |
+| `cluster.metadataCacheTtlMs` | `5000` | Cache lifetime for topic message types and subscription groups. User and ACL lookups bypass this cache. |
+| `dependencyHealth.timeoutMs` | `3000` | Timeout for one complete backend probe. Cluster startup also has a 60-second overall probe budget. |
 | `enableAclRpcHookForClusterMode` | `false` | Adds the proxy inner credentials as an ACL RPC hook for cluster calls. |
 | `runtime.*Permits` | varies | Per-area concurrency guards for route, producer, consumer, and client-manager RPCs. |
 | `session.clientTtlMs` | `60000` | Client session TTL. |
@@ -279,7 +295,17 @@ gRPC and remoting ingress:
   `channel-id`, and `x-mq-client-id`.
 - Remoting requests use RocketMQ ACL fields such as `AccessKey` and `Signature`.
 - ACL file settings support local metadata and optional watcher-based reload.
-- In cluster mode, auth metadata can be refreshed through broker metadata APIs.
+
+For requests that require remote checks, the built-in Cluster backend looks up
+the master through NameServer for each user or ACL read. It refreshes the user
+before authentication and the user and ACL before authorization. The next
+check sees grants and revocations once the master exposes them. If a lookup
+fails or no master is available, the request fails even if the Proxy has a
+local copy. Proxy drain management continues to use local credentials.
+
+This increases NameServer and Broker traffic. Concurrent checks for the same
+user wait for each other across both protocols so a late response cannot
+overwrite a newer decision.
 
 Sensitive embedded credentials are redacted from `ProxyAuthConfig` debug output.
 

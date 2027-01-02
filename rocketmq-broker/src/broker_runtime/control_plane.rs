@@ -650,6 +650,37 @@ impl BrokerRuntime {
         }
     }
 
+    pub(super) fn schedule_auth_synchronize(&mut self) -> bool {
+        let Some(sync) = self
+            .composition
+            .request_pipeline
+            .auth_admin_service
+            .as_ref()
+            .and_then(|service| service.sync.clone())
+        else {
+            return !self.composition.state.broker_config().auth_metadata_sync_enabled;
+        };
+        let cancellation = self.lifecycle.scheduled_tasks.group().cancellation_token();
+        let registered = self.lifecycle.scheduled_tasks.schedule(
+            ScheduledTaskConfig::fixed_rate_no_overlap("broker.auth.synchronize", Duration::from_millis(250)),
+            ScheduledExecutionPolicy::default(),
+            move || {
+                let sync = sync.clone();
+                let cancellation = cancellation.clone();
+                async move {
+                    if !cancellation.is_cancelled() {
+                        sync.poll().await;
+                    }
+                }
+            },
+        );
+        if registered.is_err() {
+            error!("Failed to schedule Broker authentication metadata synchronization");
+            return false;
+        }
+        true
+    }
+
     /// Schedules non-overlapping replica sync checks every three seconds after a
     /// ten-second initial delay. While `scope` permits synchronization, a full
     /// sync is due once more than ten seconds have elapsed since scheduling or
@@ -688,7 +719,13 @@ impl BrokerRuntime {
                         }
                         if current_millis() - last_sync_time_ms.load(Ordering::Relaxed) > 10_000 {
                             if let Some(slave_synchronize) = slave_synchronize.as_ref() {
-                                slave_synchronize.sync_all().await;
+                                // A delayed legacy Topic response must never overwrite a
+                                // snapshot already acknowledged to the Controller HA master.
+                                if config_state.broker_snapshot().auth_metadata_sync_enabled {
+                                    slave_synchronize.sync_non_topic_metadata().await;
+                                } else {
+                                    slave_synchronize.sync_all().await;
+                                }
                             }
                             last_sync_time_ms.store(current_millis(), Ordering::Relaxed);
                         }

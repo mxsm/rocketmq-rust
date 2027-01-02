@@ -254,6 +254,75 @@ contracts remain separate.
 Privileged maintenance requests use a dedicated authorization path. Their routes require maintenance configuration,
 an initialized auth runtime, and a validated maintenance policy reference; they are not enabled by the auth flags alone.
 
+### Replicating dynamic users, ACLs and Topics in Controller HA
+
+`broker.authMetadataSyncEnabled` defaults to `false`. Enable it on every Broker in one Rust Controller HA group
+when provisioning the group. Use the same private protocol version on all members. Back up the auth directories,
+Topic files and Controller data together. Reconcile differences before migrating existing data. The elected master's dynamic records replace the followers' records, including deletions.
+Keep YAML accounts, bootstrap users and internal credentials consistent across nodes. They remain local.
+Use separate names for static and dynamic accounts.
+
+1. Set `enableControllerMode`, `authenticationEnabled`, `authorizationEnabled` and `authMetadataSyncEnabled` to
+   `true` in the existing `[broker]` table. Configure matching internal RPC credentials and signature algorithms.
+2. Mount a file containing exactly 32 random bytes, without encoding or a trailing newline. Set
+   `ROCKETMQ_AUTH_SYNC_KEY_FILE` to its path on the Brokers only. Use a separate key for each group.
+   Preserve that key for recovery. Keep clocks synchronized within 30 seconds.
+3. Prefer sending user and ACL writes to the current master. Java clients use the existing Admin commands.
+   A synchronized follower relays a signed cluster write to the master, which verifies the original credentials and
+   permissions. Duplicate creates must match the existing account exactly. A stale concurrent write may fail.
+   The private Broker RPC (6101) requires the internal signature and an authenticated group envelope.
+   Java Brokers cannot participate in this replication protocol.
+
+The Rust Admin CLI binds `-b` writes to the addressed Broker. Use the master when synchronization is on.
+Replicas reject these direct writes. Copy and repair commands default to a local destination. To apply them
+to an entire replicated group, explicitly name the group and target its master. The Broker checks the group,
+master, epoch and published revision under the mutation lock. After a conflict, compare again before resuming.
+Legacy Admin clients without the optional `authWriteScope` field retain broadcast and forwarding behavior.
+
+Retry an interrupted user deletion before reusing the name. The Broker removes any remaining ACL even when
+the user is already absent. A leftover ACL blocks creation of a new user with the same name.
+
+Followers poll every 250 ms. A returning replica fetches a fresh snapshot, installs it and compares its local
+view before reporting eligibility to the Controller. HTTP `/readyz` reflects process startup and NameServer
+registration may already be visible. Check the Controller's sync state set and a signed read on each replica
+to verify auth recovery. A group key mismatch keeps the returning replica out of the sync state set and
+blocks client requests even if HTTP returns 200.
+
+The master checks its Controller write lease and Store readiness before accepting writes, publishing
+snapshots and confirming replication. Each poll requires the Controller leader's membership view and a reverse
+RPC to the follower's registered Broker address. Allow direct connections in both directions within the group.
+Use the same private RPC version on every Broker. A follower stops serving client requests after three seconds
+without an authenticated in-sync response, or when it learns of its removal from the set. A durable installation
+can still qualify it for admission or election. Cluster Proxy refreshes user and ACL data on each check.
+
+On a role change the follower first obtains the new master's matching CommitLog epoch history.
+If the master is still waiting for a lease, the next Controller refresh retries the transition. A replica with
+incompatible history remains fenced. The authentication snapshot cannot repair a divergent message log.
+Cluster Proxy waits up to 60 seconds for a usable master route and a successful metadata probe at startup.
+
+Send Topic administration to the current master. Single, batch, static, conditional and delete operations
+require durable replication of Topic configuration and queue mappings before returning success. Followers
+fetch the complete Topic snapshot only when needed. This replaces periodic Topic pulls in enabled groups.
+The guarantee applies to successful Admin calls. Implicit Topic creation during a send and periodic
+subscription group replication do not have this barrier. Provision consumer groups ahead of a failover.
+
+After a complete outage each Broker validates its local `auth-recovery.v1` against the group key, durable
+authentication data, both Topic versions and the Controller's retained membership and term. A matching
+record can qualify that Broker for election. It never restores a write lease or previous acknowledgements.
+Keep the original volumes, registered addresses and group key. An established group with no valid records
+cannot bootstrap from empty state. For older groups without records or a key change, plan a migration
+to a newly provisioned group with verified data. Never erase Controller history to force an election.
+
+A successful replicated write requires durable local snapshots and fresh acknowledgements from every
+other member of the same committed set, subject to `minInSyncReplicas`. A changed term, membership or
+set epoch invalidates outstanding confirmations. The master waits up to two seconds for acknowledgements.
+A timeout (`RpcTimeOut`) may leave local changes. Rust Admin reports `replication_unconfirmed` for an
+unconfirmed replicated write. Verify the elected master and every replica before retrying. Users and ACLs
+remain in separate files. Failed installations retry the affected writes before acknowledging the snapshot.
+The encrypted channel accepts 8 KiB requests and 8 MiB responses. The authentication snapshot (including
+its 21-byte header) and the separate Topic snapshot must each fit within one response. Direct larger
+individual writes to the master.
+
 ### Logging and Observability
 
 The startup log filter precedence is `--log-filter`, `RUST_LOG`, `logging.filter`, legacy root `logFilter`, then the

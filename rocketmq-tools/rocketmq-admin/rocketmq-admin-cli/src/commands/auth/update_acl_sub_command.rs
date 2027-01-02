@@ -25,11 +25,17 @@ use crate::commands::CommandExecute;
     .required(true)
     .args(&["cluster_name", "broker_addr"])))]
 pub struct UpdateAclSubCommand {
+    #[command(flatten)]
+    signing: super::AuthSigning,
+
     #[arg(short = 'c', long = "clusterName", required = false)]
     cluster_name: Option<String>,
 
     #[arg(short = 'b', long = "brokerAddr", required = false)]
     broker_addr: Option<String>,
+
+    #[command(flatten)]
+    expected: super::ExpectedBrokers,
 
     #[arg(short = 's', long = "subject", required = true)]
     subject: String,
@@ -53,6 +59,7 @@ impl CommandExecute for UpdateAclSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
+        let credentials = self.signing.credentials(credentials)?;
         let request = UpdateAclRequest::try_new(
             self.broker_addr.clone(),
             self.cluster_name.clone(),
@@ -61,9 +68,10 @@ impl CommandExecute for UpdateAclSubCommand {
             self.actions.clone(),
             self.decision.clone(),
             self.source_ip.clone(),
-        )?;
-        let result =
-            AuthService::update_acl_by_request_with_credentials(request, credentials, client_runtime.clone()).await?;
+        )?
+        .with_expected_brokers(self.expected.addrs.clone())?;
+        let report = AuthService::update_acl_report_with_credentials(request, credentials, client_runtime).await?;
+        let result = super::report_write("updateAcl", report)?;
         for broker_addr in result.broker_addrs {
             println!("Update access control list (ACL) for {} was successful.", broker_addr);
         }

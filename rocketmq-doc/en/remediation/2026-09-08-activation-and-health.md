@@ -64,8 +64,10 @@ raw probe response bodies.
 ## Continuous health
 
 All required listeners must bind and the initial backend check must succeed before
-readiness can become true. Initial failure or timeout enters common startup
-finalization. Thereafter one owned task probes at the configured interval, with
+readiness can become true. Cluster mode retries transient failures of the initial
+probe for up to 60 seconds with the same signer. Exhaustion, a terminal error or
+a failed Local probe enters common startup finalization. After startup one owned
+task probes at the configured interval, with
 jitter and no overlapping checks or catch-up burst. A brief failure retains
 readiness until the failure threshold or freshness deadline is reached. Recovery
 from degradation requires consecutive successes; initial startup requires one.
@@ -80,9 +82,10 @@ the snapshot.
   its runtime is not shutting down, and the actual Store reports writable and not
   shut down. A missing/unstarted backend cannot supply an empty successful check.
 - **Cluster:** bypass the local route cache, fetch fresh NameServer cluster metadata,
-  select a Broker from the configured cluster (prefer a master), and perform one
-  authenticated read-only `GET_BROKER_RUNTIME_INFO` request. Both reads share a
-  bounded deadline. A successful, decodable `KVTable` is required. This establishes
+  select a master in the configured cluster, and perform an authenticated read-only
+  `GET_BROKER_RUNTIME_INFO` request. Both reads share a bounded deadline per attempt.
+  The returned `KVTable` must decode. When present, the Rust `authWriteScope` field
+  must identify an available master in the selected group. This establishes
   a usable metadata path to the selected Broker; it does not certify every Broker,
   quorum replication, or end-to-end write success. The probe account needs this
   metadata permission and does not need message-send permission.

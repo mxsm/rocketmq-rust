@@ -434,10 +434,26 @@ impl<MS: BrokerAdminStore> BrokerConfigRequestHandler<MS> {
         _request_code: RequestCode,
         _request: &mut RemotingCommand,
     ) -> crate::broker_error::BrokerResult<Option<RemotingCommand>> {
+        self.runtime_info_with_scope(None)
+    }
+
+    pub(super) fn runtime_info_with_scope(
+        &self,
+        scope: Option<String>,
+    ) -> crate::broker_error::BrokerResult<Option<RemotingCommand>> {
         let mut response = RemotingCommand::create_success_response_command();
-        let runtime_info = self.prepare_runtime_info();
+        let mut runtime_info = self.prepare_runtime_info();
+        if let Some(value) = scope {
+            runtime_info.insert(
+                rocketmq_protocol::protocol::auth_write_scope::AUTH_WRITE_SCOPE.into(),
+                value.into(),
+            );
+        }
         let key_value_table = KVTable { table: runtime_info };
-        response.set_body_mut_ref(serde_json::to_string(&key_value_table).unwrap());
+        response.set_body_mut_ref(
+            serde_json::to_string(&key_value_table)
+                .map_err(|err| crate::broker_error::internal("serialize broker runtime information", err))?,
+        );
         Ok(Some(response))
     }
 

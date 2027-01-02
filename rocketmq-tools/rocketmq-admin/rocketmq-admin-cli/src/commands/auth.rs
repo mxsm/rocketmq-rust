@@ -22,6 +22,7 @@ mod get_acl_sub_command;
 mod get_user_sub_command;
 mod list_acl_sub_command;
 mod list_users_sub_command;
+mod reconcile_sub_command;
 mod update_acl_sub_command;
 mod update_user_sub_command;
 
@@ -36,12 +37,56 @@ use crate::commands::auth::get_acl_sub_command::GetAclSubCommand;
 use crate::commands::auth::get_user_sub_command::GetUserSubCommand;
 use crate::commands::auth::list_acl_sub_command::ListAclSubCommand;
 use crate::commands::auth::list_users_sub_command::ListUsersSubCommand;
+use crate::commands::auth::reconcile_sub_command::ReconcileSubCommand;
 use crate::commands::auth::update_acl_sub_command::UpdateAclSubCommand;
 use crate::commands::auth::update_user_sub_command::UpdateUserSubCommand;
-use crate::ui::prompt::broker_scope;
+use crate::ui::prompt::{broker_scope, prompt_label};
 use clap::Subcommand;
-use rocketmq_admin_core::client_adapter::services::auth::AuthTarget;
+use rocketmq_admin_core::client_adapter::services::auth::{AuthOperationResult, AuthTarget, AuthWriteReport};
+use rocketmq_admin_core::core::security::{AdminCredentials, AdminSignatureAlgorithm};
 use rocketmq_error::Result as CanonicalResult;
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum Signature {
+    #[value(name = "HmacSHA256")]
+    HmacSha256,
+    #[value(name = "HmacSHA1")]
+    HmacSha1,
+}
+
+#[derive(Clone, Debug, Default, clap::Args)]
+struct AuthSigning {
+    /// Fix the ACL signature for this invocation. Default HmacSHA256. Java 5.5 uses HmacSHA1.
+    #[arg(long = "signature-algorithm", value_enum)]
+    signature_algorithm: Option<Signature>,
+}
+
+impl AuthSigning {
+    fn credentials(&self, credentials: Option<AdminCredentials>) -> CanonicalResult<Option<AdminCredentials>> {
+        let Some(signature) = self.signature_algorithm else {
+            return Ok(credentials);
+        };
+        let credentials = credentials.ok_or_else(|| crate::errors::configuration_missing("ROCKETMQ_ACL_ACCESS_KEY"))?;
+        let algorithm = match signature {
+            Signature::HmacSha256 => AdminSignatureAlgorithm::HmacSha256,
+            Signature::HmacSha1 => AdminSignatureAlgorithm::HmacSha1,
+        };
+        Ok(Some(credentials.with_signature_algorithm(algorithm)))
+    }
+}
+
+#[derive(Debug, Clone, clap::Args)]
+struct ExpectedBrokers {
+    /// Report missing cluster members. Repeat or separate with commas. Writes still target all registered addresses.
+    #[arg(
+        long = "expect-broker",
+        requires = "cluster_name",
+        conflicts_with = "broker_addr",
+        value_delimiter = ',',
+        value_name = "HOST:PORT"
+    )]
+    addrs: Vec<String>,
+}
 
 fn deletion_scope(target: &AuthTarget) -> String {
     match target {
@@ -124,6 +169,13 @@ pub enum AuthCommands {
     ListUsers(ListUsersSubCommand),
 
     #[command(
+        name = "reconcile",
+        about = "Compare one user and ACL across two brokers. Use --apply to repair the target",
+        long_about = None,
+    )]
+    Reconcile(ReconcileSubCommand),
+
+    #[command(
         name = "updateAcl",
         about = "Update Access Control List (ACL)",
         long_about = None,
@@ -155,10 +207,26 @@ impl CommandExecute for AuthCommands {
             AuthCommands::GetUser(value) => value.execute(credentials, client_runtime.clone()).await,
             AuthCommands::ListAcl(value) => value.execute(credentials, client_runtime.clone()).await,
             AuthCommands::ListUsers(value) => value.execute(credentials, client_runtime.clone()).await,
+            AuthCommands::Reconcile(value) => value.execute(credentials, client_runtime.clone()).await,
             AuthCommands::UpdateAcl(value) => value.execute(credentials, client_runtime.clone()).await,
             AuthCommands::UpdateUser(value) => value.execute(credentials, client_runtime.clone()).await,
         }
     }
+}
+
+fn report_write(operation: &'static str, report: AuthWriteReport) -> CanonicalResult<AuthOperationResult> {
+    // Keep successful invocations compatible with scripts. On failure show the
+    // entire outcome, including writes that took effect before another error.
+    if report.outcomes.iter().any(|outcome| !outcome.status.is_success()) {
+        for outcome in &report.outcomes {
+            eprintln!(
+                "{operation} {} {}",
+                prompt_label(outcome.broker_addr.as_str()),
+                outcome.status.as_str()
+            );
+        }
+    }
+    report.into_result()
 }
 
 fn report_copy_failures(

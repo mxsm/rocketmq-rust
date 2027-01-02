@@ -19,6 +19,14 @@ use super::super::*;
 impl BrokerRuntime {
     pub(in crate::broker_runtime) async fn initial_acl(&mut self) -> bool {
         let broker_config = self.composition.state.broker_config();
+        if broker_config.auth_metadata_sync_enabled
+            && !(broker_config.enable_controller_mode
+                && broker_config.authentication_enabled
+                && broker_config.authorization_enabled)
+        {
+            error!("Auth metadata sync requires Controller HA, authentication and authorization");
+            return false;
+        }
         let auth_config = build_auth_config(&broker_config);
         let maintenance_authorizer = match auth_config.maintenance_policy_reference() {
             Ok(Some(reference)) => match reference.load_from(auth_config.auth_config_path.as_str()) {
@@ -69,11 +77,36 @@ impl BrokerRuntime {
                     metrics_manager
                         .register_auth_observable_gauge(move || Some(auth_runtime_for_metrics.metrics_snapshot()));
                 }
-                self.composition.request_pipeline.auth_admin_service =
-                    Some(Arc::new(AuthAdminService::with_provider_registry_and_config(
-                        auth_runtime.provider_registry().clone(),
-                        auth_runtime.config().clone(),
-                    )));
+                let mut service = AuthAdminService::with_provider_registry_and_config(
+                    auth_runtime.provider_registry().clone(),
+                    auth_runtime.config().clone(),
+                );
+                if broker_config.auth_metadata_sync_enabled {
+                    let state = &self.composition.state;
+                    let mappings = state.topic_queue_mapping_manager_handle();
+                    state
+                        .controller_state
+                        .configure_auth_topic_recovery(&state.topic_config_manager_handle(), &mappings);
+                    let topics = crate::topic::manager::topic_replica_store::TopicReplicaStore::new(
+                        &state.topic_config_coordinator_handle(),
+                        &mappings,
+                    );
+                    let Some(sync) = crate::auth::replication::AuthSync::load(
+                        &state.service_context,
+                        state.controller_state.clone(),
+                        state.config_state.clone(),
+                        state.broker_outer_api.clone(),
+                        auth_runtime.clone(),
+                        topics,
+                    )
+                    .await
+                    else {
+                        error!("Auth metadata sync requires internal credentials and a 32-byte ROCKETMQ_AUTH_SYNC_KEY_FILE");
+                        return false;
+                    };
+                    service.sync = Some(sync);
+                }
+                self.composition.request_pipeline.auth_admin_service = Some(Arc::new(service));
                 self.composition.request_pipeline.auth_runtime = Some(auth_runtime);
                 true
             }

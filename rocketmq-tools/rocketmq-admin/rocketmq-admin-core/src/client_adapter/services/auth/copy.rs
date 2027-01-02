@@ -80,7 +80,7 @@ fn identity(value: Option<&CheetahString>) -> CanonicalResult<&CheetahString> {
 
 // List filters may return substring matches. Validate the whole response before
 // trusting the selected identity, even if a match appears in the first row.
-async fn exact_acl(
+pub(super) async fn exact_acl(
     admin: &impl CopyAdmin,
     broker: &CheetahString,
     subject: &CheetahString,
@@ -111,17 +111,35 @@ struct WriteReport {
 }
 
 impl WriteReport {
+    // An uncertain group acknowledgement also leaves the publication fence
+    // uncertain. Distinguish the attempted write from the untouched remainder.
+    fn stop_group(
+        &mut self,
+        broker: &CheetahString,
+        operation: &'static str,
+        attempted: CheetahString,
+        remaining: impl Iterator<Item = CheetahString>,
+    ) {
+        let error = errors::broker_operation_failed(operation, "unconfirmed group write");
+        let failure = |name, status| {
+            AuthOperationFailure::from_operation_error(broker.clone(), format!("{operation} {name} {status}"), &error)
+        };
+        self.failures
+            .push(failure(attempted, AuthWriteStatus::ReplicationUnconfirmed.as_str()));
+        self.failures
+            .extend(remaining.map(|name| failure(name, "not_attempted")));
+    }
+
     fn record(
         &mut self,
         broker: &CheetahString,
         operation: &'static str,
         name: CheetahString,
-        result: ClientResult<()>,
+        result: CanonicalResult<()>,
     ) {
         match result {
             Ok(()) => self.copied.push(name),
             Err(error) => {
-                let error = errors::mutation_error(operation, error);
                 self.failures.push(AuthOperationFailure::from_operation_error(
                     broker.clone(),
                     format!("{operation} {name}"),
@@ -151,46 +169,72 @@ impl WriteReport {
     }
 }
 
+fn unconfirmed_group_write(group: Option<&str>, result: &ClientResult<()>) -> bool {
+    group.is_some()
+        && result
+            .as_ref()
+            .is_err_and(|error| fanout::classify(error) == AuthWriteStatus::Unconfirmed)
+}
+
+async fn confirm_user(
+    admin: &impl CopyAdmin,
+    broker: &CheetahString,
+    name: &CheetahString,
+    user: &UserInfo,
+) -> CanonicalResult<()> {
+    // A rejected or inconclusive read after an acknowledged write is a partial
+    // result. Never classify it as permission denial of the original mutation.
+    match admin.get_user(broker.clone(), name.clone()).await {
+        Ok(Some(actual)) if reconcile::same_user(&actual, user) => Ok(()),
+        _ => Err(errors::broker_operation_failed(
+            "copyUser",
+            "cannot confirm copied user",
+        )),
+    }
+}
+
 pub(super) async fn copy_users(admin: &impl CopyAdmin, request: &CopyUsersRequest) -> CanonicalResult<CopyUsersResult> {
-    let mut skipped_usernames = Vec::new();
-    let users = if let Some(names) = request.usernames() {
-        let mut users = Vec::with_capacity(names.len());
-        for name in names {
-            match admin
-                .get_user(request.from_broker().clone(), name.clone())
-                .await
-                .map_err(|error| errors::mutation_error("copyUser", error))?
-            {
-                Some(user) if user.username.as_ref() == Some(name) => users.push(user),
-                Some(_) => return Err(invalid_identity()),
-                // An approved proposal binds every item in the displayed
-                // list. A missing source invalidates the entire write plan.
-                None if super::super::operator::active() => return Err(invalid_identity()),
-                None => skipped_usernames.push(name.clone()),
-            }
-        }
-        users
+    // Java listUsers may omit passwords. Use the list only for discovery, then
+    // fetch the complete record under the caller's own read permissions.
+    let names = if let Some(names) = request.usernames() {
+        names.to_vec()
     } else {
         admin
             .list_users(request.from_broker().clone(), CheetahString::default())
             .await
             .map_err(|error| errors::mutation_error("copyUser", error))?
+            .into_iter()
+            .map(|row| identity(row.username.as_ref()).cloned())
+            .collect::<CanonicalResult<Vec<_>>>()?
     };
-
-    // A failed lookup anywhere in this batch must leave the destination untouched.
-    let mut plan = Vec::with_capacity(users.len());
+    let mut skipped_usernames = Vec::new();
+    let mut users = Vec::with_capacity(names.len());
     let mut seen = HashSet::new();
-    for user in users {
-        let name = identity(user.username.as_ref())?.clone();
+    for name in names {
         if !seen.insert(name.clone()) {
             return Err(invalid_identity());
         }
+        match admin
+            .get_user(request.from_broker().clone(), name.clone())
+            .await
+            .map_err(|error| errors::mutation_error("copyUser", error))?
+        {
+            Some(user) if reconcile::complete_user(&user, &name) => users.push((name, user)),
+            // A listed user or an approved proposal must still exist.
+            None if request.usernames().is_some() && !super::super::operator::active() => skipped_usernames.push(name),
+            _ => return Err(invalid_identity()),
+        }
+    }
+
+    // A failed lookup anywhere in this batch must leave the destination untouched.
+    let mut plan = Vec::with_capacity(users.len());
+    for (name, user) in users {
         let action = match admin
             .get_user(request.to_broker().clone(), name.clone())
             .await
             .map_err(|error| errors::mutation_error("copyUser", error))?
         {
-            Some(target) if target.username.as_ref() == Some(&name) => Write::Update,
+            Some(target) if reconcile::complete_user(&target, &name) => Write::Update,
             Some(_) => return Err(invalid_identity()),
             None => Write::Create,
         };
@@ -198,8 +242,19 @@ pub(super) async fn copy_users(admin: &impl CopyAdmin, request: &CopyUsersReques
     }
 
     let mut report = WriteReport::default();
-    for (name, action, user) in plan {
-        let result = admin.write_user(request.to_broker().clone(), action, user).await;
+    let mut plan = plan.into_iter();
+    while let Some((name, action, user)) = plan.next() {
+        let result = admin
+            .write_user(request.to_broker().clone(), action, user.clone())
+            .await;
+        if unconfirmed_group_write(request.target_group.as_deref(), &result) {
+            report.stop_group(request.to_broker(), "copyUser", name, plan.map(|(name, ..)| name));
+            break;
+        }
+        let result = match result {
+            Ok(()) => confirm_user(admin, request.to_broker(), &name, &user).await,
+            Err(error) => Err(errors::mutation_error("copyUser", error)),
+        };
         report.record(request.to_broker(), "copyUser", name, result);
     }
     let (copied_usernames, failures) = report.finish()?;
@@ -247,8 +302,19 @@ pub(super) async fn copy_acl(admin: &impl CopyAdmin, request: &CopyAclRequest) -
     }
 
     let mut report = WriteReport::default();
-    for (subject, action, acl) in plan {
+    let mut plan = plan.into_iter();
+    while let Some((subject, action, acl)) = plan.next() {
         let result = admin.write_acl(request.to_broker().clone(), action, acl).await;
+        if unconfirmed_group_write(request.target_group.as_deref(), &result) {
+            report.stop_group(
+                request.to_broker(),
+                "copyAcl",
+                subject,
+                plan.map(|(subject, ..)| subject),
+            );
+            break;
+        }
+        let result = result.map_err(|error| errors::mutation_error("copyAcl", error));
         report.record(request.to_broker(), "copyAcl", subject, result);
     }
     let (copied_subjects, failures) = report.finish()?;

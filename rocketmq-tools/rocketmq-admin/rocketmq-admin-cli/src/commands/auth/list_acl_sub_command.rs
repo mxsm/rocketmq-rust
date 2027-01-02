@@ -32,6 +32,9 @@ use crate::commands::CommonArgs;
     .args(&["cluster_name", "broker_addr"])))]
 pub struct ListAclSubCommand {
     #[command(flatten)]
+    signing: super::AuthSigning,
+
+    #[command(flatten)]
     common_args: CommonArgs,
 
     #[arg(short = 'c', long = "clusterName", required = false)]
@@ -64,6 +67,7 @@ impl CommandExecute for ListAclSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
+        let credentials = self.signing.credentials(credentials)?;
         let request = ListAclRequest::try_new(
             self.broker_addr.clone(),
             self.cluster_name.clone(),

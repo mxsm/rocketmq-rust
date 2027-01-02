@@ -14,4 +14,5 @@
 
 pub mod acl_converter;
 pub mod auth_admin_service;
+pub(crate) mod replication;
 pub mod user_converter;

@@ -525,6 +525,15 @@ impl BrokerRuntime {
         }
         if let Some(auth_runtime) = &self.composition.request_pipeline.auth_runtime {
             broker_request_processor.set_auth_runtime(auth_runtime.clone());
+            if let Some(sync) = self
+                .composition
+                .request_pipeline
+                .auth_admin_service
+                .as_ref()
+                .and_then(|service| service.sync.clone())
+            {
+                broker_request_processor.set_auth_sync(sync);
+            }
         }
         broker_request_processor.set_broker_fast_failure(self.composition.state.broker_fast_failure.clone());
         let broker_config = self.composition.state.broker_config();

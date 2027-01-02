@@ -25,6 +25,9 @@ use rocketmq_error::Result as CanonicalResult;
     .args(&["cluster_name", "broker_addr"]))
 )]
 pub struct CreateUserSubCommand {
+    #[command(flatten)]
+    signing: super::AuthSigning,
+
     #[arg(
         short = 'c',
         long = "clusterName",
@@ -40,6 +43,9 @@ pub struct CreateUserSubCommand {
         help = "create user to which broker"
     )]
     broker_addr: Option<String>,
+
+    #[command(flatten)]
+    expected: super::ExpectedBrokers,
 
     #[arg(
         short = 'u',
@@ -72,15 +78,17 @@ impl CommandExecute for CreateUserSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
+        let credentials = self.signing.credentials(credentials)?;
         let request = CreateUserRequest::try_new(
             self.broker_addr.clone(),
             self.cluster_name.clone(),
             self.username.clone(),
             self.password.clone(),
             self.user_type.clone(),
-        )?;
-        let result =
-            AuthService::create_user_by_request_with_credentials(request, credentials, client_runtime.clone()).await?;
+        )?
+        .with_expected_brokers(self.expected.addrs.clone())?;
+        let report = AuthService::create_user_report_with_credentials(request, credentials, client_runtime).await?;
+        let result = super::report_write("createUser", report)?;
         for broker_addr in result.broker_addrs {
             println!("create user to {} success.", broker_addr);
         }

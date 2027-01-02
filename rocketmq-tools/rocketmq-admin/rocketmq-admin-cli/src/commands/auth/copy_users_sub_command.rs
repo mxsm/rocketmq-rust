@@ -22,6 +22,13 @@ use crate::commands::CommandExecute;
 
 #[derive(Debug, Clone, Parser)]
 pub struct CopyUsersSubCommand {
+    #[command(flatten)]
+    signing: super::AuthSigning,
+
+    /// Authorize writes across this HA group. Requires its current master as the target.
+    #[arg(long, value_name = "CLUSTER/BROKER")]
+    target_group: Option<String>,
+
     #[arg(
         short = 'f',
         long = "fromBroker",
@@ -53,8 +60,10 @@ impl CommandExecute for CopyUsersSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
+        let credentials = self.signing.credentials(credentials)?;
         let request =
-            CopyUsersRequest::try_new(self.from_broker.clone(), self.to_broker.clone(), self.usernames.clone())?;
+            CopyUsersRequest::try_new(self.from_broker.clone(), self.to_broker.clone(), self.usernames.clone())?
+                .with_target_group(self.target_group.clone());
         let from_broker = request.from_broker().clone();
         let to_broker = request.to_broker().clone();
         let result =

@@ -307,6 +307,10 @@ where
 
     pub async fn sync_all(&self) {
         self.sync_topic_config().await;
+        self.sync_non_topic_metadata().await;
+    }
+
+    pub(crate) async fn sync_non_topic_metadata(&self) {
         self.sync_consumer_offset().await;
         self.sync_delay_offset().await;
         self.sync_subscription_group_config().await;

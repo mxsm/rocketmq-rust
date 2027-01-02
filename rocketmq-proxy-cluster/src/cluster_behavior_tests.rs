@@ -78,6 +78,21 @@ async fn readiness_requires_fresh_configured_cluster_and_read_only_broker_metada
             Some(br#"{"table":{"brokerVersion":"5.3"}}"#.to_vec()),
             true,
         ),
+        (
+            ResponseCode::Success,
+            Some(br#"{"table":{"authWriteScope":"unavailable"}}"#.to_vec()),
+            false,
+        ),
+        (
+            ResponseCode::Success,
+            Some(br#"{"table":{"authWriteScope":"{\"cluster\":\"DefaultCluster\",\"group\":\"broker-a\",\"master\":2,\"epoch\":3,\"revision\":1}"}}"#.to_vec()),
+            true,
+        ),
+        (
+            ResponseCode::Success,
+            Some(br#"{"table":{"authWriteScope":"{\"cluster\":\"DefaultCluster\",\"group\":\"broker-b\",\"master\":2,\"epoch\":3,\"revision\":1}"}}"#.to_vec()),
+            false,
+        ),
         (ResponseCode::NoPermission, None, false),
         (ResponseCode::Success, None, false),
         (ResponseCode::Success, Some(b"invalid".to_vec()), false),
@@ -101,12 +116,78 @@ async fn readiness_requires_fresh_configured_cluster_and_read_only_broker_metada
     };
     client.clusters.lock().unwrap().push_back(Ok(readiness_cluster()));
     assert!(cluster_readiness_inner(&config, &mut state).await.is_err());
-    assert_eq!(client.readiness_calls.load(Ordering::Acquire), 5);
-    assert_eq!(client.metadata_calls.load(Ordering::Acquire), 4);
+    assert_eq!(client.readiness_calls.load(Ordering::Acquire), 8);
+    assert_eq!(client.metadata_calls.load(Ordering::Acquire), 7);
     assert!(
         events.lock().unwrap().is_empty(),
         "readiness must not start a producer or send messages"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn auth_metadata_reads_bypass_positive_and_negative_cache_and_require_a_master() {
+    let config = ClusterConfig::default();
+    assert!(!config.metadata_cache_ttl().is_zero());
+    let client = Arc::new(ScriptedClientIo::new(Arc::new(Mutex::new(Vec::new()))));
+    let mut state = ClusterWorkerState::new();
+    state.client = Some(client.clone());
+    let mut follower_only = readiness_cluster();
+    follower_only
+        .broker_addr_table
+        .as_mut()
+        .unwrap()
+        .get_mut("broker-a")
+        .unwrap()
+        .set_broker_addrs(HashMap::from([(1, "127.0.0.2:10911".into())]));
+    client.clusters.lock().unwrap().extend([
+        Ok(readiness_cluster()),
+        Ok(readiness_cluster()),
+        Ok(readiness_cluster()),
+        Ok(readiness_cluster()),
+        Ok(follower_only.clone()),
+        Ok(follower_only),
+        Ok(readiness_cluster()),
+        Ok(readiness_cluster()),
+    ]);
+    client
+        .users
+        .lock()
+        .unwrap()
+        .extend([None, Some(UserInfo::default()), None]);
+    client
+        .acls
+        .lock()
+        .unwrap()
+        .extend([None, Some(AclInfo::default()), None]);
+
+    // No clock advance between creation, loss of the master and revocation.
+    for present in [false, true] {
+        assert_eq!(
+            query_user_inner(&config, &mut state, "alice".into())
+                .await
+                .unwrap()
+                .is_some(),
+            present
+        );
+        assert_eq!(
+            query_acl_inner(&config, &mut state, "User:alice".into())
+                .await
+                .unwrap()
+                .is_some(),
+            present
+        );
+    }
+    assert!(query_user_inner(&config, &mut state, "alice".into()).await.is_err());
+    assert!(query_acl_inner(&config, &mut state, "User:alice".into()).await.is_err());
+    assert!(query_user_inner(&config, &mut state, "alice".into())
+        .await
+        .unwrap()
+        .is_none());
+    assert!(query_acl_inner(&config, &mut state, "User:alice".into())
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(client.readiness_calls.load(Ordering::Acquire), 8);
 }
 
 #[tokio::test(start_paused = true)]
@@ -159,6 +240,8 @@ struct ScriptedClientIo {
     pull_calls: AtomicUsize,
     readiness_calls: AtomicUsize,
     clusters: Mutex<VecDeque<Result<ClusterInfo, CanonicalError>>>,
+    users: Mutex<VecDeque<Option<UserInfo>>>,
+    acls: Mutex<VecDeque<Option<AclInfo>>>,
     metadata_responses: Mutex<VecDeque<Result<RemotingCommand, CanonicalError>>>,
     metadata_calls: AtomicUsize,
     cluster_delay: Option<Duration>,
@@ -195,6 +278,8 @@ impl ScriptedClientIo {
             pull_calls: AtomicUsize::new(0),
             readiness_calls: AtomicUsize::new(0),
             clusters: Mutex::new(VecDeque::new()),
+            users: Mutex::new(VecDeque::new()),
+            acls: Mutex::new(VecDeque::new()),
             metadata_responses: Mutex::new(VecDeque::new()),
             metadata_calls: AtomicUsize::new(0),
             cluster_delay: None,
@@ -622,7 +707,11 @@ impl ClusterClientIo for ScriptedClientIo {
         _username: CheetahString,
         _timeout_millis: u64,
     ) -> Result<Option<UserInfo>, CanonicalError> {
-        Err(unexpected_client_call("user"))
+        self.users
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| unexpected_client_call("user"))
     }
 
     async fn acl(
@@ -631,7 +720,11 @@ impl ClusterClientIo for ScriptedClientIo {
         _subject: CheetahString,
         _timeout_millis: u64,
     ) -> Result<Option<AclInfo>, CanonicalError> {
-        Err(unexpected_client_call("acl"))
+        self.acls
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| unexpected_client_call("acl"))
     }
 }
 

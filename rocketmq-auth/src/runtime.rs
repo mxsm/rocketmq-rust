@@ -80,6 +80,7 @@ use crate::RemotingAuthContext;
 
 const ACCESS_KEY: &str = "AccessKey";
 
+mod replica;
 mod startup;
 pub use startup::AuthStartupFailure;
 #[cfg(test)]
@@ -90,6 +91,9 @@ pub struct ProviderRegistry {
     owner: Arc<crate::provider_owner::ProviderOwner>,
     acl_white_list_snapshot: Arc<RwLock<WhiteList>>,
     acl_managed_access_keys: Arc<RwLock<HashSet<String>>>,
+    replica_gate: Arc<tokio::sync::Mutex<()>>,
+    replica_store: Option<Arc<crate::provider_owner::InitializedLocalProviders>>,
+    mounted_inner_user: Option<CheetahString>,
     acl_generation: Arc<AtomicU64>,
     acl_fingerprint: Arc<RwLock<Option<AclConfigFingerprint>>>,
     metrics: AuthMetrics,
@@ -125,6 +129,7 @@ impl ProviderRegistry {
             ],
         )?;
 
+        let durable = metadata_io.is_some() && !config.auth_config_path.trim().is_empty();
         let authentication_metadata_provider = Arc::new(
             LocalAuthenticationMetadataProvider::with_config_and_metadata_io(config, metadata_io.clone())?,
         );
@@ -134,13 +139,13 @@ impl ProviderRegistry {
         );
         authorization_metadata_provider.initialize(config.clone(), None)?;
 
-        Ok(Self::from_bundle(
-            crate::provider_owner::local_bundle(
-                authentication_metadata_provider,
-                Arc::new(authorization_metadata_provider),
-            ),
-            true,
-        ))
+        let (bundle, local) = crate::provider_owner::local_bundle(
+            authentication_metadata_provider,
+            Arc::new(authorization_metadata_provider),
+        );
+        let mut registry = Self::from_bundle(bundle, true);
+        registry.replica_store = durable.then_some(local);
+        Ok(registry)
     }
 
     fn from_bundle(bundle: crate::ProviderBundle, initialized: bool) -> Self {
@@ -148,6 +153,9 @@ impl ProviderRegistry {
             owner: crate::provider_owner::ProviderOwner::new(bundle, initialized),
             acl_white_list_snapshot: Arc::new(RwLock::new(WhiteList::default())),
             acl_managed_access_keys: Arc::new(RwLock::new(HashSet::new())),
+            replica_gate: Arc::default(),
+            replica_store: None,
+            mounted_inner_user: None,
             acl_generation: Arc::new(AtomicU64::new(0)),
             acl_fingerprint: Arc::new(RwLock::new(None)),
             metrics: AuthMetrics::default(),
@@ -164,7 +172,9 @@ impl ProviderRegistry {
         let config = config.clone();
         blocking
             .spawn_io("auth.provider-registry.load", move || {
-                Self::local_with_metadata_io(&config, Some(metadata_io))
+                let mut registry = Self::local_with_metadata_io(&config, Some(metadata_io))?;
+                registry.load_mounted_inner_user(&config);
+                Ok(registry)
             })
             .await
             .map_err(AuthServiceError::metadata_io)?
@@ -891,9 +901,8 @@ impl AuthorizationService {
                 self.metrics.record_authorization_result(false);
             })?;
 
-        for context in contexts {
-            let decision = self.provider.authorize(&context).await?;
-            require_authorization(decision)?;
+        if !contexts.is_empty() {
+            require_authorization(self.provider.authorize_all(&contexts).await?)?;
         }
 
         Ok(())
@@ -927,8 +936,8 @@ impl AuthorizationService {
                 project_authorization_error(&error)
             })?;
 
-        for context in contexts {
-            match self.provider.authorize(&context).await {
+        if !contexts.is_empty() {
+            match self.provider.authorize_all(&contexts).await {
                 Ok(AuthorizationDecision::Allow) => {}
                 Ok(AuthorizationDecision::Deny(_)) => {
                     return Ok(DetailedDecision::Deny);
@@ -1067,6 +1076,7 @@ fn start_acl_file_watcher(
 
 async fn apply_acl_config(provider_registry: &ProviderRegistry, acl_config: &AclConfig) -> AuthServiceResult<usize> {
     let prepared_config = prepare_acl_config(acl_config)?;
+    let _guard = provider_registry.replica_gate.lock().await;
     let previous_access_keys = provider_registry.acl_managed_access_keys()?;
     let importer = provider_registry
         .owner
@@ -1078,12 +1088,16 @@ async fn apply_acl_config(provider_registry: &ProviderRegistry, acl_config: &Acl
         .map(|key| crate::SubjectKey::from_subject(&User::of(key.as_str())))
         .collect();
     let _operation = provider_registry.owner.admission.enter()?;
+    // The importer updates users and ACLs separately. Keep newly imported
+    // credentials private even if a later write fails or is cancelled.
+    let mut pending_access_keys = previous_access_keys;
+    pending_access_keys.extend(prepared_config.access_keys.iter().cloned());
+    provider_registry.set_acl_managed_access_keys(pending_access_keys)?;
+    let _invalidate = replica::InvalidateOnDrop(Some(provider_registry));
     importer.import(&prepared_config.accounts, &removed).await?;
 
     provider_registry.set_acl_white_list_snapshot(prepared_config.white_list_snapshot)?;
     provider_registry.set_acl_managed_access_keys(prepared_config.access_keys)?;
-    provider_registry.advance_acl_generation();
-
     Ok(prepared_config.accounts_len)
 }
 
@@ -1249,17 +1263,22 @@ fn required_plain_field<'a>(
 }
 
 async fn seed_initial_users(provider_registry: &ProviderRegistry, config: &AuthConfig) -> AuthServiceResult<()> {
-    seed_init_authentication_user(provider_registry.authentication_metadata_provider(), config).await?;
-    seed_inner_client_user(provider_registry.authentication_metadata_provider(), config).await
+    for user in initial_users(config) {
+        create_user_if_absent(provider_registry.authentication_metadata_provider(), user).await?;
+    }
+    Ok(())
 }
 
-async fn seed_init_authentication_user(
-    provider: Arc<crate::UserMetadataHandle>,
-    config: &AuthConfig,
-) -> AuthServiceResult<()> {
+fn initial_users(config: &AuthConfig) -> impl Iterator<Item = User> {
+    initial_authentication_user(config)
+        .into_iter()
+        .chain(inner_client_user(config))
+}
+
+fn initial_authentication_user(config: &AuthConfig) -> Option<User> {
     let init_user = config.init_authentication_user.as_str().trim();
     if init_user.is_empty() {
-        return Ok(());
+        return None;
     }
 
     if init_user.starts_with('{') {
@@ -1268,7 +1287,7 @@ async fn seed_init_authentication_user(
             if user.user_status().is_none() {
                 user.set_user_status(UserStatus::Enable);
             }
-            return create_user_if_absent(provider, user).await;
+            return Some(user);
         }
     }
 
@@ -1279,17 +1298,14 @@ async fn seed_init_authentication_user(
         if !username.is_empty() && !password.is_empty() {
             let mut user = User::of_with_type(username, password, UserType::Super);
             user.set_user_status(UserStatus::Enable);
-            return create_user_if_absent(provider, user).await;
+            return Some(user);
         }
     }
 
-    Ok(())
+    None
 }
 
-async fn seed_inner_client_user(
-    provider: Arc<crate::UserMetadataHandle>,
-    config: &AuthConfig,
-) -> AuthServiceResult<()> {
+fn inner_client_user(config: &AuthConfig) -> Option<User> {
     #[derive(serde::Deserialize)]
     struct SessionCredentials {
         #[serde(rename = "accessKey")]
@@ -1299,17 +1315,11 @@ async fn seed_inner_client_user(
     }
 
     let credentials = config.inner_client_authentication_credentials.as_str().trim();
-    if credentials.is_empty() {
-        return Ok(());
-    }
-
-    let Ok(credentials) = serde_json::from_str::<SessionCredentials>(credentials) else {
-        return Ok(());
-    };
+    let credentials = serde_json::from_str::<SessionCredentials>(credentials).ok()?;
 
     let mut user = User::of_with_type(credentials.access_key, credentials.secret_key, UserType::Super);
     user.set_user_status(UserStatus::Enable);
-    create_user_if_absent(provider, user).await
+    Some(user)
 }
 
 async fn create_user_if_absent(provider: Arc<crate::UserMetadataHandle>, user: User) -> AuthServiceResult<()> {

@@ -94,7 +94,7 @@ impl<P: AclMetadataRead + ?Sized> AclAuthorizationHandler<P> {
     /// 2. Falls back to DEFAULT policies if no CUSTOM match
     /// 3. Sorts matched entries by priority
     /// 4. Returns the highest-priority entry
-    async fn match_policy_entries(&self, context: &DefaultAuthorizationContext, acl: &Acl) -> Option<PolicyEntry> {
+    fn match_policy_entries(&self, context: &DefaultAuthorizationContext, acl: &Acl) -> Option<PolicyEntry> {
         let mut matched_entries = Vec::new();
 
         // Step 1: Try CUSTOM policies first. ACLs normally contain one policy
@@ -240,6 +240,27 @@ impl<P: AclMetadataRead + ?Sized> AclAuthorizationHandler<P> {
 
         Ordering::Equal
     }
+    pub(crate) async fn load_for(&self, context: &DefaultAuthorizationContext) -> AuthServiceResult<Option<Acl>> {
+        let subject = context
+            .subject()
+            .ok_or_else(|| AuthServiceError::invalid_context("subject is missing"))?;
+        let key = SubjectKey::new(subject.subject_type(), subject.subject_key());
+        self.metadata_provider.lookup_acl(&key).await
+    }
+
+    /// The caller must bind every context to the subject used for the lookup.
+    pub(crate) fn evaluate(&self, context: &DefaultAuthorizationContext, acl: Option<&Acl>) -> AuthorizationDecision {
+        let Some(acl) = acl else {
+            return AuthorizationDecision::Deny(AuthorizationDenial::SubjectUnknown);
+        };
+        let Some(entry) = self.match_policy_entries(context, acl) else {
+            return AuthorizationDecision::Deny(AuthorizationDenial::PolicyNotApplicable);
+        };
+        if entry.decision() == Decision::Deny {
+            return AuthorizationDecision::Deny(AuthorizationDenial::PermissionDenied);
+        }
+        AuthorizationDecision::Allow
+    }
 }
 
 impl<P: AclMetadataRead + ?Sized + 'static> AuthorizationHandler for AclAuthorizationHandler<P> {
@@ -248,32 +269,8 @@ impl<P: AclMetadataRead + ?Sized + 'static> AuthorizationHandler for AclAuthoriz
         context: &'a DefaultAuthorizationContext,
     ) -> Pin<Box<dyn Future<Output = AuthServiceResult<AuthorizationDecision>> + Send + 'a>> {
         Box::pin(async move {
-            // Step 1: Extract subject from context
-            let subject_binding = context.subject();
-            let subject_wrapper = subject_binding
-                .as_ref()
-                .ok_or_else(|| AuthServiceError::invalid_context("subject is missing".to_owned()))?;
-
-            let subject = SubjectKey::new(subject_wrapper.subject_type(), subject_wrapper.subject_key());
-
-            // Step 2: Fetch ACL from metadata provider
-            let acl = self.metadata_provider.lookup_acl(&subject).await?;
-            let Some(acl) = acl else {
-                return Ok(AuthorizationDecision::Deny(AuthorizationDenial::SubjectUnknown));
-            };
-
-            // Step 3: Match policy entries
-            let Some(matched_entry) = self.match_policy_entries(context, &acl).await else {
-                return Ok(AuthorizationDecision::Deny(AuthorizationDenial::PolicyNotApplicable));
-            };
-
-            // Step 4: Check decision
-            if matched_entry.decision() == Decision::Deny {
-                return Ok(AuthorizationDecision::Deny(AuthorizationDenial::PermissionDenied));
-            }
-
-            // Step 5: Authorization granted
-            Ok(AuthorizationDecision::Allow)
+            let acl = self.load_for(context).await?;
+            Ok(self.evaluate(context, acl.as_ref()))
         })
     }
 }

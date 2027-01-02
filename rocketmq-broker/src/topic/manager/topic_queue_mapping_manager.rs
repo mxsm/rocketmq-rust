@@ -263,25 +263,52 @@ impl TopicQueueMappingManager {
             TopicQueueMappingUtils::check_logic_queue_mapping_item_offset(items)?;
         }
 
-        match self.topic_queue_mapping_table.entry(topic) {
-            Entry::Vacant(entry) => {
-                entry.insert(Arc::new(topic_queue_mapping_detail));
-            }
-            Entry::Occupied(mut entry) => {
-                let current = Arc::clone(entry.get());
-                if !force {
-                    ensure_mapping_successor(&current, &topic_queue_mapping_detail)?;
+        {
+            let mut version = self.data_version.lock();
+            match self.topic_queue_mapping_table.entry(topic) {
+                Entry::Vacant(entry) => {
+                    entry.insert(Arc::new(topic_queue_mapping_detail));
                 }
-                let hosted_queues = topic_queue_mapping_detail.hosted_queues.get_or_insert_default();
-                for (queue_id, items) in current.hosted_queues.iter().flatten() {
-                    hosted_queues.entry(*queue_id).or_insert_with(|| items.clone());
+                Entry::Occupied(mut entry) => {
+                    let current = Arc::clone(entry.get());
+                    if !force {
+                        ensure_mapping_successor(&current, &topic_queue_mapping_detail)?;
+                    }
+                    let hosted_queues = topic_queue_mapping_detail.hosted_queues.get_or_insert_default();
+                    for (queue_id, items) in current.hosted_queues.iter().flatten() {
+                        hosted_queues.entry(*queue_id).or_insert_with(|| items.clone());
+                    }
+                    entry.insert(Arc::new(topic_queue_mapping_detail));
                 }
-                entry.insert(Arc::new(topic_queue_mapping_detail));
             }
+            version.next_version();
         }
-        self.data_version.lock().next_version();
         self.persist_after_mutation("update");
         Ok(())
+    }
+
+    pub(super) fn metadata_snapshot(&self) -> (HashMap<CheetahString, TopicQueueMappingDetail>, DataVersion) {
+        let version = self.data_version.lock();
+        let table = self
+            .topic_queue_mapping_table
+            .iter()
+            .map(|entry| (entry.key().clone(), entry.value().as_ref().clone()))
+            .collect();
+        (table, version.clone())
+    }
+
+    pub(super) fn replace_replica_table(
+        &self,
+        table: HashMap<CheetahString, TopicQueueMappingDetail>,
+        version: &DataVersion,
+    ) {
+        let mut current = self.data_version.lock();
+        self.topic_queue_mapping_table
+            .retain(|topic, _| table.contains_key(topic));
+        for (topic, detail) in table {
+            self.topic_queue_mapping_table.insert(topic, Arc::new(detail));
+        }
+        current.assign_new_one(version);
     }
 
     pub(crate) fn snapshot_topic_queue_mapping_table(&self) -> Vec<(CheetahString, TopicQueueMappingDetail)> {
@@ -392,6 +419,7 @@ impl TopicQueueMappingManager {
         observed: &Arc<TopicQueueMappingDetail>,
         replacement: TopicQueueMappingDetail,
     ) -> bool {
+        let _transition = self.data_version.lock();
         let Some(mut current) = self.topic_queue_mapping_table.get_mut(topic) else {
             return false;
         };
@@ -474,18 +502,20 @@ impl TopicQueueMappingManager {
     }
 
     pub(crate) fn delete_without_persist(&self, topic: &CheetahString) -> bool {
-        let old = self.topic_queue_mapping_table.remove(topic);
-        match old {
-            None => {
-                warn!("delete topic queue mapping failed, static topic: {} not exists", topic);
-                false
+        let removed = {
+            let mut version = self.data_version.lock();
+            let removed = self.topic_queue_mapping_table.remove(topic).is_some();
+            if removed {
+                version.next_version();
             }
-            Some(value) => {
-                info!("delete topic queue mapping OK, static topic queue mapping: {:?}", value);
-                self.data_version.lock().next_version();
-                true
-            }
+            removed
+        };
+        if removed {
+            info!("delete topic queue mapping OK, static topic: {}", topic);
+        } else {
+            warn!("delete topic queue mapping failed, static topic: {} not exists", topic);
         }
+        removed
     }
 }
 
@@ -573,15 +603,8 @@ impl ConfigManager for TopicQueueMappingManager {
     }
 
     fn encode_pretty(&self, pretty_format: bool) -> String {
-        let wrapper = TopicQueueMappingSerializeWrapper::new(
-            Some(
-                self.topic_queue_mapping_table
-                    .iter()
-                    .map(|entry| (entry.key().clone(), (**entry.value()).clone()))
-                    .collect(),
-            ),
-            Some(self.data_version.lock().clone()),
-        );
+        let (table, version) = self.metadata_snapshot();
+        let wrapper = TopicQueueMappingSerializeWrapper::new(Some(table), Some(version));
         match pretty_format {
             true => wrapper
                 .serialize_json_pretty()

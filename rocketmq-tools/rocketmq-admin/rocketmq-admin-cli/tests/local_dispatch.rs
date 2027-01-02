@@ -271,7 +271,7 @@ fn show_lists_each_canonical_path_once_with_bounded_columns() {
             assert!(paths.insert((domain, command)));
         }
     }
-    assert_eq!(paths.len(), 102);
+    assert_eq!(paths.len(), 103);
     let root = RocketMQCli::command();
     for (domain, command) in paths {
         let leaf = root.find_subcommand(domain).unwrap().find_subcommand(command).unwrap();
@@ -292,7 +292,7 @@ fn catalog_output(args: &[&str]) -> String {
 #[test]
 fn find_lag_is_local_stable_and_never_offers_an_offset_write_example() {
     let text = catalog_output(&["find", "lag"]);
-    assert!(text.contains("Local catalog") && text.contains("3 matches across 102 commands"));
+    assert!(text.contains("Local catalog") && text.contains("3 matches across 103 commands"));
     let mut lines = text.lines();
     for (name, risk, scope) in [
         ("consumer consumerProgress", "READ", "One group with -g"),
@@ -381,6 +381,7 @@ fn find_prefers_canonical_names_then_aliases_tasks_and_descriptions() {
         (&["find", "路由"], "topic topicRoute"),
         (&["find", "Examine topic route info"], "topic topicRoute"),
         (&["find", "copyUser"], "auth copyUser"),
+        (&["find", "权限差异"], "auth reconcile"),
     ] {
         let text = catalog_output(args);
         let mut lines = text.lines().skip_while(|line| !line.starts_with("Command")).skip(1);
@@ -404,6 +405,8 @@ fn explain_rejects_raw_values_duplicates_conflicts_and_unavailable_paths_without
         &["find", " "][..],
         &["explain", "argument-secret-marker", "copyUser"],
         &["explain", "auth", "argument-secret-marker"],
+        &["explain", "auth", "updateUser", "--flags=-b,--expect-broker"],
+        &["explain", "auth", "reconcile", "--flags=--prune"],
         &["explain", "message", "queryMsgByUniqueKey", "argument-secret-marker"],
         &[
             "explain",
@@ -458,6 +461,10 @@ fn explain_rejects_raw_values_duplicates_conflicts_and_unavailable_paths_without
 fn explain_accepts_aliases_and_partial_selections_without_inferring_values() {
     for (group, command, flags, expected) in [
         ("auth", "listUsers", "--verbose", "auth listUser"),
+        ("auth", "updateUser", "-c,--expect-broker", "masters and replicas"),
+        ("auth", "reconcile", "--yes", "No writes"),
+        ("auth", "reconcile", "--apply", "WRITE"),
+        ("auth", "reconcile", "--apply,--prune", "May delete"),
         ("controller", "electMaster", "-bn", "WRITE"),
         ("consumer", "updateSubGroupList", "--file", "WRITE"),
         ("consumer", "consumer", "-i", "READ"),

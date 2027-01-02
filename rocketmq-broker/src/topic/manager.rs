@@ -16,4 +16,5 @@ pub(crate) mod full_registration;
 pub(crate) mod topic_config_coordinator;
 pub(crate) mod topic_config_manager;
 pub(crate) mod topic_queue_mapping_manager;
+pub(crate) mod topic_replica_store;
 pub(crate) mod topic_route_info_manager;

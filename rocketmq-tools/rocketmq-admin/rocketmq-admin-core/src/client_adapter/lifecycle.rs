@@ -21,10 +21,8 @@ use std::ops::DerefMut;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rocketmq_client_rust::AclClientRPCHook;
+use crate::admin_transport::admin_acl_rpc_hook;
 use rocketmq_client_rust::DefaultMQAdminExt;
-use rocketmq_client_rust::SessionCredentials;
-use rocketmq_client_rust::SigningAlgorithm;
 
 pub use rocketmq_client_rust::ClientRuntime;
 #[cfg(feature = "client-adapter")]
@@ -355,16 +353,6 @@ impl AdminBuilder {
     pub async fn build_with_guard(self) -> AdminResult<AdminGuard> {
         self.build_and_start().await.map(AdminGuard::new)
     }
-}
-
-fn admin_acl_rpc_hook(credentials: &AdminCredentials) -> AclClientRPCHook {
-    let credentials = match credentials.security_token() {
-        Some(security_token) => {
-            SessionCredentials::with_token(credentials.access_key(), credentials.secret_key(), security_token)
-        }
-        None => SessionCredentials::with_keys(credentials.access_key(), credentials.secret_key()),
-    };
-    AclClientRPCHook::with_signature_algorithm(credentials, SigningAlgorithm::HmacSha256)
 }
 
 /// Promotes a failure while preserving canonical metadata and typed sources.

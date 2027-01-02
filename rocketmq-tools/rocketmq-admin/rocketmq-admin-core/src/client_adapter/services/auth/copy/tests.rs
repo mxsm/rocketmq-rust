@@ -20,7 +20,9 @@ use std::cell::RefCell;
 fn user(name: &str) -> UserInfo {
     UserInfo {
         username: Some(name.into()),
-        ..Default::default()
+        password: Some("source-secret".into()),
+        user_type: Some("Normal".into()),
+        user_status: Some("enable".into()),
     }
 }
 
@@ -39,6 +41,9 @@ struct Recorder {
     fail_write: Option<usize>,
     deny_writes: Option<ClientError>,
     target_user: Option<UserInfo>,
+    source_get: Option<UserInfo>,
+    written_users: RefCell<Vec<UserInfo>>,
+    observed_user: Option<UserInfo>,
     target_acls: Option<Vec<AclInfo>>,
     source_users: Vec<UserInfo>,
     source_acls: Vec<AclInfo>,
@@ -46,7 +51,9 @@ struct Recorder {
 
 impl Recorder {
     fn read(&self, broker: &str, name: &str) -> ClientResult<()> {
-        assert!(self.writes.borrow().is_empty(), "read attempted after writing");
+        if let Some((_, last)) = self.writes.borrow().last() {
+            assert_eq!((broker, name), ("to", last.as_str()), "only confirm the current write");
+        }
         let mut reads = self.reads.borrow_mut();
         reads.push(format!("{broker}/{name}"));
         if let Some((index, error)) = &self.fail_read {
@@ -77,7 +84,13 @@ impl CopyAdmin for Recorder {
     async fn get_user(&self, broker: CheetahString, name: CheetahString) -> ClientResult<Option<UserInfo>> {
         self.read(&broker, &name)?;
         if broker.as_str() == "from" {
+            if let Some(source) = &self.source_get {
+                return Ok(Some(source.clone()));
+            }
             return Ok((name.as_str() != "absent").then(|| user(&name)));
+        }
+        if let Some(written) = self.written_users.borrow().last() {
+            return Ok(Some(self.observed_user.as_ref().unwrap_or(written).clone()));
         }
         Ok(self
             .target_user
@@ -117,7 +130,9 @@ impl CopyAdmin for Recorder {
     }
 
     async fn write_user(&self, broker: CheetahString, action: Write, user: UserInfo) -> ClientResult<()> {
-        self.write(&broker, action, &user.username.unwrap())
+        self.write(&broker, action, user.username.as_deref().unwrap())?;
+        self.written_users.borrow_mut().push(user);
+        Ok(())
     }
 
     async fn write_acl(&self, broker: CheetahString, action: Write, acl: AclInfo) -> ClientResult<()> {
@@ -178,7 +193,15 @@ async fn copy_users_creates_only_for_absence_and_updates_an_exact_match() {
     let result = copy_users(&admin, &request).await.unwrap();
     assert_eq!(
         *admin.reads.borrow(),
-        ["from/alice", "from/absent", "from/bob", "to/alice", "to/bob"]
+        [
+            "from/alice",
+            "from/absent",
+            "from/bob",
+            "to/alice",
+            "to/bob",
+            "to/alice",
+            "to/bob"
+        ]
     );
     assert_eq!(
         *admin.writes.borrow(),
@@ -187,6 +210,94 @@ async fn copy_users_creates_only_for_absence_and_updates_an_exact_match() {
     assert_eq!(result.copied_usernames.len(), 2);
     assert_eq!(result.skipped_usernames[0].as_str(), "absent");
     assert!(result.failures.is_empty());
+}
+
+#[tokio::test]
+async fn copy_all_uses_full_get_after_java_listing_and_preserves_disabled_users() {
+    let request = CopyUsersRequest::try_new("from", "to", None).unwrap();
+    for (name, action) in [("alice", Write::Create), ("bob", Write::Update)] {
+        let mut disabled = user(name);
+        disabled.user_status = Some("disable".into());
+        disabled.user_type = Some("Super".into());
+        let admin = Recorder {
+            source_users: vec![UserInfo {
+                username: Some(name.into()),
+                ..Default::default()
+            }],
+            source_get: Some(disabled.clone()),
+            ..Default::default()
+        };
+        let report = copy_users(&admin, &request).await.unwrap();
+        assert!(report.failures.is_empty());
+        assert_eq!(*admin.writes.borrow(), [(action, name.to_owned())]);
+        assert!(reconcile::same_user(&admin.written_users.borrow()[0], &disabled));
+        assert_eq!(admin.reads.borrow()[1], format!("from/{name}"));
+    }
+}
+
+#[tokio::test]
+async fn copy_rejects_redacted_partial_or_disappeared_users_before_writes() {
+    let list = CopyUsersRequest::try_new("from", "to", None).unwrap();
+    let selected = CopyUsersRequest::try_new("from", "to", Some("bob".into())).unwrap();
+    let mut invalid = Vec::new();
+    for password in [None, Some(""), Some("******"), Some(REDACTED), Some("[masked]")] {
+        let mut row = user("bob");
+        row.password = password.map(Into::into);
+        invalid.push(row);
+    }
+    let mut incomplete = user("bob");
+    incomplete.user_status = None;
+    invalid.push(incomplete);
+    let mut invalid_type = user("bob");
+    invalid_type.user_type = Some("other".into());
+    invalid.push(invalid_type);
+    invalid.push(user("different"));
+    for row in invalid {
+        for request in [&list, &selected] {
+            let admin = Recorder {
+                source_users: vec![user("bob")],
+                source_get: Some(row.clone()),
+                ..Default::default()
+            };
+            assert!(copy_users(&admin, request).await.is_err());
+            assert!(admin.writes.borrow().is_empty());
+        }
+    }
+    let admin = Recorder {
+        source_users: vec![user("alice"), user("absent")],
+        ..Default::default()
+    };
+    assert!(copy_users(&admin, &list).await.is_err());
+    assert!(admin.writes.borrow().is_empty());
+}
+
+#[tokio::test]
+async fn copy_never_reports_an_unverified_user_as_copied() {
+    let request = CopyUsersRequest::try_new("from", "to", Some("alice".into())).unwrap();
+    let mut disabled = user("alice");
+    disabled.user_status = Some("disable".into());
+    let mut old_credential = disabled.clone();
+    old_credential.password = Some("target-secret".into());
+    let mut different_type = disabled.clone();
+    different_type.user_type = Some("Super".into());
+    for observed in [Some(old_credential), Some(user("alice")), Some(different_type), None] {
+        let admin = Recorder {
+            source_get: Some(disabled.clone()),
+            fail_read: observed.is_none().then(|| {
+                (
+                    3,
+                    ClientError::from_error(CanonicalError::new(&rocketmq_error::AUTH_PERMISSION_DENIED)),
+                )
+            }),
+            observed_user: observed,
+            ..Default::default()
+        };
+        let report = copy_users(&admin, &request).await.unwrap();
+        assert!(report.copied_usernames.is_empty());
+        assert_eq!(report.failures.len(), 1);
+        assert!(!format!("{report:?}").contains("secret"));
+        assert_eq!(admin.writes.borrow().len(), 1);
+    }
 }
 
 #[tokio::test]
@@ -308,6 +419,35 @@ async fn copy_reports_partial_writes_without_replaying_successes() {
     assert_eq!(result.failures[0].error_code, "auth.permission.denied");
     assert!(!result.failures[0].error.contains("secret broker remark"));
     assert!(result.failures[0].error.contains("User:alice"));
+}
+
+#[tokio::test]
+async fn an_uncertain_group_copy_stops_before_the_next_user_or_acl() {
+    let timeout = ClientError::broker_operation_failed("write", -1006, "secret broker remark");
+    for error in [timeout, ClientError::timeout("write", 100)] {
+        let users = Recorder {
+            deny_writes: Some(error.clone()),
+            ..Default::default()
+        };
+        let acls = Recorder {
+            deny_writes: Some(error),
+            ..Default::default()
+        };
+        let group = Some("east/a".to_owned());
+        let user_report = copy_users(&users, &users_request().with_target_group(group.clone()))
+            .await
+            .unwrap();
+        let acl_report = copy_acl(&acls, &acl_request().with_target_group(group)).await.unwrap();
+        assert!(user_report.copied_usernames.is_empty());
+        assert!(acl_report.copied_subjects.is_empty());
+        for (admin, failures) in [(&users, user_report.failures), (&acls, acl_report.failures)] {
+            assert_eq!(admin.writes.borrow().len(), 1);
+            assert_eq!(failures.len(), 2);
+            assert!(failures[0].error.contains("alice replication_unconfirmed"));
+            assert!(failures[1].error.contains("bob not_attempted"));
+            assert!(!format!("{failures:?}").contains("secret"));
+        }
+    }
 }
 
 #[tokio::test]

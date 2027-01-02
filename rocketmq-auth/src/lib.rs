@@ -27,6 +27,7 @@ mod permission;
 mod provider_owner;
 mod provider_ports;
 mod remoting_auth_context;
+mod replica_channel;
 mod runtime;
 mod secret_provider;
 /// Runtime-neutral contracts implemented by authentication and authorization providers.
@@ -150,6 +151,7 @@ pub use provider_ports::SubjectKey;
 pub use provider_ports::UserMetadataPort;
 pub use provider_ports::UserMetadataRead;
 pub use remoting_auth_context::RemotingAuthContext;
+pub use replica_channel::AuthReplicaChannel;
 pub use rocketmq_observability::metrics::auth::AuthMetricSample;
 pub use rocketmq_observability::metrics::auth::AuthMetrics;
 pub use rocketmq_observability::metrics::auth::AuthMetricsSnapshot;

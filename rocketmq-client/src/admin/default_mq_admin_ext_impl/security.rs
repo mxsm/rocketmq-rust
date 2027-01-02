@@ -63,20 +63,22 @@ impl DefaultMQAdminExtImpl {
         }
     }
 
+    /// Creates the supplied user, retaining an explicit disabled status on the wire.
+    ///
+    /// # Errors
+    /// Returns a missing username, session, transport, or Broker error.
     pub async fn create_user_with_user_info(
         &self,
         broker_addr: CheetahString,
         user_info: UserInfo,
     ) -> crate::ClientResult<()> {
-        let username = user_info
-            .username
-            .clone()
-            .ok_or_else(|| crate::ClientError::illegal_argument("User username is required"))?;
+        if user_info.username.is_none() {
+            return Err(crate::ClientError::illegal_argument("User username is required"));
+        }
 
-        let password = user_info.password.clone().unwrap_or_default();
-        let user_type = user_info.user_type.clone().unwrap_or_default();
-
-        self.create_user(broker_addr, username, password, user_type).await
+        self.mq_client_api()?
+            .create_user(broker_addr, &user_info, self.remoting_timeout_millis()?)
+            .await
     }
 
     pub async fn update_user_with_user_info(

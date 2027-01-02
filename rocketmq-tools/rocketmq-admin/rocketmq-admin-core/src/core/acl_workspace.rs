@@ -165,13 +165,13 @@ impl AclExactWrite {
     }
 }
 
-fn canonical_subject(subject: &str) -> bool {
+pub(crate) fn canonical_subject(subject: &str) -> bool {
     subject.len() <= 255
         && subject
             .strip_prefix("User:")
             .is_some_and(|name| !name.is_empty() && name.trim() == name && !name.chars().any(char::is_control))
 }
-fn canonical_resource(resource: &str) -> bool {
+pub(crate) fn canonical_resource(resource: &str) -> bool {
     resource.len() <= 512
         && (resource == "*"
             || resource.split_once(':').is_some_and(|(kind, name)| {

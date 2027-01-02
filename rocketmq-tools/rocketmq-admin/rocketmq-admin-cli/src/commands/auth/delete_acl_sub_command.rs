@@ -28,6 +28,9 @@ use crate::ui::prompt::prompt_label;
     .required(true)
     .args(&["cluster_name", "broker_addr"])))]
 pub struct DeleteAclSubCommand {
+    #[command(flatten)]
+    signing: super::AuthSigning,
+
     #[arg(
         short = 'c',
         long = "clusterName",
@@ -43,6 +46,9 @@ pub struct DeleteAclSubCommand {
         help = "delete acl from which broker"
     )]
     broker_addr: Option<String>,
+
+    #[command(flatten)]
+    expected: super::ExpectedBrokers,
 
     #[arg(
         short = 's',
@@ -69,12 +75,14 @@ impl CommandExecute for DeleteAclSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
+        let credentials = self.signing.credentials(credentials)?;
         let request = DeleteAclRequest::try_new(
             self.broker_addr.clone(),
             self.cluster_name.clone(),
             self.subject.clone(),
             self.resources.clone(),
-        )?;
+        )?
+        .with_expected_brokers(self.expected.addrs.clone())?;
         let resource = request
             .resource()
             .map(prompt_label)
@@ -93,8 +101,8 @@ impl CommandExecute for DeleteAclSubCommand {
         {
             return Ok(());
         }
-        let result =
-            AuthService::delete_acl_by_request_with_credentials(request, credentials, client_runtime.clone()).await?;
+        let report = AuthService::delete_acl_report_with_credentials(request, credentials, client_runtime).await?;
+        let result = super::report_write("deleteAcl", report)?;
         for broker_addr in result.broker_addrs {
             println!("delete acl to {} success.", broker_addr);
         }

@@ -343,6 +343,7 @@ mod tests {
                 "dumpCompactionLog",
                 "exportMetadataInRocksDB",
                 "exportPopRecord",
+                "reconcile",
                 "resetOffsetByTimeOld",
                 "restore-verify",
                 "rocksDBConfigToJson",

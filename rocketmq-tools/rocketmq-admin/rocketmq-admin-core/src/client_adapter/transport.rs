@@ -12,11 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Enforce the same certificate policy in every SDK client created for an admin operation.
+//! Apply the same certificate and signing policies to each SDK client for an admin operation.
 
-use rocketmq_client_rust::ClientConfig;
+use rocketmq_client_rust::{AclClientRPCHook, ClientConfig, SessionCredentials, SigningAlgorithm};
 
+use crate::core::security::{AdminCredentials, AdminSignatureAlgorithm};
 use crate::core::{AdminError, AdminResult};
+
+pub(crate) fn admin_acl_rpc_hook(credentials: &AdminCredentials) -> AclClientRPCHook {
+    let algorithm = match credentials.signature_algorithm {
+        AdminSignatureAlgorithm::HmacSha256 => SigningAlgorithm::HmacSha256,
+        AdminSignatureAlgorithm::HmacSha1 => SigningAlgorithm::HmacSha1,
+    };
+    let session = match credentials.security_token() {
+        Some(token) => SessionCredentials::with_token(credentials.access_key(), credentials.secret_key(), token),
+        None => SessionCredentials::with_keys(credentials.access_key(), credentials.secret_key()),
+    };
+    AclClientRPCHook::with_signature_algorithm(session, algorithm)
+}
 
 pub(crate) fn require_verified_tls(config: &mut ClientConfig) -> AdminResult<()> {
     if !cfg!(feature = "tls") {

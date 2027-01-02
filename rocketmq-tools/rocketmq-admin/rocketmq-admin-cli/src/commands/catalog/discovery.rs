@@ -89,6 +89,7 @@ const TASKS: &[(&[&str], &[&str])] = &[
         &["users", "user", "用户"],
         &["auth.listUser", "auth.getUser", "auth.copyUser"],
     ),
+    (&["acl drift", "user drift", "权限差异"], &["auth.reconcile"]),
     (
         &["config", "configuration", "配置"],
         &[
@@ -259,6 +260,15 @@ pub(in crate::commands) fn explain(domain: &str, command: &str, flags: Option<&s
     } else {
         let effect = match entry.path.as_str() {
             _ if has("help") => Effect::new("LOCAL", "Display help only."),
+            "auth.reconcile" if has("prune") && !has("apply") => {
+                return Err(argument_invalid("--prune requires --apply"));
+            }
+            "auth.reconcile" if has("prune") => Effect::new(
+                "WRITE",
+                "Repair one user and ACL. May delete a user or ACL entries present only on the target broker.",
+            ),
+            "auth.reconcile" if has("apply") => Effect::new("WRITE", "Repair one user and ACL on the target broker."),
+            "auth.reconcile" => Effect::new("READ", "Compare one user and ACL on two brokers. No writes."),
             "message.queryMsgById" if has("consumer_group") || has("client_id") => Effect::new(
                 "DIRECT DELIVERY",
                 "With both -g and -d, deliver each selected message to the named push client.",

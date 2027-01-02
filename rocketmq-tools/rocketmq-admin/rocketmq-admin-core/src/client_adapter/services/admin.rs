@@ -81,6 +81,11 @@ impl AdminBuilder {
         self
     }
 
+    pub(super) fn wrap_rpc_hook(mut self, wrap: impl FnOnce(Option<Arc<dyn RPCHook>>) -> Arc<dyn RPCHook>) -> Self {
+        self.rpc_hook = Some(wrap(self.rpc_hook.take()));
+        self
+    }
+
     pub(crate) fn credentials(self, credentials: AdminCredentials) -> Self {
         self.rpc_hook(rpc_hook_from_credentials(&credentials))
     }

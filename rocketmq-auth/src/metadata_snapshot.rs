@@ -22,14 +22,21 @@
 //! would then encode that older snapshot over the newer file. The recorded
 //! generation keeps the provider reconciled until the actor confirms it.
 
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
+use rocketmq_runtime::MetadataDeadline;
 use rocketmq_runtime::MetadataGeneration;
+use rocketmq_runtime::MetadataIoActor;
 use rocketmq_runtime::MetadataIoCommitObservation;
 use rocketmq_runtime::MetadataWritePersistenceStatus;
+use rocketmq_runtime::MetadataWriteSubmissionStatus;
 
 use crate::AuthServiceError;
+use crate::AuthServiceResult;
 
 /// What a provider confirmed about one snapshot it asked to persist.
 #[derive(Debug)]
@@ -105,32 +112,96 @@ pub(crate) fn classify_snapshot_persistence(observation: MetadataIoCommitObserva
 /// evidence, not by a restart: a later confirmed generation that is at least
 /// the recorded one resolves it.
 #[derive(Debug, Default)]
-pub(crate) struct ReconciliationGeneration(AtomicU64);
+pub(crate) struct ReconciliationGeneration {
+    pending: AtomicU64,
+    // A snapshot loaded on restart may be the result of an unconfirmed rename.
+    // Require one observed write per resource before its first HA acknowledgement.
+    confirmed: AtomicBool,
+}
 
 impl ReconciliationGeneration {
+    /// The caller holds the provider's writer lock through submission and publication.
+    /// Record admission before awaiting the receipt. Cancelling that wait cannot
+    /// cancel the actor's write and must leave a reconciliation obligation behind.
+    pub(crate) async fn persist(
+        &self,
+        actor: &MetadataIoActor,
+        resource: &'static str,
+        path: &Path,
+        content: Vec<u8>,
+    ) -> SnapshotPersistence {
+        let deadline = MetadataDeadline::after(Duration::from_secs(5));
+        let prior = self.generation();
+        let submission = match prior {
+            Some(generation) => actor.submit_reconciliation(resource, path, content, generation, deadline),
+            None => actor.submit_next(resource, path, content, deadline),
+        };
+        let receipt = match submission {
+            Ok(MetadataWriteSubmissionStatus::Accepted(receipt)) => receipt,
+            Ok(MetadataWriteSubmissionStatus::TargetConflict(_)) => {
+                return SnapshotPersistence::NotWritten(AuthServiceError::storage_conflict());
+            }
+            Err(error) => return SnapshotPersistence::NotWritten(AuthServiceError::metadata_io(error)),
+        };
+        self.record(receipt.generation());
+        let outcome = classify_snapshot_persistence(receipt.observe_until(deadline).await);
+        if prior.is_none() && !outcome.may_have_written() {
+            // A failed repair keeps the obligation and its latest receipt, even
+            // if this particular attempt did not reach the target file.
+            self.pending.store(0, Ordering::Release);
+        }
+        outcome
+    }
+
+    /// Release only after the provider has published the same snapshot to memory.
+    /// Publication itself can be interrupted while acquiring a storage lock.
+    pub(crate) fn finish(&self, outcome: SnapshotPersistence) -> AuthServiceResult<()> {
+        match outcome {
+            SnapshotPersistence::Durable { generation } => {
+                self.release(generation);
+                if self.required() {
+                    return Err(AuthServiceError::storage_conflict());
+                }
+                if generation.get() != 0 {
+                    self.confirmed.store(true, Ordering::Release);
+                }
+                Ok(())
+            }
+            SnapshotPersistence::Unconfirmed { generation, error } => {
+                self.record(generation);
+                Err(error)
+            }
+            SnapshotPersistence::NotWritten(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn confirmed(&self) -> bool {
+        self.confirmed.load(Ordering::Acquire) && !self.required()
+    }
+
     /// Records a generation whose durability was not confirmed.
     pub(crate) fn record(&self, generation: MetadataGeneration) {
         if generation.get() != 0 {
-            self.0.store(generation.get(), Ordering::Release);
+            self.pending.store(generation.get(), Ordering::Release);
         }
     }
 
     /// Releases the record once a generation at least as new is confirmed.
     pub(crate) fn release(&self, generation: MetadataGeneration) {
-        let recorded = self.0.load(Ordering::Acquire);
+        let recorded = self.pending.load(Ordering::Acquire);
         if recorded != 0 && generation.get() >= recorded {
-            self.0.store(0, Ordering::Release);
+            self.pending.store(0, Ordering::Release);
         }
     }
 
     /// Returns whether a metadata write is still unconfirmed.
     pub(crate) fn required(&self) -> bool {
-        self.0.load(Ordering::Acquire) != 0
+        self.pending.load(Ordering::Acquire) != 0
     }
 
     /// Returns the generation whose durability was not confirmed.
     pub(crate) fn generation(&self) -> Option<MetadataGeneration> {
-        match self.0.load(Ordering::Acquire) {
+        match self.pending.load(Ordering::Acquire) {
             0 => None,
             generation => Some(MetadataGeneration::new(generation)),
         }
@@ -184,6 +255,16 @@ mod tests {
         });
         assert!(unobserved.may_have_written());
         assert!(matches!(unobserved, SnapshotPersistence::Unconfirmed { .. }));
+        let record = ReconciliationGeneration::default();
+        assert!(record.finish(unobserved).is_err());
+        assert_eq!(record.generation(), Some(MetadataGeneration::new(4)));
+        assert!(!record.confirmed());
+        record
+            .finish(SnapshotPersistence::Durable {
+                generation: MetadataGeneration::new(5),
+            })
+            .unwrap();
+        assert!(record.confirmed());
     }
 
     #[test]

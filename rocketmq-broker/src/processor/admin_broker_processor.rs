@@ -45,6 +45,7 @@ use rocketmq_error::PublicErrorView;
 use rocketmq_error::SharedError;
 use rocketmq_error::PROTOCOL_REQUEST_UNSUPPORTED;
 use rocketmq_protocol::code::request_code::RequestCode;
+use rocketmq_protocol::protocol::auth_write_scope::{AuthWriteScope, AUTH_WRITE_SCOPE, DIRECT_ONLY, LOCAL_ONLY};
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
@@ -114,15 +115,10 @@ pub struct AdminBrokerProcessor<MS: BrokerAdminStore> {
     notify_broker_role_change_handler: NotifyBrokerRoleChangeHandler,
     message_related_handler: MessageRelatedHandler,
     producer_request_handler: ProducerRequestHandler,
-    create_acl_request_handler: CreateAclRequestHandler,
-    create_user_request_handler: CreateUserRequestHandler,
+    auth_admin_service: Arc<AuthAdminService>,
     get_acl_request_handler: GetAclRequestHandler,
-    update_user_request_handler: UpdateUserRequestHandler,
-    update_acl_request_handler: UpdateAclRequestHandler,
-    delete_user_request_handler: DeleteUserRequestHandler,
     list_users_request_handler: ListUsersRequestHandler,
     get_user_request_handler: GetUserRequestHandler,
-    delete_acl_request_handler: DeleteAclRequestHandler,
     list_acl_request_handler: ListAclRequestHandler,
     update_global_white_addrs_config_request_handler: UpdateGlobalWhiteAddrsConfigRequestHandler,
     update_cold_data_flow_ctr_group_config_request_handler: UpdateColdDataFlowCtrGroupConfigRequestHandler,
@@ -141,9 +137,16 @@ impl<MS: BrokerAdminStore> AdminBrokerProcessor<MS> {
         let original_opaque = request.original_identity().original_opaque();
         let metadata = AdminRequestMetadata::try_from_request(request)?;
         let request_code = RequestCode::from(request.original_identity().original_code());
-        let result = self
-            .process_request_inner(&metadata, request_code, request.command_mut())
-            .await;
+        let operation = self.process_request_inner(&metadata, request_code, request.command_mut());
+        let result = match self.auth_admin_service.sync.as_ref() {
+            Some(sync) if replicates_topic_change(request_code) => match sync.mutate_topic(Box::pin(operation)).await {
+                Err(error) if error.descriptor() == &rocketmq_error::CORE_OPERATION_TIMED_OUT => Ok(Some(
+                    map_auth_admin_error_response(RemotingCommand::create_java_default_error_response_command(), error),
+                )),
+                other => other,
+            },
+            _ => operation.await,
+        };
         immediate_outcome_from_command_result(
             &self.command_factory,
             result,
@@ -290,18 +293,12 @@ impl<MS: BrokerAdminStore> AdminBrokerProcessor<MS> {
         let message_related_handler = MessageRelatedHandler::new();
         let producer_request_handler =
             ProducerRequestHandler::new(broker_runtime_inner.producer_manager().session_registry());
-        let create_acl_request_handler = CreateAclRequestHandler::new(auth_admin_service.clone());
-        let create_user_request_handler = CreateUserRequestHandler::new(auth_admin_service.clone());
         let get_acl_request_handler = GetAclRequestHandler::new(auth_admin_service.clone());
-        let update_user_request_handler = UpdateUserRequestHandler::new(auth_admin_service.clone());
-        let update_acl_request_handler = UpdateAclRequestHandler::new(auth_admin_service.clone());
-        let delete_user_request_handler = DeleteUserRequestHandler::new(auth_admin_service.clone());
         let list_users_request_handler = ListUsersRequestHandler::new(auth_admin_service.clone());
         let get_user_request_handler = GetUserRequestHandler::new(auth_admin_service.clone());
-        let delete_acl_request_handler = DeleteAclRequestHandler::new(auth_admin_service.clone());
         let list_acl_request_handler = ListAclRequestHandler::new(auth_admin_service.clone());
         let update_global_white_addrs_config_request_handler =
-            UpdateGlobalWhiteAddrsConfigRequestHandler::new(auth_admin_service);
+            UpdateGlobalWhiteAddrsConfigRequestHandler::new(auth_admin_service.clone());
         let update_cold_data_flow_ctr_group_config_request_handler =
             UpdateColdDataFlowCtrGroupConfigRequestHandler::new(broker_runtime_inner.cold_data_cg_ctr_service_handle());
         let get_broker_ha_status_handler = GetBrokerHaStatusHandler::new();
@@ -322,15 +319,10 @@ impl<MS: BrokerAdminStore> AdminBrokerProcessor<MS> {
             notify_broker_role_change_handler,
             message_related_handler,
             producer_request_handler,
-            create_acl_request_handler,
-            create_user_request_handler,
+            auth_admin_service,
             get_acl_request_handler,
-            update_user_request_handler,
-            update_acl_request_handler,
-            delete_user_request_handler,
             list_users_request_handler,
             get_user_request_handler,
-            delete_acl_request_handler,
             list_acl_request_handler,
             update_global_white_addrs_config_request_handler,
             update_cold_data_flow_ctr_group_config_request_handler,
@@ -456,9 +448,16 @@ impl<MS: BrokerAdminStore> AdminBrokerProcessor<MS> {
                     .await
             }
             RequestCode::GetBrokerRuntimeInfo => {
-                self.broker_config_request_handler
-                    .get_broker_runtime_info(request_code, request)
-                    .await
+                let scope = match &self.auth_admin_service.sync {
+                    None => None,
+                    Some(sync) => Some(
+                        sync.repair_scope()
+                            .await
+                            .and_then(|scope| serde_json::to_string(&scope).ok())
+                            .unwrap_or_else(|| "unavailable".to_owned()),
+                    ),
+                };
+                self.broker_config_request_handler.runtime_info_with_scope(scope)
             }
             RequestCode::LockBatchMq => {
                 let broker_runtime_inner = self.broker_config_request_handler.broker_runtime_inner();
@@ -749,26 +748,9 @@ impl<MS: BrokerAdminStore> AdminBrokerProcessor<MS> {
                     .notify_broker_role_changed(&self.broker_config_request_handler, metadata, request_code, request)
                     .await
             }
-            RequestCode::AuthCreateUser => {
-                self.create_user_request_handler
-                    .create_user(request_code, request)
-                    .await
-            }
-            RequestCode::AuthUpdateUser => {
-                self.update_user_request_handler
-                    .update_user(request_code, request)
-                    .await
-            }
-            RequestCode::AuthDeleteUser => {
-                self.delete_user_request_handler
-                    .delete_user(request_code, request)
-                    .await
-            }
+            code if is_auth_write(code) => process_auth_write(self.auth_admin_service.clone(), code, request).await,
             RequestCode::AuthGetUser => self.get_user_request_handler.get_user(request_code, request).await,
             RequestCode::AuthListUsers => self.list_users_request_handler.list_users(request_code, request).await,
-            RequestCode::AuthCreateAcl => self.create_acl_request_handler.create_acl(request_code, request).await,
-            RequestCode::AuthUpdateAcl => self.update_acl_request_handler.update_acl(request_code, request).await,
-            RequestCode::AuthDeleteAcl => self.delete_acl_request_handler.delete_acl(request_code, request).await,
             RequestCode::AuthGetAcl => self.get_acl_request_handler.get_acl(request_code, request).await,
             RequestCode::AuthListAcl => self.list_acl_request_handler.list_acl(request_code, request).await,
             RequestCode::SwitchTimerEngine => {
@@ -779,6 +761,56 @@ impl<MS: BrokerAdminStore> AdminBrokerProcessor<MS> {
             _ => Ok(get_unknown_cmd_response(request_code)),
         }
     }
+}
+
+pub(crate) fn is_auth_write(code: RequestCode) -> bool {
+    matches!(
+        code,
+        RequestCode::AuthCreateUser
+            | RequestCode::AuthUpdateUser
+            | RequestCode::AuthDeleteUser
+            | RequestCode::AuthCreateAcl
+            | RequestCode::AuthUpdateAcl
+            | RequestCode::AuthDeleteAcl
+    )
+}
+
+// Direct and replica-relayed commands must execute the same header, body and Super-user checks.
+pub(crate) async fn process_auth_write(
+    mut service: Arc<AuthAdminService>,
+    code: RequestCode,
+    request: &mut RemotingCommand,
+) -> crate::broker_error::BrokerResult<Option<RemotingCommand>> {
+    let denied = || crate::broker_error::authentication_failed("Broker authentication write scope changed");
+    let next_scope = match (request.ext_field(AUTH_WRITE_SCOPE), &service.sync) {
+        (None, _) | (Some(DIRECT_ONLY), _) | (Some(LOCAL_ONLY), None) => None,
+        (Some(LOCAL_ONLY), Some(_)) | (Some(_), None) => return Err(denied()),
+        (Some(value), Some(sync)) => {
+            // A direct repair cannot be relayed or overwrite a relay's original write fence.
+            if service.forwarded.is_some() {
+                return Err(denied());
+            }
+            let mut scope: AuthWriteScope = serde_json::from_str(value).map_err(|_| denied())?;
+            let fence = sync.fence_repair(&mut scope).ok_or_else(denied)?;
+            Arc::make_mut(&mut service).forwarded = Some(fence);
+            Some(serde_json::to_string(&scope).map_err(|_| denied())?)
+        }
+    };
+    let mut result = match code {
+        RequestCode::AuthCreateUser => CreateUserRequestHandler::new(service).create_user(code, request).await,
+        RequestCode::AuthUpdateUser => UpdateUserRequestHandler::new(service).update_user(code, request).await,
+        RequestCode::AuthDeleteUser => DeleteUserRequestHandler::new(service).delete_user(code, request).await,
+        RequestCode::AuthCreateAcl => CreateAclRequestHandler::new(service).create_acl(code, request).await,
+        RequestCode::AuthUpdateAcl => UpdateAclRequestHandler::new(service).update_acl(code, request).await,
+        RequestCode::AuthDeleteAcl => DeleteAclRequestHandler::new(service).delete_acl(code, request).await,
+        _ => Err(crate::broker_error::invalid_argument("Invalid auth write operation")),
+    }?;
+    if let (Some(response), Some(scope)) = (&mut result, next_scope) {
+        if response.code() == rocketmq_protocol::code::response_code::ResponseCode::Success.to_i32() {
+            response.add_ext_field(AUTH_WRITE_SCOPE, scope);
+        }
+    }
+    Ok(result)
 }
 
 fn get_unknown_cmd_response(request_code: RequestCode) -> Option<RemotingCommand> {
@@ -807,10 +839,29 @@ fn get_legacy_acl_cmd_response(request_code: RequestCode) -> Option<RemotingComm
     ))
 }
 
+fn replicates_topic_change(code: RequestCode) -> bool {
+    matches!(
+        code,
+        RequestCode::UpdateAndCreateTopic
+            | RequestCode::UpdateAndCreateTopicList
+            | RequestCode::UpdateAndCreateStaticTopic
+            | RequestCode::UpdateTopicConfigCas
+            | RequestCode::UpdateTopicConfigStateCas
+            | RequestCode::DeleteTopicInBroker
+            | RequestCode::DeleteTopicInBrokerList
+    )
+}
+
 fn map_auth_admin_error_response(response: RemotingCommand, error: SharedError) -> RemotingCommand {
     let view = PublicErrorView::try_new(error.descriptor(), error.context())
         .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-    error_response(view, RemotingErrorTarget::Existing(response))
+    let mut response = error_response(view, RemotingErrorTarget::Existing(response));
+    // A timed-out auth operation may already have persisted on the master. Generic
+    // SystemBusy would classify it as a definitive failure in the Admin client.
+    if error.descriptor() == &rocketmq_error::CORE_OPERATION_TIMED_OUT {
+        response.set_code_mut(rocketmq_protocol::code::response_code::ResponseCode::RpcTimeOut.to_i32());
+    }
+    response
 }
 
 fn auth_admin_body_decode_error(operation: &'static str, error: rocketmq_error::Error) -> SharedError {
@@ -834,6 +885,28 @@ mod tests {
     use rocketmq_protocol::code::request_code::RequestCode;
     use rocketmq_protocol::code::response_code::ResponseCode;
     use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
+
+    #[test]
+    fn admin_write_fences_only_topic_configuration_mutations() {
+        for code in [
+            RequestCode::UpdateAndCreateTopic,
+            RequestCode::UpdateAndCreateTopicList,
+            RequestCode::UpdateAndCreateStaticTopic,
+            RequestCode::UpdateTopicConfigCas,
+            RequestCode::UpdateTopicConfigStateCas,
+            RequestCode::DeleteTopicInBroker,
+            RequestCode::DeleteTopicInBrokerList,
+        ] {
+            assert!(super::replicates_topic_change(code));
+        }
+        for code in [
+            RequestCode::GetTopicConfig,
+            RequestCode::GetBrokerRuntimeInfo,
+            RequestCode::AuthCreateUser,
+        ] {
+            assert!(!super::replicates_topic_change(code));
+        }
+    }
 
     #[test]
     fn admin_request_metadata_accepts_only_matching_trusted_facts() {
@@ -921,6 +994,15 @@ mod tests {
             response.remark().map(|remark| remark.as_str()),
             Some("Protocol request is unsupported")
         );
+    }
+
+    #[test]
+    fn auth_replication_timeout_retains_the_uncertain_outcome_on_the_wire() {
+        let response = map_auth_admin_error_response(
+            RemotingCommand::create_java_default_error_response_command(),
+            crate::broker_error::timeout("auth_replication", 2000),
+        );
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::RpcTimeOut);
     }
 
     #[test]

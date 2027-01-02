@@ -25,6 +25,9 @@ use crate::commands::CommandExecute;
     .required(true)
     .args(&["cluster_name", "broker_addr"])))]
 pub struct CreateAclSubCommand {
+    #[command(flatten)]
+    signing: super::AuthSigning,
+
     #[arg(
         short = 'c',
         long = "clusterName",
@@ -40,6 +43,9 @@ pub struct CreateAclSubCommand {
         help = "create acl to which broker"
     )]
     broker_addr: Option<String>,
+
+    #[command(flatten)]
+    expected: super::ExpectedBrokers,
 
     #[arg(
         short = 's',
@@ -88,6 +94,7 @@ impl CommandExecute for CreateAclSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
+        let credentials = self.signing.credentials(credentials)?;
         let request = CreateAclRequest::try_new(
             self.broker_addr.clone(),
             self.cluster_name.clone(),
@@ -96,9 +103,10 @@ impl CommandExecute for CreateAclSubCommand {
             self.actions.clone(),
             self.decision.clone(),
             self.source_ip.clone(),
-        )?;
-        let result =
-            AuthService::create_acl_by_request_with_credentials(request, credentials, client_runtime.clone()).await?;
+        )?
+        .with_expected_brokers(self.expected.addrs.clone())?;
+        let report = AuthService::create_acl_report_with_credentials(request, credentials, client_runtime).await?;
+        let result = super::report_write("createAcl", report)?;
         for broker_addr in result.broker_addrs {
             println!("create acl to {} success.", broker_addr);
         }

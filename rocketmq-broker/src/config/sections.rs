@@ -653,6 +653,15 @@ fn validate_storage(broker: &BrokerConfig, store: &MessageStoreConfig) -> Result
 
 fn validate_security(broker: &BrokerConfig) -> Result<SecurityConfig, BrokerConfigError> {
     super::client_tls::validate(&broker.broker_client_tls_config)?;
+    if broker.auth_metadata_sync_enabled
+        && !(broker.enable_controller_mode && broker.authentication_enabled && broker.authorization_enabled)
+    {
+        return Err(BrokerConfigError::invalid(
+            ConfigSection::Security,
+            "broker.authMetadataSyncEnabled",
+            "requires Controller mode, authentication and authorization",
+        ));
+    }
     if broker.authorization_enabled && !broker.authentication_enabled {
         return Err(BrokerConfigError::invalid(
             ConfigSection::Security,
@@ -951,6 +960,25 @@ fn validate_endpoint(section: ConfigSection, field: &'static str, endpoint: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auth_sync_requires_controller_and_both_security_checks() {
+        let mut broker = BrokerConfig::default();
+        assert!(!broker.auth_metadata_sync_enabled);
+        broker.auth_metadata_sync_enabled = true;
+        for (controller, authentication, authorization) in
+            [(false, true, true), (true, false, true), (true, true, false)]
+        {
+            broker.enable_controller_mode = controller;
+            broker.authentication_enabled = authentication;
+            broker.authorization_enabled = authorization;
+            let error = validate_security(&broker).expect_err("invalid sync configuration");
+            assert!(error.to_string().contains("broker.authMetadataSyncEnabled"));
+        }
+        broker.authorization_enabled = true;
+        broker.auth_config_path = "auth".into();
+        assert!(validate_security(&broker).is_ok());
+    }
 
     #[test]
     fn storage_validation_rejects_unsupported_timer_precision() {

@@ -166,7 +166,7 @@ fn every_leaf_parses_the_same_namesrv_option() {
 
     let mut root = RocketMQCli::command();
     root.build();
-    assert!(walk(&root) >= 102);
+    assert!(walk(&root) >= 103);
 }
 
 #[test]

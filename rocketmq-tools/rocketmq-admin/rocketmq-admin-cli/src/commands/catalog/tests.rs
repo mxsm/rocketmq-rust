@@ -15,7 +15,7 @@
 use super::*;
 
 #[test]
-fn inventory_matches_active_java_routes_and_eight_rust_routes() {
+fn inventory_matches_active_java_routes_and_nine_rust_routes() {
     let matrix: serde_json::Value =
         serde_json::from_str(include_str!("../../../../../../scripts/admin-operation-matrix.json")).unwrap();
     let mut expected = matrix["operations"]
@@ -28,6 +28,7 @@ fn inventory_matches_active_java_routes_and_eight_rust_routes() {
     assert_eq!(expected.len(), 94);
     expected.extend(
         [
+            "auth.reconcile",
             "consumer.consumer",
             "message.decodeMessageId",
             "offset.getConsumerStatus",
@@ -40,7 +41,7 @@ fn inventory_matches_active_java_routes_and_eight_rust_routes() {
         .map(str::to_owned),
     );
     let entries = entries().unwrap();
-    assert_eq!(entries.len(), 102);
+    assert_eq!(entries.len(), 103);
     assert_eq!(
         entries
             .iter()
@@ -59,7 +60,7 @@ fn inventory_matches_active_java_routes_and_eight_rust_routes() {
 fn task_routes_and_generated_help_do_not_expand_the_domain_inventory() {
     let command = RocketMQCli::command().subcommand(Command::new("task").subcommand(Command::new("inspect")));
     let scoped = domain_entries(command).unwrap();
-    assert_eq!(scoped.len(), 102);
+    assert_eq!(scoped.len(), 103);
     assert!(
         !scoped
             .iter()
@@ -102,6 +103,7 @@ fn catalog_distinguishes_side_effects_that_command_names_hide() {
     for (path, expected) in [
         ("auth.copyUser", "Remote change"),
         ("auth.copyAcl", "Remote change"),
+        ("auth.reconcile", "--apply changes"),
         ("cluster.clusterRT", "Send messages"),
         ("message.queryMsgByUniqueKey", "deliver directly"),
         ("message.queryMsgByUniqueKey", "local body file"),

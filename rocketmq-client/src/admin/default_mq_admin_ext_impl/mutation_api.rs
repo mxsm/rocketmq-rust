@@ -1725,6 +1725,8 @@ mod detailed_offset_tests {
     use rocketmq_protocol::protocol::body::supervised_mutation::MessageRequestModeMutationResultBody;
     use rocketmq_protocol::protocol::body::supervised_mutation::MutationPersistenceState;
     use rocketmq_protocol::protocol::body::supervised_mutation::SupervisedMessageRequestMode;
+    #[cfg(feature = "admin-full")]
+    use rocketmq_protocol::protocol::body::user_info::UserInfo;
     use rocketmq_protocol::protocol::header::get_max_offset_response_header::GetMaxOffsetResponseHeader;
     use rocketmq_protocol::protocol::header::namesrv::kv_config_header::GetKVConfigRequestHeader;
     use rocketmq_protocol::protocol::header::namesrv::kv_config_header::GetKVConfigResponseHeader;
@@ -1754,6 +1756,8 @@ mod detailed_offset_tests {
         counts: Mutex<HashMap<i32, usize>>,
         kv_reads: Mutex<Vec<(String, String)>>,
         direct_consumes: Mutex<Vec<ConsumeMessageDirectlyResultRequestHeader>>,
+        #[cfg(feature = "admin-full")]
+        created_user_status: Mutex<Option<CheetahString>>,
     }
 
     impl ScriptedRequestLedger {
@@ -1803,6 +1807,13 @@ mod detailed_offset_tests {
                         .lock()
                         .expect("direct consumes")
                         .push(request.decode_command_custom_header()?);
+                }
+                #[cfg(feature = "admin-full")]
+                if request.code() == RequestCode::AuthCreateUser.to_i32() {
+                    use rocketmq_protocol::protocol::RemotingDeserializable;
+
+                    let user = UserInfo::decode(request.body().expect("create user body"))?;
+                    *self.created_user_status.lock().expect("user status") = user.user_status;
                 }
                 *self
                     .counts
@@ -1943,6 +1954,30 @@ mod detailed_offset_tests {
 
     fn request_delta(before: &HashMap<i32, usize>, after: &HashMap<i32, usize>, code: RequestCode) -> usize {
         after.get(&code.to_i32()).copied().unwrap_or(0) - before.get(&code.to_i32()).copied().unwrap_or(0)
+    }
+
+    #[cfg(feature = "admin-full")]
+    #[tokio::test]
+    async fn admin_copy_user_preserves_disabled_status_on_wire() {
+        let harness = ProductionAdminHarness::new("admin-copy-user").await;
+        harness.ledger.push(
+            RequestCode::AuthCreateUser,
+            RemotingCommand::create_success_response_command(),
+        );
+        let user = UserInfo {
+            username: Some("alice".into()),
+            password: Some("fixture".into()),
+            user_type: Some("Normal".into()),
+            user_status: Some("disable".into()),
+        };
+        let result = harness
+            .facade
+            .create_user_with_user_info(harness.broker_addr.clone(), user)
+            .await;
+        let status = harness.ledger.created_user_status.lock().unwrap().clone();
+        harness.shutdown().await;
+        result.expect("create user");
+        assert_eq!(status.as_deref(), Some("disable"));
     }
 
     #[test]
