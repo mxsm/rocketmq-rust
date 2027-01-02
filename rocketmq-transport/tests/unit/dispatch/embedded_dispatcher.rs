@@ -769,7 +769,7 @@ async fn embedded_admission_rejection_uses_typed_caller_scope_without_processor_
     let (processor, state, _) = TestProcessor::new(Behavior::Reply);
     let dispatcher = fixture.dispatcher(processor, Arc::clone(&admission));
 
-    let outcome = dispatcher
+    let dispatch_result_on_admission_rejection = dispatcher
         .dispatch_embedded(
             &fixture.task_group,
             Principal::new("broker-proxy"),
@@ -778,7 +778,7 @@ async fn embedded_admission_rejection_uses_typed_caller_scope_without_processor_
         )
         .await
         .expect("reject policy returns a reply plan");
-    let EmbeddedDispatchResult::Reply(plan) = outcome else {
+    let EmbeddedDispatchResult::Reply(plan) = dispatch_result_on_admission_rejection else {
         panic!("admission rejection must return an embedded reply")
     };
     assert_eq!(
