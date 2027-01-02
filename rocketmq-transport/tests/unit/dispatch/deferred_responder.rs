@@ -86,8 +86,8 @@ fn expect_taken(responder_take_result: DeferredResponderTakeResult) -> DeferredR
     }
 }
 
-fn expect_completed(outcome: DeferredResponseResult) -> ResponseReceipt {
-    match outcome {
+fn expect_completed(deferred_response_result: DeferredResponseResult) -> ResponseReceipt {
+    match deferred_response_result {
         DeferredResponseResult::Completed(receipt) => receipt,
         _ => panic!("deferred response should complete"),
     }
