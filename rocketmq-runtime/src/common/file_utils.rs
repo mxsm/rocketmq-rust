@@ -37,7 +37,7 @@ pub fn file_to_string(file_name: impl AsRef<Path>) -> RuntimeResult<String> {
             warn!("file not exist: {}", path.display());
             Ok(String::new())
         }
-        Err(e) => Err(RuntimeError::io(RuntimeOperation::ReadFile, e)),
+        Err(e) => Err(RuntimeError::file_io(RuntimeOperation::ReadFile, path, e)),
     }
 }
 /// Replaces a file with UTF-8 content, keeping the previous bytes in a sibling
@@ -82,7 +82,7 @@ fn back_up_previous_content(path: &Path) -> RuntimeResult<()> {
             .persist_atomic(&backup_path(path), &previous)
             .map_err(metadata_io_error),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(RuntimeError::io(RuntimeOperation::ReadFileBackup, error)),
+        Err(error) => Err(RuntimeError::file_io(RuntimeOperation::ReadFileBackup, path, error)),
     }
 }
 
@@ -116,7 +116,7 @@ pub fn set_aside_damaged_file(file_name: impl AsRef<Path>) -> RuntimeResult<Path
     let _lock = LOCK.lock();
 
     let path = file_name.as_ref();
-    let set_aside_error = |error| RuntimeError::io(RuntimeOperation::SetAsideFile, error);
+    let set_aside_error = |error| RuntimeError::file_io(RuntimeOperation::SetAsideFile, path, error);
     let base = path_with_suffix(path, &format!(".corrupt-{}", Utc::now().format("%Y%m%dT%H%M%SZ")));
     let mut target = base.clone();
     let mut number = 1;
@@ -242,6 +242,8 @@ mod tests {
 
         let error = set_aside_damaged_file(&path).unwrap_err();
         assert_eq!(error.operation(), RuntimeOperation::SetAsideFile);
+        let report = rocketmq_error::ErrorReport::new(&error);
+        assert!(report.to_string().contains("config.json"), "{report}");
     }
 
     #[test]

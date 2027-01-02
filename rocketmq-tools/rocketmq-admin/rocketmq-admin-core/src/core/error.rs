@@ -30,6 +30,7 @@ use rocketmq_error::ErrorContext;
 use rocketmq_error::ErrorDescriptor;
 use rocketmq_error::HttpStatusCode;
 use rocketmq_error::PublicErrorView;
+use rocketmq_error::RecognizedError;
 use rocketmq_error::RecoveryHint;
 use rocketmq_error::RemotingResponseCode;
 use rocketmq_error::Sensitive;
@@ -524,6 +525,13 @@ pub(crate) fn required(field: &'static str, value: impl Into<String>) -> AdminRe
     } else {
         Ok(value)
     }
+}
+
+/// Recognizes [`AdminError`] for an [`ErrorReport`](rocketmq_error::ErrorReport).
+#[must_use]
+pub fn recognize_error<'a>(error: &'a (dyn StdError + 'static)) -> Option<RecognizedError<'a>> {
+    let error = error.downcast_ref::<AdminError>()?;
+    Some(RecognizedError::Canonical(&error.error))
 }
 
 #[cfg(test)]

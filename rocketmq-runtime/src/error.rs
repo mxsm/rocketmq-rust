@@ -16,6 +16,7 @@ use std::backtrace::Backtrace;
 use std::error::Error;
 use std::fmt;
 use std::panic::Location;
+use std::path::Path;
 use std::sync::Arc;
 
 use rocketmq_error::CanonicalCondition;
@@ -25,6 +26,7 @@ use rocketmq_error::ErrorCode;
 use rocketmq_error::ErrorContext;
 use rocketmq_error::ErrorDescriptor;
 use rocketmq_error::PublicErrorView;
+use rocketmq_error::RecognizedError;
 use rocketmq_error::RecoveryHint;
 use rocketmq_error::SharedError;
 
@@ -550,6 +552,24 @@ impl RuntimeError {
         }
     }
 
+    #[track_caller]
+    fn caused_by_file(
+        descriptor: &'static ErrorDescriptor,
+        kind: RuntimeErrorKind,
+        operation: RuntimeOperation,
+        path: &Path,
+        source: impl Error + Send + Sync + 'static,
+    ) -> Self {
+        let context =
+            runtime_context(operation, true).with_text(rocketmq_error::fields::PATH, path.display().to_string());
+        Self {
+            error: Arc::new(CanonicalError::caused_by(descriptor, source).with_context(context)),
+            kind,
+            operation,
+            component: "runtime",
+        }
+    }
+
     /// Reports `source` as a failure of `operation`.
     ///
     /// The result keeps the descriptor, kind and component of `source` and
@@ -687,6 +707,38 @@ impl RuntimeError {
             RuntimeErrorKind::Io,
             operation,
             "runtime",
+            source,
+        )
+    }
+
+    /// Creates an I/O failure of a file or directory while retaining the I/O source.
+    ///
+    /// The path is visible in diagnostics only.
+    #[must_use]
+    #[track_caller]
+    pub fn file_io(operation: RuntimeOperation, path: &Path, source: std::io::Error) -> Self {
+        Self::caused_by_file(
+            &rocketmq_error::RUNTIME_IO_FAILED,
+            RuntimeErrorKind::Io,
+            operation,
+            path,
+            source,
+        )
+    }
+
+    /// Creates a configuration-loading failure of a file while retaining its typed source.
+    #[cfg(feature = "config-file")]
+    #[track_caller]
+    pub(crate) fn configuration_file(
+        operation: RuntimeOperation,
+        path: &Path,
+        source: impl Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::caused_by_file(
+            &rocketmq_error::RUNTIME_CONFIGURATION_FAILED,
+            RuntimeErrorKind::Configuration,
+            operation,
+            path,
             source,
         )
     }
@@ -883,6 +935,60 @@ impl fmt::Display for TaskPanicked {
 
 impl Error for TaskPanicked {}
 
+/// Recognizes the errors of this crate and of the libraries that it uses for an
+/// [`ErrorReport`](rocketmq_error::ErrorReport).
+///
+/// It knows [`RuntimeError`], failed Tokio tasks, elapsed Tokio timeouts, JSON errors and, with the
+/// feature `config-file`, configuration errors. None of them shows the text of the input.
+#[must_use]
+pub fn recognize_error<'a>(error: &'a (dyn Error + 'static)) -> Option<RecognizedError<'a>> {
+    if let Some(error) = error.downcast_ref::<RuntimeError>() {
+        return Some(RecognizedError::Canonical(&error.error));
+    }
+    if let Some(error) = error.downcast_ref::<serde_json::Error>() {
+        return Some(RecognizedError::Described(describe_json_error(error).into()));
+    }
+    if let Some(error) = error.downcast_ref::<tokio::task::JoinError>() {
+        let outcome = if error.is_panic() {
+            "task panicked"
+        } else {
+            "task was cancelled"
+        };
+        return Some(RecognizedError::Described(outcome.into()));
+    }
+    if error.is::<TaskPanicked>() {
+        return Some(RecognizedError::Described("task panicked".into()));
+    }
+    if error.is::<tokio::time::error::Elapsed>() {
+        return Some(RecognizedError::Described("deadline has elapsed".into()));
+    }
+    #[cfg(feature = "config-file")]
+    if let Some(error) = error.downcast_ref::<config::ConfigError>() {
+        let description = crate::common::parse_config_file::render_safe_config_error(error);
+        return Some(RecognizedError::Described(description.into()));
+    }
+    None
+}
+
+fn describe_json_error(error: &serde_json::Error) -> String {
+    let problem = match error.classify() {
+        serde_json::error::Category::Io => {
+            return match error.io_error_kind() {
+                Some(kind) => format!("JSON I/O error: {kind:?}"),
+                None => "JSON I/O error".to_owned(),
+            };
+        }
+        serde_json::error::Category::Syntax => "syntax error",
+        serde_json::error::Category::Data => "unexpected data",
+        serde_json::error::Category::Eof => "unexpected end of input",
+    };
+    match (error.line(), error.column()) {
+        // A value that was not read from text has no position.
+        (0, _) => format!("JSON {problem}"),
+        (line, column) => format!("JSON {problem} at line {line} column {column}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error as _;
@@ -982,6 +1088,49 @@ mod tests {
         let error = RuntimeError::closed(INITIALIZE_COMPONENT);
         assert_eq!(error.operation(), INITIALIZE_COMPONENT);
         assert_eq!(error.kind(), RuntimeErrorKind::Closed);
+    }
+
+    fn report(error: &(dyn Error + 'static)) -> String {
+        rocketmq_error::register_error_recognizer(recognize_error);
+        rocketmq_error::ErrorReport::new(error).to_string()
+    }
+
+    #[test]
+    fn a_report_shows_the_position_in_json_and_not_its_text() {
+        let unexpected = serde_json::from_str::<Vec<u32>>("[1,\n\"JSON_REPORT_CANARY\"]").unwrap_err();
+        assert!(unexpected.to_string().contains("JSON_REPORT_CANARY"));
+        let error = RuntimeError::internal(PERSIST_TEST_METADATA, unexpected);
+        let text = report(&error);
+        assert!(
+            text.contains(" [operation=persist-runtime-metadata] at error.rs:"),
+            "{text}"
+        );
+        assert!(text.ends_with(" <- JSON unexpected data at line 2 column 20"), "{text}");
+
+        let cut = serde_json::from_str::<Vec<u32>>("[1,").unwrap_err();
+        assert_eq!(report(&cut), "JSON unexpected end of input at line 1 column 3");
+        let syntax = serde_json::from_str::<Vec<u32>>("[1;").unwrap_err();
+        assert_eq!(report(&syntax), "JSON syntax error at line 1 column 3");
+        let read = serde_json::Error::io(io::Error::from(io::ErrorKind::BrokenPipe));
+        assert_eq!(report(&read), "JSON I/O error: BrokenPipe");
+    }
+
+    #[tokio::test]
+    async fn a_report_tells_how_a_task_ended_and_not_its_panic_message() {
+        let handle = tokio::spawn(async { panic!("TASK_REPORT_CANARY") });
+        let panicked: tokio::task::JoinError = handle.await.map(|(): ()| ()).unwrap_err();
+        let text = report(&RuntimeError::join(TEST_FAILURE, panicked));
+        assert!(text.ends_with(" <- task panicked"), "{text}");
+
+        let text = report(&RuntimeError::task_panicked(TEST_FAILURE, &"TASK_REPORT_CANARY"));
+        assert!(text.ends_with(" <- task panicked"), "{text}");
+
+        let handle = tokio::spawn(std::future::pending::<()>());
+        handle.abort();
+        assert_eq!(report(&handle.await.unwrap_err()), "task was cancelled");
+
+        let elapsed = tokio::time::timeout(std::time::Duration::ZERO, std::future::pending::<()>()).await;
+        assert_eq!(report(&elapsed.unwrap_err()), "deadline has elapsed");
     }
 
     #[test]

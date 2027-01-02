@@ -266,6 +266,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **refactor(namesrv):** Deprecate `RouteInfoManager::unregister_broker`. Use `RouteInfoManager::un_register_broker` with a single request header instead ([#13893](https://github.com/mxsm/rocketmq-rust/issues/13893)).
 
 ### Added
+- **feat(error):** Add `ErrorReport`, a one-line report of an error and its causes for service logs that never prints the text of unknown errors, and a diagnostic `path` field for I/O, serialization, internal and configuration failures ([#16973](https://github.com/mxsm/rocketmq-rust/issues/16973))
 
 - `rocketmq-rs --show-target` reports the selected environment and cluster. It checks the address prefix, command options and environment variables in order. A NameServer address alone selects a read-only target ([#15046](https://github.com/mxsm/rocketmq-rust/issues/15046)).
 - The `rocketmq-rs` preview parses and formats object addresses locally. See `rocketmq-rs --help` for examples such as `prod:group/order-service/config` ([#15044](https://github.com/mxsm/rocketmq-rust/issues/15044)).

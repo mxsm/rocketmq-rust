@@ -52,6 +52,7 @@ pub use maintenance::MAINTENANCE_POLICY_SCHEMA_VERSION;
 pub use resource_pattern::ResourcePattern;
 pub use resource_type::ResourceType;
 
+pub use error::recognize_error;
 pub use error::MaintenancePolicyRule;
 pub use error::SecurityContractViolation;
 pub use error::SecurityIdentifierRule;

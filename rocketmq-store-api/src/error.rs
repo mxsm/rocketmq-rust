@@ -28,6 +28,7 @@ use rocketmq_error::ErrorContext;
 use rocketmq_error::ErrorDescriptor;
 use rocketmq_error::ErrorSeverity;
 use rocketmq_error::PublicErrorView;
+use rocketmq_error::RecognizedError;
 use rocketmq_error::RecoveryHint;
 use rocketmq_error::Sensitive;
 use rocketmq_error::ViewContextViolation;
@@ -358,6 +359,13 @@ impl StdError for StoreError {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         self.error.source()
     }
+}
+
+/// Recognizes [`StoreError`] for an [`ErrorReport`](rocketmq_error::ErrorReport).
+#[must_use]
+pub fn recognize_error<'a>(error: &'a (dyn StdError + 'static)) -> Option<RecognizedError<'a>> {
+    let error = error.downcast_ref::<StoreError>()?;
+    Some(RecognizedError::Canonical(&error.error))
 }
 
 #[cfg(test)]

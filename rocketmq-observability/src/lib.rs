@@ -66,6 +66,7 @@ pub use environment::apply_standard_otlp_environment_values;
 pub use environment::StandardOtlpEnvironmentStatus;
 pub use environment::OTEL_EXPORTER_OTLP_ENDPOINT;
 pub use environment::OTEL_EXPORTER_OTLP_PROTOCOL;
+pub use error::recognize_error;
 pub use error::ObservabilityError;
 pub use error::ObservabilityFailureDetail;
 pub use error::ObservabilityOperation;

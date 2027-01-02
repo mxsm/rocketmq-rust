@@ -27,7 +27,7 @@ define_error_catalog! {
         recovery_hint: RecoveryHint::Never,
         backtrace: BacktracePolicy::OnDemand,
         exposure: Exposure::Generic,
-        fields: [fields::OPERATION_DIAGNOSTIC, fields::PHASE, fields::SOURCE_PRESENT],
+        fields: [fields::OPERATION_DIAGNOSTIC, fields::PHASE, fields::SOURCE_PRESENT, fields::PATH],
         projection: {
             remoting: RemotingResponseCode::ControllerJraftInternalError,
             grpc: {
@@ -73,7 +73,7 @@ define_error_catalog! {
         recovery_hint: RecoveryHint::Never,
         backtrace: BacktracePolicy::Never,
         exposure: Exposure::Generic,
-        fields: [fields::KEY, fields::REASON_PRESENT, fields::SOURCE_PRESENT],
+        fields: [fields::KEY, fields::REASON_PRESENT, fields::SOURCE_PRESENT, fields::PATH],
         projection: {
             remoting: RemotingResponseCode::ControllerJraftInternalError,
             grpc: {

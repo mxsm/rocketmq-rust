@@ -209,6 +209,11 @@ impl BrokerStartupError {
         }
     }
 
+    /// Returns the canonical error that this failure wraps.
+    pub(crate) const fn canonical(&self) -> &CanonicalError {
+        &self.error
+    }
+
     /// Returns the stable catalog descriptor.
     #[must_use]
     pub const fn descriptor(&self) -> &'static ErrorDescriptor {

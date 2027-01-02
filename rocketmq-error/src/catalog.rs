@@ -564,6 +564,7 @@ define_error_catalog! {
             fields::STORE_COMPONENT,
             fields::STORE_DETAIL_PRESENT,
             fields::SOURCE_PRESENT,
+            fields::PATH,
         ],
         projection: {
             remoting: RemotingResponseCode::SystemError,
@@ -592,6 +593,7 @@ define_error_catalog! {
             fields::STORE_COMPONENT,
             fields::STORE_DETAIL_PRESENT,
             fields::SOURCE_PRESENT,
+            fields::PATH,
         ],
         projection: {
             remoting: RemotingResponseCode::SystemError,
@@ -620,6 +622,7 @@ define_error_catalog! {
             fields::STORE_COMPONENT,
             fields::STORE_DETAIL_PRESENT,
             fields::SOURCE_PRESENT,
+            fields::PATH,
         ],
         projection: {
             remoting: RemotingResponseCode::SystemError,
@@ -648,6 +651,7 @@ define_error_catalog! {
             fields::STORE_COMPONENT,
             fields::STORE_DETAIL_PRESENT,
             fields::SOURCE_PRESENT,
+            fields::PATH,
         ],
         projection: {
             remoting: RemotingResponseCode::SystemError,
@@ -732,6 +736,7 @@ define_error_catalog! {
             fields::STORE_COMPONENT,
             fields::STORE_DETAIL_PRESENT,
             fields::SOURCE_PRESENT,
+            fields::PATH,
         ],
         projection: {
             remoting: RemotingResponseCode::SystemError,
@@ -778,7 +783,7 @@ define_error_catalog! {
         recovery_hint: RecoveryHint::OperatorAction,
         backtrace: BacktracePolicy::OnDemand,
         exposure: Exposure::Generic,
-        fields: [fields::OPERATION_DIAGNOSTIC, fields::SOURCE_PRESENT],
+        fields: [fields::OPERATION_DIAGNOSTIC, fields::SOURCE_PRESENT, fields::PATH],
         projection: {
             remoting: RemotingResponseCode::SystemError,
             grpc: {
@@ -801,7 +806,7 @@ define_error_catalog! {
         recovery_hint: RecoveryHint::Never,
         backtrace: BacktracePolicy::Never,
         exposure: Exposure::Public,
-        fields: [fields::OPERATION_DIAGNOSTIC, fields::SOURCE_PRESENT],
+        fields: [fields::OPERATION_DIAGNOSTIC, fields::SOURCE_PRESENT, fields::PATH],
         projection: {
             remoting: RemotingResponseCode::InvalidParameter,
             grpc: {
@@ -847,7 +852,7 @@ define_error_catalog! {
         recovery_hint: RecoveryHint::OperatorAction,
         backtrace: BacktracePolicy::Never,
         exposure: Exposure::Generic,
-        fields: [fields::OPERATION_DIAGNOSTIC, fields::SOURCE_PRESENT],
+        fields: [fields::OPERATION_DIAGNOSTIC, fields::SOURCE_PRESENT, fields::PATH],
         projection: {
             remoting: RemotingResponseCode::SystemError,
             grpc: {
@@ -985,7 +990,7 @@ define_error_catalog! {
         recovery_hint: RecoveryHint::OperatorAction,
         backtrace: BacktracePolicy::OnDemand,
         exposure: Exposure::Generic,
-        fields: [fields::OPERATION_DIAGNOSTIC, fields::SOURCE_PRESENT],
+        fields: [fields::OPERATION_DIAGNOSTIC, fields::SOURCE_PRESENT, fields::PATH],
         projection: {
             remoting: RemotingResponseCode::SystemError,
             grpc: {

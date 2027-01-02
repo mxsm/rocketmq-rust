@@ -16,6 +16,7 @@ use rocketmq_error::fields;
 use rocketmq_error::Error as CanonicalError;
 use rocketmq_error::ErrorContext;
 use rocketmq_error::ErrorDescriptor;
+use rocketmq_error::RecognizedError;
 use rocketmq_error::SharedError;
 use rocketmq_error::ViewValueRef;
 use rocketmq_error::AUTH_CREDENTIALS_INVALID;
@@ -616,6 +617,21 @@ fn proxy_broker_response_descriptor(code: i32) -> &'static ErrorDescriptor {
         ResponseCode::RequestCodeNotSupported => &PROXY_BROKER_REQUEST_UNSUPPORTED,
         _ => &PROXY_BROKER_RESPONSE_FAILED,
     }
+}
+
+/// Recognizes [`ProxyError`] for an [`ErrorReport`](rocketmq_error::ErrorReport).
+#[must_use]
+pub fn recognize_error<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<RecognizedError<'a>> {
+    let error = error.downcast_ref::<ProxyError>()?;
+    Some(match error {
+        ProxyError::Canonical(error) | ProxyError::BrokerResponse(error) => RecognizedError::Canonical(error),
+        ProxyError::SharedCanonical(error) => RecognizedError::Canonical(error),
+        // The messages of the other variants contain values that a client sent.
+        error => {
+            let descriptor = error.descriptor();
+            RecognizedError::Described(format!("{}: {}", descriptor.code(), descriptor.public_message()).into())
+        }
+    })
 }
 
 #[cfg(test)]

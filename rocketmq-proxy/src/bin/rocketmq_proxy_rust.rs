@@ -87,6 +87,7 @@ fn print_release_version_if_requested(component: &str) -> bool {
 const MAIN_STACK_REPORT_ENV: &str = "ROCKETMQ_REPORT_MAIN_STACK";
 
 fn main() {
+    rocketmq_proxy::register_error_recognizers();
     let result = try_main();
     report_main_stack_if_requested();
     if let Err(source) = result {

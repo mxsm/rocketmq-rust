@@ -24,6 +24,7 @@
 //! Error instances retain one direct typed source and record the first caller
 //! that promotes a failure into the canonical envelope. Formatting and safe
 //! views never render source text, caller paths, or backtrace frames.
+//! [`ErrorReport`] prints an error and its causes for service logs.
 //!
 //! ```rust
 //! use std::io;
@@ -50,6 +51,7 @@ mod field;
 mod filter_error;
 mod projection;
 mod recovery;
+mod report;
 mod view;
 
 pub use boundary::CliExitCode;
@@ -98,6 +100,10 @@ pub use filter_error::FilterCompileStage;
 pub use projection::ProjectionSpec;
 pub use recovery::CanonicalCondition;
 pub use recovery::RecoveryHint;
+pub use report::register_error_recognizer;
+pub use report::ErrorRecognizer;
+pub use report::ErrorReport;
+pub use report::RecognizedError;
 pub use view::DiagnosticFields;
 pub use view::DiagnosticView;
 pub use view::PublicErrorView;

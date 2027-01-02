@@ -52,6 +52,7 @@ pub use drain::ProxyDrainError;
 pub use drain::ProxyDrainPending;
 pub use drain::ProxyDrainPhase;
 pub use drain::ProxyDrainSnapshot;
+pub use error::recognize_error;
 pub use error::ProxyError;
 pub use error::ProxyResult;
 pub use identity::ResourceIdentity;

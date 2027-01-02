@@ -65,11 +65,9 @@ where
     let cfg = Config::builder()
         .add_source(config::File::from(config_file.as_path()))
         .build()
-        .map_err(|error| RuntimeError::configuration_failure(RuntimeOperation::LoadConfigFile, error))?;
-    let config_file = cfg
-        .try_deserialize::<C>()
-        .map_err(|error| RuntimeError::configuration_failure(RuntimeOperation::DeserializeConfigFile, error))?;
-    Ok(config_file)
+        .map_err(|error| RuntimeError::configuration_file(RuntimeOperation::LoadConfigFile, &config_file, error))?;
+    cfg.try_deserialize::<C>()
+        .map_err(|error| RuntimeError::configuration_file(RuntimeOperation::DeserializeConfigFile, &config_file, error))
 }
 
 #[cfg(test)]
@@ -130,7 +128,7 @@ mod tests {
     fn config_file_deserialization_failure_preserves_the_config_source() {
         let directory = tempfile::tempdir().expect("temporary config directory");
         let path = directory.path().join("invalid.toml");
-        fs::write(&path, "enabled = \"not-a-bool\"\n").expect("write invalid config");
+        fs::write(&path, "enabled = \"RUNTIME_VALUE_CANARY\"\n").expect("write invalid config");
 
         let error = parse_config_file::<HashMap<String, bool>>(path).expect_err("invalid configuration must fail");
 
@@ -138,5 +136,11 @@ mod tests {
         assert!(std::error::Error::source(&error)
             .and_then(|source| source.downcast_ref::<config::ConfigError>())
             .is_some());
+
+        rocketmq_error::register_error_recognizer(crate::recognize_error);
+        let report = rocketmq_error::ErrorReport::new(&error).to_string();
+        assert!(report.contains("invalid.toml"), "{report}");
+        assert!(report.contains(" <- configuration "), "{report}");
+        assert!(!report.contains("RUNTIME_VALUE_CANARY"), "{report}");
     }
 }

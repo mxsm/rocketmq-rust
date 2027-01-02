@@ -25,6 +25,7 @@
 #![recursion_limit = "512"]
 
 pub use self::config::NamesrvConfig;
+pub use self::error_report::register_error_recognizers;
 pub use self::kvconfig::kvconfig_mananger::KVConfigManager;
 pub use self::namesrv_config_parse::parse_command_and_config_file;
 pub use self::namesrv_error::NameServerResult;
@@ -32,6 +33,7 @@ pub use self::route::route_info_manager::RouteInfoManager;
 
 pub mod bootstrap;
 pub mod config;
+mod error_report;
 mod kvconfig;
 mod namesrv_config_parse;
 mod namesrv_error;

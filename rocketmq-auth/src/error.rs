@@ -21,6 +21,7 @@ use rocketmq_error::fields;
 use rocketmq_error::Error as CanonicalError;
 use rocketmq_error::ErrorContext;
 use rocketmq_error::ErrorDescriptor;
+use rocketmq_error::RecognizedError;
 use rocketmq_error::AUTH_CONFIGURATION_INVALID;
 use rocketmq_error::AUTH_OPERATION_FAILED;
 use rocketmq_error::CORE_ARGUMENT_INVALID;
@@ -273,6 +274,15 @@ impl StdError for AuthServiceError {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         self.source.as_deref().map(|source| source as &(dyn StdError + 'static))
     }
+}
+
+/// Recognizes [`AuthServiceError`] for an [`ErrorReport`](rocketmq_error::ErrorReport).
+#[must_use]
+pub fn recognize_error<'a>(error: &'a (dyn StdError + 'static)) -> Option<RecognizedError<'a>> {
+    let error = error.downcast_ref::<AuthServiceError>()?;
+    Some(RecognizedError::Described(
+        format!("auth service: {error} [operation={}]", error.operation.as_str()).into(),
+    ))
 }
 
 impl From<AuthServiceError> for CanonicalError {
