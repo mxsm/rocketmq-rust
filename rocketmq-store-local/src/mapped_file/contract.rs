@@ -142,18 +142,12 @@ pub trait MappedFile {
         Ok(self.select_mapped_buffer(pos, size))
     }
 
-    /// Selects a buffer from the mapped file starting from the specified position.
+    /// Selects the readable tail starting at byte position `pos`.
+    /// For `DefaultMappedFile`, the range ends just before the current
+    /// read position. Returns `None` if no bytes are readable at `pos`
+    /// or selection fails.
     ///
-    /// Similar to `select_mapped_buffer_size`, but selects the buffer starting from `pos` to the
-    /// end of the file. This method is useful for operations that require processing the
-    /// remainder of the file from a given position.
-    ///
-    /// # Arguments
-    /// * `pos` - The starting position from which the buffer is selected.
-    ///
-    /// # Returns
-    /// An `Option<SelectMappedBufferResult>` containing the selected buffer if available, or `None`
-    /// if the starting position is not valid or the file is not available.
+    /// Use [`Self::select_mapped_buffer`] to request a specific size.
     fn select_mapped_buffer_with_position(&self, pos: i32) -> Option<Self::SelectResult>;
 
     /// Selects the readable tail and reports invalid positions or lifecycle rejection as `Ok(None)`.

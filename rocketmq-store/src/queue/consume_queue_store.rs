@@ -312,14 +312,10 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// The topic queue table
     fn get_topic_queue_table(&self) -> HashMap<CheetahString, i64>;
 
-    /// Get the max physical offset in consume queue for a topic-queue
-    ///
-    /// # Parameters
-    /// * `topic` - The topic
-    /// * `queue_id` - The queue ID
-    ///
-    /// # Returns
-    /// The max physical offset, or None if not found
+    /// Returns a physical offset. The local file store currently ignores
+    /// `topic` and `queue_id` and scans all tracked consume queues.
+    /// It returns `Some` with the largest physical offset found, or
+    /// `Some(-1)` if no queue reports an offset above `-1`.
     fn get_max_phy_offset_in_consume_queue(&self, topic: &CheetahString, queue_id: i32) -> Option<i64>;
 
     /// Get max offset of specific topic-queueId in topic queue table

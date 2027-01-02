@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **docs(admin):** Clarify that `batch_query` runs queries concurrently only within a batch, groups results by batch, and panics for a zero batch size ([#16855](https://github.com/mxsm/rocketmq-rust/issues/16855)).
+- **docs(runtime):** Clarify that `RuntimeConfig::for_parallelism` clamps the worker count to at least one but stores `thread_name` as supplied, so `RuntimeConfig::validate` is the check that rejects a blank name, and add a doctest for both ([#16869](https://github.com/mxsm/rocketmq-rust/issues/16869)).
 - **docs(runtime):** Clarify that a `TaskSpawner` handle can outlive owner shutdown and that later submissions fail with an error of kind `RuntimeErrorKind::Closed` ([#16837](https://github.com/mxsm/rocketmq-rust/issues/16837)).
 - **docs(client):** Clarify that `ProducerConfig::back_pressure_for_async_send_size` is the shared in-flight asynchronous send byte budget, not the per-message size limit, and document its 100 MiB default and 1 MiB minimum ([#16838](https://github.com/mxsm/rocketmq-rust/issues/16838)).
 - **docs(client):** Describe when `SubscriptionControl::unsubscribe` clears Lite Pull assignments: the initialized default Lite Pull consumer cancels pull work for the topic, removes its queue assignments and discards queued batches for dropped queues before returning, without waiting for a rebalance ([#16799](https://github.com/mxsm/rocketmq-rust/issues/16799)).
@@ -33,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **docs(namesrv):** Clarify the average name-lookup cost, cluster and address scans, and broker-data cloning in `BrokerAddrTable` ([#16528](https://github.com/mxsm/rocketmq-rust/issues/16528)).
 - **docs(broker):** Correct the `PopInflightMessageCounter::decrement_in_flight_message_num_checkpoint` Rustdoc: old checkpoints return early, and a decrement happens only when the counter for the checkpoint's topic, consumer group and queue ID exists ([#16512](https://github.com/mxsm/rocketmq-rust/issues/16512)).
 - **docs(auth):** Clarify that the locks in `AuthenticationMetadataManagerImpl` protect the optional provider handles, so user changes hold read locks and only replacing or shutting down a provider takes a write lock ([#16513](https://github.com/mxsm/rocketmq-rust/issues/16513)).
+- **docs(auth):** Await asynchronous provider lookup and command-context creation in the `AuthenticationFactory` examples, and compile both as non-running doctests ([#16882](https://github.com/mxsm/rocketmq-rust/issues/16882)).
 - **docs(client):** Clarify when `PullOptions` validates Classic Pull parameters: `Self::new` validates initial values, builder methods change them without revalidating, and `Self::validate` and request preparation check the final values ([#16509](https://github.com/mxsm/rocketmq-rust/issues/16509)).
 - **docs(store):** Describe how `MessageStoreEngine::get_data` appends CommitLog bytes to `byte_buffer` from a mapped file in the local file store and leaves the buffer unchanged when returning `false` ([#16508](https://github.com/mxsm/rocketmq-rust/issues/16508)).
 - **docs(store):** Document when `HAClient::get_master_address` can return an empty string: `DefaultHAClient` does so when the address is unset or its lock is busy, and `AutoSwitchHAClient` falls back to its delegate when its local address is unavailable ([#16420](https://github.com/mxsm/rocketmq-rust/issues/16420)).
@@ -279,6 +281,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(proxy):** Answer a gRPC `QueryAssignment` from the topic route in cluster mode, like the Java Proxy, instead of returning no queues because the Broker does not know the Proxy's consumers ([#16359](https://github.com/mxsm/rocketmq-rust/issues/16359)).
 - **docs(namesrv):** Clarify the deadline and durability behavior of `KVConfigManager::delete_kv_config`, including missing keys and timeouts after submission ([#15993](https://github.com/mxsm/rocketmq-rust/issues/15993)).
 
+- **fix(admin-core):** Report the broker error when `getConsumerConfig` cannot read any configuration and at least one lookup fails ([#16861](https://github.com/mxsm/rocketmq-rust/issues/16861)).
 - **fix(admin-cli):** Report errors when `consumerStatus` or `consumer` cannot fetch runtime information for the requested client ID ([#16729](https://github.com/mxsm/rocketmq-rust/issues/16729)).
 - **fix(admin-cli):** Exclude messages at or after the requested end time from the last batch printed by `printMsg` and `printMsgByQueue`, including tag counts ([#16810](https://github.com/mxsm/rocketmq-rust/issues/16810)).
 - **fix(admin-cli):** Continue `printMsgByQueue` after a filtered batch so later matches are printed and counted ([#16548](https://github.com/mxsm/rocketmq-rust/issues/16548)).
@@ -288,6 +291,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(client):** Report the first broker error when every broker queried by the admin key or unique key lookup fails ([#16584](https://github.com/mxsm/rocketmq-rust/issues/16584)).
 - **fix(client):** Return the first broker error when every attempted message query fails instead of reporting that no messages matched ([#16501](https://github.com/mxsm/rocketmq-rust/issues/16501)).
 - **fix(client):** Catch unwinding panics from Push queue listeners so the shared rebalance task can continue ([#16471](https://github.com/mxsm/rocketmq-rust/issues/16471)).
+- **fix(client):** Keep the TLS setting from `ClientOptions` when building a LitePull or Classic Pull consumer without an explicit override ([#16857](https://github.com/mxsm/rocketmq-rust/issues/16857)).
 - **fix(client):** Keep Classic Pull from starting LitePull background tasks when a subscription refresh assigns queues ([#16733](https://github.com/mxsm/rocketmq-rust/issues/16733)).
 - **fix(client):** Refresh missing broker routes when Classic Pull and LitePull consumers query minimum or maximum queue offsets ([#16706](https://github.com/mxsm/rocketmq-rust/issues/16706)).
 - **fix(client):** Give each LitePull request its full RPC timeout after it acquires a pull permit ([#16806](https://github.com/mxsm/rocketmq-rust/issues/16806)).
