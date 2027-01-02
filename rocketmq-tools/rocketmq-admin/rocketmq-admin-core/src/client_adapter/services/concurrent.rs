@@ -83,9 +83,15 @@ where
     results
 }
 
-/// Batch process items with concurrent queries
+/// Runs queries concurrently within each batch. The next batch starts
+/// only after all queries in the current batch finish.
 ///
-/// Splits items into batches and processes each batch concurrently.
+/// Results are grouped by batch and collected in completion order
+/// within each batch.
+///
+/// # Panics
+///
+/// Panics if `batch_size` is zero.
 pub async fn batch_query<I, F, T>(
     items: Vec<I>,
     batch_size: usize,

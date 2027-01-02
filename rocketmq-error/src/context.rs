@@ -222,7 +222,11 @@ impl ErrorContext {
         self
     }
 
-    /// Iterates fields approved for public projections in insertion order.
+    /// Iterates retained fields marked `ContextVisibility::Public` in insertion order.
+    ///
+    /// This iterator does not apply a descriptor's exposure policy. For public
+    /// output, build a view with `PublicErrorView::try_new` and use its `fields`
+    /// method. A generic descriptor exposes no fields through that view.
     pub fn public_fields(&self) -> impl Iterator<Item = &ErrorContextField> {
         self.fields()
             .iter()

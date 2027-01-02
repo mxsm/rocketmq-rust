@@ -81,11 +81,20 @@ pub struct RuntimeConfig {
 }
 
 impl RuntimeConfig {
-    /// Builds a validated entrypoint profile from the effective CPU quota.
+    /// Derives a runtime profile from the effective CPU quota.
+    /// Call [`Self::validate`] to check the result, including the thread name.
     ///
     /// `available_parallelism` should be the cgroup-aware value reported by
     /// [`std::thread::available_parallelism`]. Keeping it explicit makes the
     /// derivation deterministic in bootstrap tests and container profiles.
+    ///
+    /// # Examples
+    ///
+    ///     use rocketmq_runtime::RuntimeConfig;
+    ///
+    ///     let config = RuntimeConfig::for_parallelism("  ", 0);
+    ///     assert_eq!(config.worker_threads, 1);
+    ///     assert!(config.validate().is_err());
     pub fn for_parallelism(thread_name: impl Into<String>, available_parallelism: usize) -> Self {
         let parallelism = available_parallelism.max(1);
         let max_blocking_threads = parallelism

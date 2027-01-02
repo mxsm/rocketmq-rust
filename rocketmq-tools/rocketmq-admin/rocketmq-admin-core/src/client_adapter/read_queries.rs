@@ -32,6 +32,10 @@ use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
 use rocketmq_protocol::protocol::body::producer_connection::ProducerConnection;
 use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
 
+use crate::core::broker::BrokerRuntimeTargetStatus;
+use crate::core::broker::ProbeBrokerRuntimeRequest;
+use crate::core::broker::ProbeBrokerRuntimeResult;
+use crate::core::broker::ProbeBrokerRuntimeTargetRequest;
 use crate::core::client_connection::ClientConnectionObservation;
 use crate::core::client_connection::QueryTopicProducerConnectionsRequest;
 use crate::core::client_connection::QueryTopicProducerConnectionsResult;
@@ -60,6 +64,79 @@ use crate::core::AdminResult;
 
 type BrokerTarget = (String, CheetahString);
 type BrokerTargetResolution = (Vec<BrokerTarget>, Vec<AdminSourceFailure>);
+
+pub(crate) async fn probe_broker_runtime(
+    admin: &DefaultMQAdminExt,
+    cluster_info: ClusterInfo,
+    request: &ProbeBrokerRuntimeRequest,
+) -> AdminResult<AdminQueryResult<ProbeBrokerRuntimeResult>> {
+    let broker_names = cluster_info
+        .cluster_addr_table
+        .as_ref()
+        .and_then(|table| table.get(request.cluster.as_str()))
+        .cloned()
+        .unwrap_or_default();
+    let broker_table = cluster_info.broker_addr_table.unwrap_or_default();
+    let mut result = ProbeBrokerRuntimeResult::default();
+    let mut successful_sources = 0usize;
+    let mut failures = Vec::new();
+    for broker_name in broker_names {
+        let Some(broker_data) = broker_table
+            .get(&broker_name)
+            .filter(|data| !data.broker_addrs().is_empty())
+        else {
+            result.attempted += 1;
+            failures.push(AdminSourceFailure::new(
+                AdminQuerySource::BrokerRuntime,
+                AdminQueryFailureCode::InvalidResponse,
+                false,
+                broker_name.as_str(),
+            ));
+            continue;
+        };
+        for broker_addr in broker_data.broker_addrs().values() {
+            result.attempted += 1;
+            match admin.fetch_broker_runtime_stats(broker_addr.clone()).await {
+                Ok(_) => successful_sources += 1,
+                Err(error) => failures.push(source_failure(
+                    AdminQuerySource::BrokerRuntime,
+                    broker_name.as_str(),
+                    &error,
+                )),
+            }
+        }
+    }
+    AdminQueryResult::from_sources(result, successful_sources, failures)
+}
+
+pub(crate) async fn probe_broker_runtime_target(
+    admin: &DefaultMQAdminExt,
+    cluster_info: ClusterInfo,
+    request: &ProbeBrokerRuntimeTargetRequest,
+) -> BrokerRuntimeTargetStatus {
+    if !cluster_info
+        .cluster_addr_table
+        .as_ref()
+        .and_then(|table| table.get(request.cluster.as_str()))
+        .is_some_and(|names| names.contains(request.broker_name.as_str()))
+    {
+        return BrokerRuntimeTargetStatus::NotFound;
+    }
+    let broker_table = cluster_info.broker_addr_table.unwrap_or_default();
+    let Some(broker_data) = broker_table.get(request.broker_name.as_str()) else {
+        return BrokerRuntimeTargetStatus::SourceUnavailable;
+    };
+    for broker_addr in broker_data
+        .broker_addrs()
+        .values()
+        .filter(|broker_addr| !broker_addr.as_str().trim().is_empty())
+    {
+        if admin.fetch_broker_runtime_stats(broker_addr.clone()).await.is_ok() {
+            return BrokerRuntimeTargetStatus::Available;
+        }
+    }
+    BrokerRuntimeTargetStatus::SourceUnavailable
+}
 
 pub(crate) async fn list_topics(
     admin: &DefaultMQAdminExt,
