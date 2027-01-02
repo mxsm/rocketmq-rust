@@ -29,7 +29,9 @@ use rocketmq_model::topic::DLQ_GROUP_TOPIC_PREFIX;
 use rocketmq_model::topic::RETRY_GROUP_TOPIC_PREFIX;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
+use rocketmq_protocol::protocol::body::consumer_connection::ConsumerConnection;
 use rocketmq_protocol::protocol::body::producer_connection::ProducerConnection;
+use rocketmq_protocol::protocol::body::producer_table_info::ProducerTableInfo;
 use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
 
 use crate::core::broker::BrokerRuntimeTargetStatus;
@@ -37,6 +39,7 @@ use crate::core::broker::ProbeBrokerRuntimeRequest;
 use crate::core::broker::ProbeBrokerRuntimeResult;
 use crate::core::broker::ProbeBrokerRuntimeTargetRequest;
 use crate::core::client_connection::ClientConnectionObservation;
+use crate::core::client_connection::ProducerConnectionObservation;
 use crate::core::client_connection::QueryTopicProducerConnectionsRequest;
 use crate::core::client_connection::QueryTopicProducerConnectionsResult;
 use crate::core::client_connection::MAX_TOPIC_PRODUCER_BROKERS;
@@ -622,7 +625,62 @@ fn insert_bounded_producer_connections(
     truncated
 }
 
-fn connection_identity(connection: &ClientConnectionObservation) -> ConnectionIdentity {
+pub(crate) fn consumer_connection_rows(
+    broker_name: &str,
+    connection: ConsumerConnection,
+) -> Vec<ClientConnectionObservation> {
+    let mut rows = connection
+        .get_connection_set()
+        .iter()
+        .map(|item| ClientConnectionObservation {
+            broker_name: broker_name.to_owned(),
+            client_id: item.get_client_id().to_string(),
+            client_addr: item.get_client_addr().to_string(),
+            language: item.get_language().to_string(),
+            version: item.get_version(),
+            last_update_timestamp: None,
+        })
+        .collect::<Vec<_>>();
+    rows.sort_by_key(connection_identity);
+    rows
+}
+
+pub(crate) fn producer_connection_rows(
+    broker_name: &str,
+    table: ProducerTableInfo,
+    producer_group: Option<&str>,
+) -> Vec<ProducerConnectionObservation> {
+    let mut groups = table.data().iter().collect::<Vec<_>>();
+    groups.sort_by(|left, right| left.0.cmp(right.0));
+    let mut rows = Vec::new();
+    for (group, producers) in groups {
+        if producer_group.is_some_and(|expected| expected != group.as_str()) {
+            continue;
+        }
+        let mut producers = producers.iter().collect::<Vec<_>>();
+        producers.sort_by(|left, right| {
+            left.client_id()
+                .cmp(right.client_id())
+                .then(left.remote_ip().cmp(right.remote_ip()))
+                .then(left.version().cmp(&right.version()))
+                .then(left.last_update_timestamp().cmp(&right.last_update_timestamp()))
+        });
+        rows.extend(producers.into_iter().map(|producer| ProducerConnectionObservation {
+            producer_group: group.clone(),
+            connection: ClientConnectionObservation {
+                broker_name: broker_name.to_owned(),
+                client_id: producer.client_id().to_owned(),
+                client_addr: producer.remote_ip().to_owned(),
+                language: producer.language().to_string(),
+                version: producer.version(),
+                last_update_timestamp: Some(producer.last_update_timestamp()),
+            },
+        }));
+    }
+    rows
+}
+
+pub(crate) fn connection_identity(connection: &ClientConnectionObservation) -> ConnectionIdentity {
     (
         connection.broker_name.clone(),
         connection.client_id.clone(),

@@ -34,9 +34,7 @@ use rocketmq_model::topic::DLQ_GROUP_TOPIC_PREFIX;
 use rocketmq_model::topic::RETRY_GROUP_TOPIC_PREFIX;
 use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
 use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
-use rocketmq_protocol::protocol::body::consumer_connection::ConsumerConnection;
 use rocketmq_protocol::protocol::body::kv_table::KVTable;
-use rocketmq_protocol::protocol::body::producer_table_info::ProducerTableInfo;
 use rocketmq_protocol::protocol::heartbeat::consume_type::ConsumeType;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
 
@@ -63,11 +61,9 @@ use crate::core::broker::QueryBrokerLogFilterStateRequest;
 use crate::core::broker::QueryBrokerLogFilterStateTargetRequest;
 use crate::core::broker::{HealthBroker, HealthInstance, HealthRuntime};
 use crate::core::broker_lag::{BrokerLagQueryAdmin, GroupLagRow, QueryBrokerLagRequest};
-use crate::core::client_connection::ClientConnectionObservation;
 use crate::core::client_connection::ClientConnectionQueryAdmin;
 use crate::core::client_connection::ListProducerConnectionsRequest;
 use crate::core::client_connection::ListProducerConnectionsResult;
-use crate::core::client_connection::ProducerConnectionObservation;
 use crate::core::client_connection::QueryConsumerConnectionsRequest;
 use crate::core::client_connection::QueryConsumerConnectionsResult;
 use crate::core::client_connection::QueryTopicProducerConnectionsRequest;
@@ -125,6 +121,9 @@ use crate::core::topic_observation::TopicSubscriberQueryAdmin;
 use crate::core::AdminError;
 use crate::core::AdminFuture;
 use crate::core::AdminResult;
+use crate::read_queries::connection_identity;
+use crate::read_queries::consumer_connection_rows;
+use crate::read_queries::producer_connection_rows;
 
 #[path = "read/offset_plan.rs"]
 pub mod offset_plan;
@@ -1238,7 +1237,7 @@ impl ClientConnectionQueryAdmin for ReadAdminSession {
                 {
                     Ok(connection) => {
                         for row in consumer_connection_rows(&broker_name, connection) {
-                            let identity = client_connection_identity(&row);
+                            let identity = connection_identity(&row);
                             connections.entry(identity).or_insert(row);
                             if connections.len() > request.max_connections {
                                 truncated = true;
@@ -1310,7 +1309,7 @@ impl ClientConnectionQueryAdmin for ReadAdminSession {
                     Ok(connection) => {
                         successful_sources += 1;
                         for row in consumer_connection_rows(&broker_name, connection) {
-                            let identity = client_connection_identity(&row);
+                            let identity = connection_identity(&row);
                             connections.entry(identity).or_insert(row);
                             if connections.len() > request.max_connections {
                                 truncated = true;
@@ -1375,7 +1374,7 @@ impl ClientConnectionQueryAdmin for ReadAdminSession {
                 match self.inner.get_all_producer_info(broker_addr).await {
                     Ok(table) => {
                         for row in producer_connection_rows(&broker_name, table, request.producer_group.as_deref()) {
-                            let identity = (row.producer_group.clone(), client_connection_identity(&row.connection));
+                            let identity = (row.producer_group.clone(), connection_identity(&row.connection));
                             connections.entry(identity).or_insert(row);
                             if connections.len() > request.max_connections {
                                 truncated = true;
@@ -1442,7 +1441,7 @@ impl ClientConnectionQueryAdmin for ReadAdminSession {
                     Ok(table) => {
                         successful_sources += 1;
                         for row in producer_connection_rows(&broker_name, table, request.producer_group.as_deref()) {
-                            let identity = (row.producer_group.clone(), client_connection_identity(&row.connection));
+                            let identity = (row.producer_group.clone(), connection_identity(&row.connection));
                             connections.entry(identity).or_insert(row);
                             if connections.len() > request.max_connections {
                                 truncated = true;
@@ -2396,72 +2395,6 @@ async fn cluster_broker_targets_with_evidence(
     ))
 }
 
-fn producer_connection_rows(
-    broker_name: &str,
-    table: ProducerTableInfo,
-    producer_group: Option<&str>,
-) -> Vec<ProducerConnectionObservation> {
-    let mut groups = table.data().iter().collect::<Vec<_>>();
-    groups.sort_by(|left, right| left.0.cmp(right.0));
-    let mut rows = Vec::new();
-    for (group, producers) in groups {
-        if producer_group.is_some_and(|expected| expected != group.as_str()) {
-            continue;
-        }
-        let mut producers = producers.iter().collect::<Vec<_>>();
-        producers.sort_by(|left, right| {
-            left.client_id()
-                .cmp(right.client_id())
-                .then(left.remote_ip().cmp(right.remote_ip()))
-                .then(left.version().cmp(&right.version()))
-                .then(left.last_update_timestamp().cmp(&right.last_update_timestamp()))
-        });
-        rows.extend(producers.into_iter().map(|producer| ProducerConnectionObservation {
-            producer_group: group.clone(),
-            connection: ClientConnectionObservation {
-                broker_name: broker_name.to_owned(),
-                client_id: producer.client_id().to_owned(),
-                client_addr: producer.remote_ip().to_owned(),
-                language: producer.language().to_string(),
-                version: producer.version(),
-                last_update_timestamp: Some(producer.last_update_timestamp()),
-            },
-        }));
-    }
-    rows
-}
-
-fn consumer_connection_rows(broker_name: &str, connection: ConsumerConnection) -> Vec<ClientConnectionObservation> {
-    let mut rows = connection
-        .get_connection_set()
-        .iter()
-        .map(|item| ClientConnectionObservation {
-            broker_name: broker_name.to_owned(),
-            client_id: item.get_client_id().to_string(),
-            client_addr: item.get_client_addr().to_string(),
-            language: item.get_language().to_string(),
-            version: item.get_version(),
-            last_update_timestamp: None,
-        })
-        .collect::<Vec<_>>();
-    sort_client_connections(&mut rows);
-    rows
-}
-
-fn sort_client_connections(rows: &mut [ClientConnectionObservation]) {
-    rows.sort_by_key(client_connection_identity);
-}
-
-fn client_connection_identity(connection: &ClientConnectionObservation) -> (String, String, String, String, i32) {
-    (
-        connection.broker_name.clone(),
-        connection.client_id.clone(),
-        connection.client_addr.clone(),
-        connection.language.clone(),
-        connection.version,
-    )
-}
-
 fn build_broker_summary(
     cluster: String,
     broker_name: String,
@@ -2931,7 +2864,9 @@ mod tests {
     use std::collections::{HashMap, HashSet};
 
     use rocketmq_protocol::protocol::body::connection::Connection;
+    use rocketmq_protocol::protocol::body::consumer_connection::ConsumerConnection;
     use rocketmq_protocol::protocol::body::producer_info::ProducerInfo;
+    use rocketmq_protocol::protocol::body::producer_table_info::ProducerTableInfo;
     use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
     use rocketmq_protocol::protocol::LanguageCode;
 

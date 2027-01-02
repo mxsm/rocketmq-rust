@@ -17,15 +17,11 @@ use std::collections::BTreeSet;
 
 use cheetah_string::CheetahString;
 use rocketmq_error::Error as CanonicalError;
-use rocketmq_protocol::protocol::body::consumer_connection::ConsumerConnection;
-use rocketmq_protocol::protocol::body::producer_table_info::ProducerTableInfo;
 
 use crate::client_adapter::lifecycle::AdminSession;
-use crate::core::client_connection::ClientConnectionObservation;
 use crate::core::client_connection::ClientConnectionQueryAdmin;
 use crate::core::client_connection::ListProducerConnectionsRequest;
 use crate::core::client_connection::ListProducerConnectionsResult;
-use crate::core::client_connection::ProducerConnectionObservation;
 use crate::core::client_connection::QueryConsumerConnectionsRequest;
 use crate::core::client_connection::QueryConsumerConnectionsResult;
 use crate::core::client_connection::QueryTopicProducerConnectionsRequest;
@@ -37,6 +33,9 @@ use crate::core::query::AdminSourceFailure;
 use crate::core::AdminError;
 use crate::core::AdminFuture;
 use crate::core::AdminResult;
+use crate::read_queries::connection_identity;
+use crate::read_queries::consumer_connection_rows;
+use crate::read_queries::producer_connection_rows;
 
 impl ClientConnectionQueryAdmin for AdminSession {
     fn query_consumer_connections<'a>(
@@ -298,68 +297,6 @@ async fn cluster_broker_targets(
             .collect(),
         failures,
     ))
-}
-
-fn consumer_connection_rows(broker_name: &str, connection: ConsumerConnection) -> Vec<ClientConnectionObservation> {
-    let mut rows = connection
-        .get_connection_set()
-        .iter()
-        .map(|item| ClientConnectionObservation {
-            broker_name: broker_name.to_owned(),
-            client_id: item.get_client_id().to_string(),
-            client_addr: item.get_client_addr().to_string(),
-            language: item.get_language().to_string(),
-            version: item.get_version(),
-            last_update_timestamp: None,
-        })
-        .collect::<Vec<_>>();
-    rows.sort_by_key(connection_identity);
-    rows
-}
-
-fn producer_connection_rows(
-    broker_name: &str,
-    table: ProducerTableInfo,
-    producer_group: Option<&str>,
-) -> Vec<ProducerConnectionObservation> {
-    let mut groups = table.data().iter().collect::<Vec<_>>();
-    groups.sort_by(|left, right| left.0.cmp(right.0));
-    let mut rows = Vec::new();
-    for (group, producers) in groups {
-        if producer_group.is_some_and(|expected| expected != group.as_str()) {
-            continue;
-        }
-        let mut producers = producers.iter().collect::<Vec<_>>();
-        producers.sort_by(|left, right| {
-            left.client_id()
-                .cmp(right.client_id())
-                .then(left.remote_ip().cmp(right.remote_ip()))
-                .then(left.version().cmp(&right.version()))
-                .then(left.last_update_timestamp().cmp(&right.last_update_timestamp()))
-        });
-        rows.extend(producers.into_iter().map(|producer| ProducerConnectionObservation {
-            producer_group: group.clone(),
-            connection: ClientConnectionObservation {
-                broker_name: broker_name.to_owned(),
-                client_id: producer.client_id().to_owned(),
-                client_addr: producer.remote_ip().to_owned(),
-                language: producer.language().to_string(),
-                version: producer.version(),
-                last_update_timestamp: Some(producer.last_update_timestamp()),
-            },
-        }));
-    }
-    rows
-}
-
-fn connection_identity(connection: &ClientConnectionObservation) -> (String, String, String, String, i32) {
-    (
-        connection.broker_name.clone(),
-        connection.client_id.clone(),
-        connection.client_addr.clone(),
-        connection.language.clone(),
-        connection.version,
-    )
 }
 
 fn failure_targets(failures: &[AdminSourceFailure]) -> Vec<String> {
