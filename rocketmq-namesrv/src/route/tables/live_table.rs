@@ -516,7 +516,8 @@ impl BrokerLiveTable {
     /// * `current_time` - Current timestamp in milliseconds
     ///
     /// # Returns
-    /// Number of brokers removed
+    /// The number of broker entries found by the expiry scan. An entry
+    /// still counts if another caller removes it before this method does.
     pub fn remove_expired_brokers(&self, current_time: u64) -> usize {
         let expired = self.get_expired_brokers(current_time);
         let count = expired.len();

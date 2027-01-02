@@ -19,9 +19,52 @@ use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::body::consume_message_directly_result::ConsumeMessageDirectlyResult;
 
+use crate::consumer::consumer_impl::default_mq_push_consumer_impl::DefaultMQPushConsumerImpl;
 use crate::consumer::consumer_impl::pop_process_queue::PopProcessQueue;
 use crate::consumer::consumer_impl::process_queue::ProcessQueue;
+use crate::consumer::listener::consume_concurrently_context::ConsumeConcurrentlyContext;
+use crate::consumer::listener::consume_concurrently_status::ConsumeConcurrentlyStatus;
 use rocketmq_protocol::protocol::body::cm_result::CMResult;
+
+fn normalize_ack_index(status: ConsumeConcurrentlyStatus, ack_index: i32, message_count: usize) -> i32 {
+    if message_count == 0 {
+        return -1;
+    }
+    match status {
+        ConsumeConcurrentlyStatus::ConsumeSuccess => ack_index.clamp(-1, message_count as i32 - 1),
+        ConsumeConcurrentlyStatus::ReconsumeLater => -1,
+    }
+}
+
+/// Split throughput at the same inclusive ACK index used for delivery and retry.
+pub(super) fn record_concurrent_batch(
+    consumer: Option<&DefaultMQPushConsumerImpl>,
+    group: &str,
+    context: &ConsumeConcurrentlyContext,
+    status: ConsumeConcurrentlyStatus,
+    message_count: usize,
+) -> i32 {
+    let ack_index = normalize_ack_index(status, context.ack_index, message_count);
+    let Some(client) = consumer.and_then(DefaultMQPushConsumerImpl::get_mq_client_factory) else {
+        return ack_index;
+    };
+    let mgr = client.consumer_stats_manager();
+    let topic = context.message_queue.topic().as_str();
+    let total = message_count as u64;
+    match status {
+        ConsumeConcurrentlyStatus::ConsumeSuccess => {
+            let ok = (ack_index + 1).max(0) as u64;
+            mgr.inc_consume_ok_tps(group, topic, ok);
+            if total > ok {
+                mgr.inc_consume_failed_tps(group, topic, total - ok);
+            }
+        }
+        ConsumeConcurrentlyStatus::ReconsumeLater => {
+            mgr.inc_consume_failed_tps(group, topic, total);
+        }
+    }
+    ack_index
+}
 
 pub struct ConsumeMessageServiceGeneral<T, K> {
     consume_message_concurrently_service: Option<Arc<T>>,
@@ -338,4 +381,23 @@ pub trait ConsumeMessageServiceTrait {
         process_queue: &PopProcessQueue,
         message_queue: &MessageQueue,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_ack_index_respects_batch_bounds_and_status() {
+        assert_eq!(
+            normalize_ack_index(ConsumeConcurrentlyStatus::ConsumeSuccess, -3, 2),
+            -1
+        );
+        assert_eq!(normalize_ack_index(ConsumeConcurrentlyStatus::ConsumeSuccess, 99, 2), 1);
+        assert_eq!(
+            normalize_ack_index(ConsumeConcurrentlyStatus::ReconsumeLater, 99, 2),
+            -1
+        );
+        assert_eq!(normalize_ack_index(ConsumeConcurrentlyStatus::ConsumeSuccess, 0, 0), -1);
+    }
 }

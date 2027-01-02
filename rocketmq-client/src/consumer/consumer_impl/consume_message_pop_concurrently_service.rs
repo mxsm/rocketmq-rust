@@ -41,6 +41,7 @@ use crate::consumer::ack_callback::AckCallback;
 use crate::consumer::ack_result::AckResult;
 use crate::consumer::consumer_impl::bounded_consume_scheduler::BoundedConsumeScheduler;
 use crate::consumer::consumer_impl::bounded_consume_scheduler::ConsumeDisposition;
+use crate::consumer::consumer_impl::consume_message_service::record_concurrent_batch;
 use crate::consumer::consumer_impl::consume_message_service::ConsumeMessageServiceTrait;
 use crate::consumer::consumer_impl::default_mq_push_consumer_impl::DefaultMQPushConsumerImpl;
 use crate::consumer::consumer_impl::pop_process_queue::PopProcessQueue;
@@ -335,30 +336,13 @@ impl ConsumeMessagePopConcurrentlyService {
         if consume_request.msgs.is_empty() {
             return;
         }
-        let ack_index = normalize_ack_index(status, context.ack_index, consume_request.msgs.len());
-
-        // Update per-topic/group consume throughput counters, split by ack index.
-        if let Some(impl_) = self.consumer_impl() {
-            if let Some(client_instance) = impl_.get_mq_client_factory() {
-                let mgr = client_instance.consumer_stats_manager();
-                let topic = consume_request.message_queue.topic().as_str();
-                let group = self.consumer_group.as_str();
-                let total = consume_request.msgs.len() as u64;
-                match status {
-                    ConsumeConcurrentlyStatus::ConsumeSuccess => {
-                        let ok = (ack_index + 1).max(0) as u64;
-                        mgr.inc_consume_ok_tps(group, topic, ok);
-                        if total > ok {
-                            mgr.inc_consume_failed_tps(group, topic, total - ok);
-                        }
-                    }
-                    ConsumeConcurrentlyStatus::ReconsumeLater => {
-                        mgr.inc_consume_failed_tps(group, topic, total);
-                    }
-                }
-            }
-        }
-
+        let ack_index = record_concurrent_batch(
+            self.consumer_impl().as_deref(),
+            self.consumer_group.as_str(),
+            context,
+            status,
+            consume_request.msgs.len(),
+        );
         if ack_index >= 0 {
             let acked_messages = &consume_request.msgs[..=ack_index as usize];
             if let Some(default_mqpush_consumer_impl) = self.consumer_impl() {
@@ -783,16 +767,6 @@ impl ConsumeRequest {
     }
 }
 
-fn normalize_ack_index(status: ConsumeConcurrentlyStatus, ack_index: i32, message_count: usize) -> i32 {
-    if message_count == 0 {
-        return -1;
-    }
-    match status {
-        ConsumeConcurrentlyStatus::ConsumeSuccess => ack_index.clamp(-1, message_count as i32 - 1),
-        ConsumeConcurrentlyStatus::ReconsumeLater => -1,
-    }
-}
-
 fn java_signed_elapsed_millis(now_millis: u64, born_timestamp: i64) -> i64 {
     i64::try_from(now_millis)
         .unwrap_or(i64::MAX)
@@ -900,20 +874,6 @@ mod tests {
             .set(MessageConst::PROPERTY_POP_CK, &extra_info)
             .unwrap();
         message
-    }
-
-    #[test]
-    fn normalize_ack_index_clamps_public_listener_values() {
-        assert_eq!(
-            normalize_ack_index(ConsumeConcurrentlyStatus::ConsumeSuccess, -3, 2),
-            -1
-        );
-        assert_eq!(normalize_ack_index(ConsumeConcurrentlyStatus::ConsumeSuccess, 99, 2), 1);
-        assert_eq!(
-            normalize_ack_index(ConsumeConcurrentlyStatus::ReconsumeLater, 99, 2),
-            -1
-        );
-        assert_eq!(normalize_ack_index(ConsumeConcurrentlyStatus::ConsumeSuccess, 0, 0), -1);
     }
 
     #[test]

@@ -27,9 +27,8 @@ use crate::producer::send_result::SendResult;
 
 /// Callback trait for handling asynchronous message send results.
 ///
-/// Implementors of this trait can respond to successful message delivery or
-/// send failures. Closures that match the expected signature automatically
-/// implement this trait through blanket implementation.
+/// Implementors receive a send result or a send error. Closures with the
+/// expected signature implement this trait automatically.
 ///
 /// # Examples
 ///
@@ -65,7 +64,8 @@ use crate::producer::send_result::SendResult;
 /// }
 /// ```
 pub trait SendCallback: Send + Sync {
-    /// Invoked when a message is successfully sent.
+    /// Receives the final `SendResult`. Check `send_result.send_status` for
+    /// `SendOk`, `FlushDiskTimeout`, `FlushSlaveTimeout` or `SlaveNotAvailable`.
     ///
     /// # Arguments
     ///
