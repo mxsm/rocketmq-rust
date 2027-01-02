@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store):** Clarify that `MappedFileQueue::try_delete_last_mapped_file` returns `true` for an empty queue, an accepted managed retirement or a successful legacy removal, and that acceptance alone does not mean the file is gone ([#16853](https://github.com/mxsm/rocketmq-rust/issues/16853)).
 - **docs(admin):** Clarify that `batch_query` runs queries concurrently only within a batch, groups results by batch, and panics for a zero batch size ([#16855](https://github.com/mxsm/rocketmq-rust/issues/16855)).
 - **docs(runtime):** Clarify that `RuntimeConfig::for_parallelism` clamps the worker count to at least one but stores `thread_name` as supplied, so `RuntimeConfig::validate` is the check that rejects a blank name, and add a doctest for both ([#16869](https://github.com/mxsm/rocketmq-rust/issues/16869)).
 - **docs(runtime):** Clarify that a `TaskSpawner` handle can outlive owner shutdown and that later submissions fail with an error of kind `RuntimeErrorKind::Closed` ([#16837](https://github.com/mxsm/rocketmq-rust/issues/16837)).

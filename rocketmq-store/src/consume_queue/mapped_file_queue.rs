@@ -1445,7 +1445,11 @@ impl MappedFileQueue {
         let _ = self.try_delete_last_mapped_file();
     }
 
-    /// Deletes the newest mapped file and reports whether its namespace was removed.
+    /// Attempts to retire the newest mapped file.
+    ///
+    /// Returns `true` for an empty queue, an accepted retirement in managed
+    /// mode or a successful namespace removal in legacy mode. Acceptance
+    /// alone does not guarantee that the file has already been removed.
     #[must_use]
     pub fn try_delete_last_mapped_file(&mut self) -> bool {
         let _maintenance_guard = self.runtime_state.commit_lock().lock();
