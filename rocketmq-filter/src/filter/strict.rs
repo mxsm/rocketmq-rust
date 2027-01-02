@@ -142,9 +142,9 @@ fn collect_columns(root: &ExprNode) -> BTreeSet<String> {
 // Keep SQL null in the set until the final decision. For example, NOT must
 // turn false into true while leaving null unchanged.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Outcomes(u8);
+struct SqlTruthSet(u8);
 
-impl Outcomes {
+impl SqlTruthSet {
     const TRUE: Self = Self(1);
     const FALSE: Self = Self(2);
     const NULL: Self = Self(4);
@@ -201,15 +201,15 @@ impl Outcomes {
 enum Operand {
     Known(Value),
     Unread,
-    Predicate(Outcomes),
+    Predicate(SqlTruthSet),
 }
 
 impl Operand {
     fn test(
         &self,
-        unread: Outcomes,
-        apply: impl Fn(&Value) -> Result<Outcomes, EvaluationError>,
-    ) -> Result<Outcomes, EvaluationError> {
+        unread: SqlTruthSet,
+        apply: impl Fn(&Value) -> Result<SqlTruthSet, EvaluationError>,
+    ) -> Result<SqlTruthSet, EvaluationError> {
         match self {
             Self::Unread => Ok(unread),
             Self::Known(value) => apply(value),
@@ -217,16 +217,16 @@ impl Operand {
         }
     }
 
-    fn compare(&self, op: CompareOp, other: &Self, syntax: OperandSyntax) -> Result<Outcomes, EvaluationError> {
-        self.test(Outcomes::ANY, |left| {
-            other.test(Outcomes::ANY, |right| {
+    fn compare(&self, op: CompareOp, other: &Self, syntax: OperandSyntax) -> Result<SqlTruthSet, EvaluationError> {
+        self.test(SqlTruthSet::ANY, |left| {
+            other.test(SqlTruthSet::ANY, |right| {
                 let result = match (syntax, op) {
                     (OperandSyntax::Grouped, CompareOp::Eq | CompareOp::Ne) => {
                         grouped_equality(left, right)?.map(|equal| equal ^ (op == CompareOp::Ne))
                     }
                     _ => eval_compare_values(op, left, right)?,
                 };
-                Ok(Outcomes::one(result))
+                Ok(SqlTruthSet::one(result))
             })
         })
     }
@@ -248,33 +248,33 @@ impl Row<'_> {
             ExprNode::Compare { op, left, right } => {
                 self.operand(left)?.compare(*op, &self.operand(right)?, self.syntax)?
             }
-            ExprNode::IsNull { expr, negated } => self.operand(expr)?.test(Outcomes::BOOLEAN, |value| {
-                Ok(Outcomes::one(Some(value.is_null() ^ *negated)))
+            ExprNode::IsNull { expr, negated } => self.operand(expr)?.test(SqlTruthSet::BOOLEAN, |value| {
+                Ok(SqlTruthSet::one(Some(value.is_null() ^ *negated)))
             })?,
-            ExprNode::StringMatch { search, .. } if search.is_empty() => Outcomes::FALSE,
+            ExprNode::StringMatch { search, .. } if search.is_empty() => SqlTruthSet::FALSE,
             ExprNode::StringMatch {
                 op,
                 expr,
                 search,
                 negated,
-            } => self.operand(expr)?.test(Outcomes::BOOLEAN, |value| {
+            } => self.operand(expr)?.test(SqlTruthSet::BOOLEAN, |value| {
                 let Value::String(text) = value else {
-                    return Ok(Outcomes::FALSE);
+                    return Ok(SqlTruthSet::FALSE);
                 };
                 let matched = match op {
                     StringMatchOp::Contains => text.contains(search.as_str()),
                     StringMatchOp::StartsWith => text.starts_with(search.as_str()),
                     StringMatchOp::EndsWith => text.ends_with(search.as_str()),
                 };
-                Ok(Outcomes::one(Some(matched ^ *negated)))
+                Ok(SqlTruthSet::one(Some(matched ^ *negated)))
             })?,
-            ExprNode::InList { expr, items, negated } => self.operand(expr)?.test(Outcomes::ANY, |value| {
-                let mut unmatched = Outcomes::one(Some(*negated));
+            ExprNode::InList { expr, items, negated } => self.operand(expr)?.test(SqlTruthSet::ANY, |value| {
+                let mut unmatched = SqlTruthSet::one(Some(*negated));
                 for item in items {
                     match eval_compare_values(CompareOp::Eq, value, item)? {
-                        Some(true) => return Ok(Outcomes::one(Some(!*negated))),
+                        Some(true) => return Ok(SqlTruthSet::one(Some(!*negated))),
                         Some(false) => {}
-                        None => unmatched = Outcomes::NULL,
+                        None => unmatched = SqlTruthSet::NULL,
                     }
                 }
                 Ok(unmatched)
@@ -300,14 +300,14 @@ impl Row<'_> {
         Ok(Operand::Predicate(result))
     }
 
-    fn predicate(&self, expr: &ExprNode) -> Result<Outcomes, EvaluationError> {
+    fn predicate(&self, expr: &ExprNode) -> Result<SqlTruthSet, EvaluationError> {
         // Use SQL's boolean cast. In particular, the string "false" is not truthy.
         let value = match self.operand(expr)? {
-            Operand::Unread => return Ok(Outcomes::ANY),
+            Operand::Unread => return Ok(SqlTruthSet::ANY),
             Operand::Predicate(values) => return Ok(values),
             Operand::Known(value) => value,
         };
-        Ok(Outcomes::one(match value {
+        Ok(SqlTruthSet::one(match value {
             Value::Null => None,
             Value::Boolean(v) => Some(v),
             Value::Long(n) => Some(n != 0),
@@ -319,7 +319,7 @@ impl Row<'_> {
     // The parser bounds parenthesis nesting, but a flat chain of ANDs or ORs
     // can have thousands of nodes on the left. A single binary operator
     // needs no allocation here.
-    fn left_chain(&self, mut node: &ExprNode) -> Result<Outcomes, EvaluationError> {
+    fn left_chain(&self, mut node: &ExprNode) -> Result<SqlTruthSet, EvaluationError> {
         let mut pending = Vec::new();
         while let ExprNode::Logical { op, left, right } = node {
             pending.push((*op, right.as_ref()));

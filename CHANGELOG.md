@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **refactor(filter):** Rename the private `Outcomes` bit set of the strict SQL92 evaluator to `SqlTruthSet` ([#16963](https://github.com/mxsm/rocketmq-rust/issues/16963)).
 - **docs(namesrv):** Correct `KVConfigManager::get_namesrv_config` to describe the shared configuration snapshot it returns, how later updates differ, and when the getter panics ([#16892](https://github.com/mxsm/rocketmq-rust/issues/16892)).
 - **docs(broker):** Clarify that `SubscriptionGroupManager::clear_forbidden` removes the forbidden flags of every topic in the group when the resulting topic mask is zero ([#16921](https://github.com/mxsm/rocketmq-rust/issues/16921)).
 - **docs(store):** Explain that `MessageStoreEngine::execute_delete_files_manually` requests later CommitLog cleanup and does not guarantee that any file was removed ([#16897](https://github.com/mxsm/rocketmq-rust/issues/16897)).
