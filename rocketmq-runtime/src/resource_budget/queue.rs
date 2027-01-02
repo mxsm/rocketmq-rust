@@ -321,6 +321,11 @@ impl<T> BudgetedQueue<T> {
     /// Pushes one item, waiting for count and byte capacity until an absolute
     /// Tokio deadline when this queue uses [`FullPolicy::WaitUntilDeadline`].
     ///
+    /// With `WaitUntilDeadline`, an item that cannot fit the count or byte
+    /// limit for its class in this queue or any ancestor budget is rejected
+    /// immediately with `QueuePushRejection::BudgetExhausted`. For data items,
+    /// the check excludes capacity reserved for control traffic.
+    ///
     /// Other full policies retain their existing immediate behavior. Rate
     /// exhaustion remains an immediate rejection because capacity-release notifications do not represent token
     /// refill time.
