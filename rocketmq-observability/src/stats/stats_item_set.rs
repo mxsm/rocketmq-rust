@@ -67,7 +67,10 @@ impl StatsItemSet {
         self.add_value(stats_key, inc_value.into(), inc_times.into());
     }
 
-    /// Get statistics snapshot for the last minute
+    /// Returns the snapshot for the stored minute window of `stats_key`.
+    /// The sum covers the oldest through newest samples. Increments after
+    /// the latest sample appear only once the window advances.
+    /// A missing key or an unsampled item gives a zero snapshot.
     pub fn get_stats_data_in_minute(&self, stats_key: &str) -> StatsSnapshot {
         self.items
             .get(stats_key)
