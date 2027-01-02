@@ -1917,7 +1917,10 @@ pub enum ProcessStatus {
     /// Put message exception. When auto_resend is true, the message will be resent
     Exception,
 
-    /// Skip put message. When the message cannot be looked up, the message will be skipped
+    /// Stops retrying this put. A failed put enters this state when
+    /// `auto_resend` is disabled. During a resend, a missing bridge,
+    /// conversion failure, or missing message leads to `Skip` only when
+    /// `resend_count` exceeds twice `max_resend_num2_blocked`.
     Skip,
 }
 
