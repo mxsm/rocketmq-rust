@@ -40,6 +40,10 @@ const INVENTORY: &[Entry] = &[
     Mapped("auth getUser", &["auth.user.get"]),
     Mapped("auth listAcl", &["auth.acl.list"]),
     Mapped("auth listUser", &["auth.user.list"]),
+    Excluded(
+        "auth reconcile",
+        "The TUI has no action to compare and repair a user and its ACL across brokers.",
+    ),
     Mapped("auth updateAcl", &["auth.acl.update"]),
     Mapped("auth updateUser", &["auth.user.update"]),
     Mapped("broker brokerConsumeStats", &["broker.consume_stats"]),
