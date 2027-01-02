@@ -118,13 +118,11 @@ where
         *guard = Some(provider);
     }
 
-    /// Validate user for creation.
+    /// Checks user metadata before creation or update.
     ///
-    /// # Validation Rules
-    ///
-    /// - Username must not be blank
-    /// - Password must not be blank (for create operation)
-    /// - User type must be set (for create operation)
+    /// Both operations require a nonempty username. The check does not trim
+    /// whitespace. Creation also requires a password and a user type to be
+    /// present. This helper does not inspect the contents of a supplied password.
     fn validate_user(&self, user: &User, is_create: bool) -> ManagerResult<()> {
         // Validate username
         if user.username().is_empty() {
