@@ -64,7 +64,7 @@ pub struct DefaultLitePullConsumerBuilder {
     instance_name: Option<CheetahString>,
     namespace: Option<CheetahString>,
     access_channel: Option<CheetahString>,
-    use_tls: bool,
+    use_tls: Option<bool>,
 
     // Consumer configuration
     consumer_group: Option<CheetahString>,
@@ -124,7 +124,7 @@ impl DefaultLitePullConsumerBuilder {
             instance_name: None,
             namespace: None,
             access_channel: None,
-            use_tls: false,
+            use_tls: None,
             consumer_group: None,
             message_model: MessageModel::Clustering,
             consume_from_where: ConsumeFromWhere::ConsumeFromLastOffset,
@@ -217,8 +217,9 @@ impl DefaultLitePullConsumerBuilder {
     }
 
     /// Sets whether client remoting connections should use TLS.
+    /// If omitted, the builder keeps the setting from [`Self::client_options`].
     pub fn use_tls(mut self, use_tls: bool) -> Self {
-        self.use_tls = use_tls;
+        self.use_tls = Some(use_tls);
         self
     }
 
@@ -448,7 +449,7 @@ impl DefaultLitePullConsumerBuilder {
         if let Some(namespace) = self.namespace {
             client_config.set_namespace(namespace);
         }
-        client_config.set_use_tls(self.use_tls);
+        client_config.set_use_tls(self.use_tls.unwrap_or(client_config.is_use_tls()));
 
         let consumer_config = LitePullConsumerConfig {
             consumer_group,
@@ -530,6 +531,20 @@ mod tests {
 
         assert!(consumer.client_config().is_enable_stream_request_type());
         assert!(consumer.client_config().build_mq_client_id().ends_with("@STREAM"));
+    }
+
+    #[test]
+    fn build_inherits_tls_from_client_options_unless_overridden() {
+        let mut config = crate::base::client_config::ClientConfig::default();
+        config.set_use_tls(true);
+        let builder = || {
+            DefaultLitePullConsumerBuilder::new(test_runtime())
+                .consumer_group("lite_pull_tls_group")
+                .client_options(config.clone().into())
+        };
+
+        assert!(builder().build().unwrap().is_use_tls());
+        assert!(!builder().use_tls(false).build().unwrap().is_use_tls());
     }
 
     #[test]
