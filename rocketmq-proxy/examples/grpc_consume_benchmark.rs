@@ -109,14 +109,14 @@ impl Options {
 }
 
 #[derive(Default)]
-struct Outcome {
+struct ConsumeBenchmarkStats {
     acknowledged: AtomicUsize,
     failed: AtomicUsize,
     ack_latencies_us: Mutex<Vec<u32>>,
     first_error: Mutex<Option<String>>,
 }
 
-impl Outcome {
+impl ConsumeBenchmarkStats {
     fn fail(&self, error: String) {
         self.failed.fetch_add(1, Ordering::Relaxed);
         lock(&self.first_error).get_or_insert(error);
@@ -129,7 +129,7 @@ struct Consumer {
     topic: v2::Resource,
     group: v2::Resource,
     batch_size: i32,
-    outcome: Arc<Outcome>,
+    stats: Arc<ConsumeBenchmarkStats>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -277,7 +277,7 @@ impl Consumer {
                     Some(v2::receive_message_response::Content::Status(status))
                         if status.code != OK && status.code != v2::Code::MessageNotFound as i32 =>
                     {
-                        self.outcome.fail(format!("receive: {status:?}"));
+                        self.stats.fail(format!("receive: {status:?}"));
                     }
                     _ => {}
                 }
@@ -296,8 +296,8 @@ impl Consumer {
         let response = self.client.clone().ack_message(request).await?.into_inner();
         if response.status.as_ref().is_some_and(|status| status.code == OK) {
             let latency = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX);
-            lock(&self.outcome.ack_latencies_us).push(latency);
-            self.outcome.acknowledged.fetch_add(1, Ordering::Relaxed);
+            lock(&self.stats.ack_latencies_us).push(latency);
+            self.stats.acknowledged.fetch_add(1, Ordering::Relaxed);
             Ok(())
         } else {
             Err(format!("acknowledgement: {response:?}").into())
@@ -312,7 +312,7 @@ impl Consumer {
                 entry = entries.recv(), if pending.len() < inflight => match entry {
                     Some(entry) => pending.push(async move {
                         if let Err(error) = self.acknowledge(entry).await {
-                            self.outcome.fail(error.to_string());
+                            self.stats.fail(error.to_string());
                         }
                     }),
                     None => return,
@@ -325,7 +325,7 @@ impl Consumer {
 #[tokio::main]
 async fn main() -> BenchResult<()> {
     let options = Options::parse()?;
-    let outcome = Arc::new(Outcome::default());
+    let stats = Arc::new(ConsumeBenchmarkStats::default());
     let run_id = std::process::id();
     let mut telemetry = Vec::with_capacity(options.connections);
     for index in 0..options.connections {
@@ -339,7 +339,7 @@ async fn main() -> BenchResult<()> {
             topic: resource(&options.topic),
             group: resource(&options.group),
             batch_size: options.batch_size,
-            outcome: outcome.clone(),
+            stats: stats.clone(),
         });
         telemetry.push(consumer.register().await?);
         let (entries, receiver) = mpsc::channel(1024);
@@ -347,7 +347,7 @@ async fn main() -> BenchResult<()> {
             let (consumer, entries) = (consumer.clone(), entries.clone());
             tokio::spawn(async move {
                 if let Err(error) = consumer.receive(queue, entries).await {
-                    consumer.outcome.fail(format!("receive: {error}"));
+                    consumer.stats.fail(format!("receive: {error}"));
                 }
             });
         }
@@ -363,20 +363,20 @@ async fn main() -> BenchResult<()> {
     let (mut last_progress, mut acknowledged) = (Instant::now(), 0);
     while acknowledged < options.message_count {
         tokio::time::sleep(Duration::from_millis(10)).await;
-        let now = outcome.acknowledged.load(Ordering::Relaxed);
+        let now = stats.acknowledged.load(Ordering::Relaxed);
         if now > acknowledged {
             if acknowledged == 0 {
                 (started, before) = (Instant::now(), now);
             }
             (last_progress, acknowledged) = (Instant::now(), now);
         } else if last_progress.elapsed() > options.idle_timeout {
-            let error = lock(&outcome.first_error).take();
+            let error = lock(&stats.first_error).take();
             return Err(format!("stopped after {acknowledged} messages, first error: {error:?}").into());
         }
     }
     let elapsed = started.elapsed();
-    let failed = outcome.failed.load(Ordering::Relaxed);
-    let mut latencies = std::mem::take(&mut *lock(&outcome.ack_latencies_us));
+    let failed = stats.failed.load(Ordering::Relaxed);
+    let mut latencies = std::mem::take(&mut *lock(&stats.ack_latencies_us));
     latencies.sort_unstable();
     let percentile = |fraction: f64| -> u32 {
         let index = (latencies.len().saturating_sub(1) as f64 * fraction) as usize;
@@ -388,7 +388,7 @@ async fn main() -> BenchResult<()> {
         "failed": failed,
         "elapsed_ms": u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
         "ack_latency_us": {"p50": percentile(0.5), "p99": percentile(0.99)},
-        "first_error": lock(&outcome.first_error).as_ref().map(|error| error.chars().take(600).collect::<String>()),
+        "first_error": lock(&stats.first_error).as_ref().map(|error| error.chars().take(600).collect::<String>()),
     });
     println!("{summary}");
     if failed > 0 {
