@@ -29,14 +29,13 @@ use crate::common::retry_policy::RetryPolicy;
 use crate::factory::mq_client_instance;
 use crate::factory::mq_client_instance::MQClientInstance;
 use crate::implementation::mq_client_api_impl::admin_message_matches_query;
+use crate::implementation::mq_client_api_impl::retry_rejection_error;
 use crate::implementation::mq_client_api_impl::MQClientAPIImpl;
 use crate::utils::java_long_to_u64_field;
 use crate::utils::timestamp_to_java_long;
 use crate::ClientError;
 use cheetah_string::CheetahString;
-use rocketmq_error::fields;
 use rocketmq_error::Error;
-use rocketmq_error::ErrorContext;
 use rocketmq_model::common::attribute::attribute_parser::AttributeParser;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::constant::PermName;
@@ -52,8 +51,6 @@ use rocketmq_protocol::protocol::header::view_message_request_header::ViewMessag
 use rocketmq_protocol::protocol::namespace_util::NamespaceUtil;
 use rocketmq_protocol::protocol::route_facade::BrokerDataExt;
 use rocketmq_transport::api::OutboundRequestContractReason;
-use rocketmq_transport::api::OutboundRequestRejectionReason;
-use rocketmq_transport::api::OutboundRequestStage;
 use rocketmq_transport::api::RequestDeadline;
 
 const CREATE_TOPIC_ATTEMPTS: u32 = 5;
@@ -61,36 +58,7 @@ const CREATE_TOPIC_ATTEMPTS: u32 = 5;
 fn create_topic_retry_error(input: RetryInput) -> ClientError {
     match input {
         RetryInput::Transport(error) => ClientError::from_shared(error.into_shared_error()),
-        RetryInput::Rejected(rejection) => match rejection.reason() {
-            OutboundRequestRejectionReason::DeadlineExpired => {
-                let mut context = ErrorContext::new().with_text(fields::OPERATION_DIAGNOSTIC, "create_topic");
-                if let Some(timeout_millis) = rejection.timeout_millis() {
-                    context = context.with_u64(fields::TIMEOUT_MS, timeout_millis);
-                }
-                ClientError::from_shared(Arc::new(
-                    Error::new(&rocketmq_error::CORE_OPERATION_TIMED_OUT).with_context(context),
-                ))
-            }
-            OutboundRequestRejectionReason::ClientStopping => ClientError::not_started(),
-            OutboundRequestRejectionReason::QueueSaturated => ClientError::from_shared(Arc::new(Error::new(
-                &rocketmq_error::TRANSPORT_ADMISSION_QUEUE_SATURATED,
-            ))),
-            OutboundRequestRejectionReason::Cancelled
-            | OutboundRequestRejectionReason::SessionClosed
-            | OutboundRequestRejectionReason::EndpointUnavailable => {
-                let phase = match rejection.reason() {
-                    OutboundRequestRejectionReason::SessionClosed => "closed",
-                    _ => create_topic_stage_phase(rejection.stage()),
-                };
-                let mut context = ErrorContext::new().with_text(fields::PHASE, phase);
-                if rejection.remote_addr_present() {
-                    context = context.with_secret_presence(fields::REMOTE_ADDR_PRESENT);
-                }
-                ClientError::from_shared(Arc::new(
-                    Error::new(&rocketmq_error::TRANSPORT_CONNECTION_FAILED).with_context(context),
-                ))
-            }
-        },
+        RetryInput::Rejected(rejection) => retry_rejection_error("create_topic", &rejection),
         RetryInput::Contract(contract) => match contract.reason() {
             OutboundRequestContractReason::NameServerEndpointMissing => {
                 ClientError::from_shared(Arc::new(Error::new(&rocketmq_error::TRANSPORT_CONNECTION_FAILED)))
@@ -101,15 +69,6 @@ fn create_topic_retry_error(input: RetryInput) -> ClientError {
         RetryInput::SendStatus(_) | RetryInput::RouteUnavailable => {
             unreachable!("create-topic request returned an unrelated retry input")
         }
-    }
-}
-
-const fn create_topic_stage_phase(stage: OutboundRequestStage) -> &'static str {
-    match stage {
-        OutboundRequestStage::BeforeWrite => "before_write",
-        OutboundRequestStage::Writing => "writing",
-        OutboundRequestStage::AwaitingResponse => "awaiting_response",
-        OutboundRequestStage::ResponseReceived => "response_received",
     }
 }
 

@@ -34,6 +34,18 @@ pub(super) fn direct_invoke_result(
     }
 }
 
+pub(in crate::implementation) fn retry_rejection_error(
+    operation: &'static str,
+    rejection: &OutboundRequestRejection,
+) -> ClientError {
+    // For unavailable endpoints, admin, consumer and create-topic calls retain the request
+    // stage. Route lookups and direct calls report a connect failure.
+    if rejection.reason() == OutboundRequestRejectionReason::EndpointUnavailable {
+        return connection_error(request_stage_phase(rejection.stage()), rejection.remote_addr_present());
+    }
+    request_rejection_error(operation, rejection)
+}
+
 pub(super) fn request_rejection_error(operation: &'static str, rejection: &OutboundRequestRejection) -> ClientError {
     match rejection.reason() {
         OutboundRequestRejectionReason::DeadlineExpired => {
