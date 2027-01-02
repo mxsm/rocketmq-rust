@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(client):** Clarify that `AsyncTraceDispatcher::shutdown_async` continues after a flush failure and that completion does not guarantee trace delivery ([#16893](https://github.com/mxsm/rocketmq-rust/issues/16893)).
 - **docs(runtime):** Clarify that `RuntimeDiagnosticsViewV2::shutdown` summarizes a caller-supplied report and is omitted from serialized output when no report is supplied ([#16922](https://github.com/mxsm/rocketmq-rust/issues/16922)).
 - **docs(tieredstore):** Clarify that `TieredStoreConfig::index_seal_interval` is the age when an active index becomes eligible for sealing, that the item limit or hash slots can seal earlier, and that publication can finish later ([#16911](https://github.com/mxsm/rocketmq-rust/issues/16911)).
 - **refactor(transport):** Name the expired request submission in the dispatch boundary test, so the zero deadline case is distinct from the queue limit case ([#16900](https://github.com/mxsm/rocketmq-rust/issues/16900)).
