@@ -76,7 +76,9 @@ pub struct TieredStoreConfig {
     pub delete_file_enable: bool,
     pub file_reserved_time: Duration,
     pub delete_file_interval: Duration,
-    /// Inactive flat-file handles are released after this duration. Zero disables eviction.
+    /// Minimum idle time before a flat-file handle is eligible for eviction.
+    /// Pending uploads, staged writes or a reader holding the file can delay
+    /// eviction until a later scan. Zero disables idle eviction.
     pub flat_file_idle_evict: Duration,
     pub commit_log_rolling_interval: Duration,
     pub commit_log_rolling_min_size: u64,
