@@ -26,6 +26,10 @@ use rocketmq_store::BrokerStorePort;
 
 use super::deferred::BrokerDeferredLifecycle;
 
+fn service_initialization_error(step: &str) -> BrokerStartupError {
+    BrokerStartupError::initialization("broker_services", format!("{step} returned an unsuccessful status"))
+}
+
 pub(super) struct BrokerDataPlane {
     #[cfg(feature = "local_file_store")]
     pub(super) escape_bridge_owner: Arc<EscapeBridge<BrokerMessageStore>>,
@@ -195,54 +199,37 @@ impl BrokerRuntime {
     }
 
     #[allow(clippy::unnecessary_unwrap)]
-    pub(super) async fn recover_initialize_service(&mut self) -> bool {
-        let mut result: bool = true;
-
+    pub(super) async fn recover_initialize_service(&mut self) -> Result<(), BrokerStartupError> {
         if self.composition.state.broker_config().enable_controller_mode {
             self.composition.state.initialize_controller_mode();
         }
         if self.composition.state.message_store.is_some() {
             self.register_message_store_hook();
             // load message store
-            result &= self.load_message_store().await;
-            if !result {
-                warn!("Load message store failed");
-                return false;
+            if !self.load_message_store().await {
+                return Err(service_initialization_error("loading the message store"));
             }
         }
 
         //scheduleMessageService load after messageStore load success
         if let Some(schedule_message_service) = &self.composition.state.schedule_message_service {
             info!("Load schedule message service");
-            result &= match schedule_message_service.load_async().await {
-                Ok(loaded) => loaded,
-                Err(error) => {
-                    warn!(?error, "Load schedule message service failed");
-                    false
-                }
-            };
-            if !result {
-                warn!("Load schedule message service failed");
-                return false;
-            }
+            schedule_message_service.load_async().await?;
         } else {
-            warn!("Schedule message service is None");
-            return false;
+            return Err(service_initialization_error("finding the schedule message service"));
         }
-        if result {
-            self.initialize_resources();
-            self.initialize_scheduled_tasks().await;
-            result &= self.initial_transaction().await;
-            result &= self.initial_acl().await;
-            if result {
-                result &= self.initial_rpc_hooks();
-                // The auth runtime and the outbound signer must exist before scheduling the first poll.
-                if result {
-                    result &= self.schedule_auth_synchronize();
-                }
-            }
+        self.initialize_resources();
+        self.initialize_scheduled_tasks().await;
+        let mut result = self.initial_transaction().await;
+        result &= self.initial_acl().await;
+        // The auth runtime and the outbound signer must exist before scheduling the first poll.
+        if result && self.initial_rpc_hooks() && self.schedule_auth_synchronize() {
+            Ok(())
+        } else {
+            Err(service_initialization_error(
+                "initializing transactions, access control or authentication",
+            ))
         }
-        result
     }
 
     #[inline(always)]

@@ -57,7 +57,6 @@ use rocketmq_protocol::protocol::RemotingDeserializable;
 use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::MetadataDeadline;
 use rocketmq_runtime::MetadataIoActor;
-use rocketmq_store::MessageStoreConfig;
 use rocketmq_transport::api::error_response;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
@@ -154,13 +153,13 @@ impl QueryAssignmentProcessor {
 
     pub(crate) fn new(
         broker_config: Arc<BrokerConfig>,
-        message_store_config: Arc<MessageStoreConfig>,
+        message_request_mode_manager: MessageRequestModeManager,
         topic_route_info_manager: TopicRouteInfoManager,
         consumer_assignment_view: ConsumerAssignmentView,
     ) -> Self {
         Self::new_with_metadata_io(
             broker_config,
-            message_store_config,
+            message_request_mode_manager,
             topic_route_info_manager,
             consumer_assignment_view,
             None,
@@ -169,14 +168,14 @@ impl QueryAssignmentProcessor {
 
     pub(crate) fn new_with_metadata_io(
         broker_config: Arc<BrokerConfig>,
-        message_store_config: Arc<MessageStoreConfig>,
+        message_request_mode_manager: MessageRequestModeManager,
         topic_route_info_manager: TopicRouteInfoManager,
         consumer_assignment_view: ConsumerAssignmentView,
         metadata_io: Option<MetadataIoActor>,
     ) -> Self {
         Self::new_with_metadata_io_and_factory(
             broker_config,
-            message_store_config,
+            message_request_mode_manager,
             topic_route_info_manager,
             consumer_assignment_view,
             metadata_io,
@@ -186,7 +185,7 @@ impl QueryAssignmentProcessor {
 
     pub(crate) fn new_with_metadata_io_and_factory(
         broker_config: Arc<BrokerConfig>,
-        message_store_config: Arc<MessageStoreConfig>,
+        message_request_mode_manager: MessageRequestModeManager,
         topic_route_info_manager: TopicRouteInfoManager,
         consumer_assignment_view: ConsumerAssignmentView,
         metadata_io: Option<MetadataIoActor>,
@@ -205,11 +204,9 @@ impl QueryAssignmentProcessor {
             CheetahString::from_static_str(allocate_message_queue_averagely_by_circle.get_name()),
             allocate_message_queue_averagely_by_circle,
         );
-        let manager = MessageRequestModeManager::new(message_store_config);
-        let _ = manager.load();
         Self {
             command_factory,
-            message_request_mode_manager: manager,
+            message_request_mode_manager,
             load_strategy,
             broker_config,
             topic_route_info_manager,
@@ -898,6 +895,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use crate::load_balance::message_request_mode_manager::MessageRequestModeManager;
     use cheetah_string::CheetahString;
     use rocketmq_model::allocation::AllocateMessageQueueAveragely;
     use rocketmq_model::allocation::AllocateMessageQueueAveragelyByCircle;
@@ -1003,9 +1001,10 @@ mod tests {
                 .collect(),
         );
         let consumer_assignment_view = ConsumerManager::new(Arc::new(NoopConsumerListener), 60_000).assignment_view();
+        let message_request_mode_manager = MessageRequestModeManager::new(message_store_config);
         QueryAssignmentProcessor::new(
             broker_config,
-            message_store_config,
+            message_request_mode_manager,
             topic_route_info_manager,
             consumer_assignment_view,
         )

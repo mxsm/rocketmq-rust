@@ -27,6 +27,7 @@
 //! cross-process locking or format-specific recovery protocol.
 
 mod filesystem;
+pub(crate) use filesystem::sync_directory;
 
 use std::collections::HashMap;
 use std::collections::VecDeque;

@@ -29,6 +29,8 @@ use rocketmq_error::PublicErrorView;
 use rocketmq_error::Sensitive;
 use rocketmq_error::ViewContextViolation;
 
+use crate::config::config_manager::MetadataLoadError;
+
 pub(crate) use components::BrokerComponent;
 pub use components::BrokerReadiness;
 pub use components::BrokerRegistration;
@@ -127,8 +129,8 @@ impl BrokerStartupError {
         }
     }
 
-    pub(crate) fn metadata_load(component: &'static str) -> Self {
-        Self::without_source(BrokerStartupPhase::MetadataLoad, Some(component), None)
+    pub(crate) fn metadata_load(component: &'static str, source: MetadataLoadError) -> Self {
+        Self::with_source(BrokerStartupPhase::MetadataLoad, Some(component), source)
     }
 
     pub(crate) fn initialization(component: &'static str, detail: impl Into<String>) -> Self {

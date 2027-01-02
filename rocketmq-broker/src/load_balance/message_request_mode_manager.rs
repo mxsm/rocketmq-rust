@@ -17,17 +17,26 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::config::config_manager::ConfigManager;
+use crate::config::config_manager::MetadataLoadState;
 use cheetah_string::CheetahString;
 use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
 use rocketmq_protocol::protocol::body::message_request_mode_serialize_wrapper::MessageRequestModeMap;
 use rocketmq_protocol::protocol::body::set_message_request_mode_request_body::SetMessageRequestModeRequestBody;
+use rocketmq_protocol::protocol::fastjson;
 use rocketmq_store::MessageStoreConfig;
-use tracing::info;
+use serde::de::MapAccess;
+use serde::de::Visitor;
+use serde::Deserialize;
+use serde::Deserializer;
 
 use crate::broker_path_config_helper;
 
+/// The field that holds the whole table in a file written by a Java Broker.
+const JAVA_TABLE_FIELD: &str = "messageRequestModeMap";
+
 #[derive(Clone)]
 pub(crate) struct MessageRequestModeManager {
+    load_state: MetadataLoadState,
     message_store_config: Arc<MessageStoreConfig>,
     message_request_mode_map: Arc<parking_lot::Mutex<MessageRequestModeMap>>,
     supervised_dirty: Arc<parking_lot::Mutex<HashSet<(CheetahString, CheetahString)>>>,
@@ -48,6 +57,7 @@ pub(crate) enum MessageRequestModeCasError {
 impl MessageRequestModeManager {
     pub fn new(message_store_config: Arc<MessageStoreConfig>) -> Self {
         Self {
+            load_state: MetadataLoadState::new("message_request_mode"),
             message_store_config,
             message_request_mode_map: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             supervised_dirty: Arc::new(parking_lot::Mutex::new(HashSet::new())),
@@ -159,7 +169,42 @@ impl MessageRequestModeManager {
     }
 }
 
+/// The stored table: `{topic: {group: mode}}`, or the same object in the field of a Java Broker.
+struct StoredRequestModes(MessageRequestModeMap);
+
+impl<'de> Deserialize<'de> for StoredRequestModes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ModesVisitor;
+
+        impl<'de> Visitor<'de> for ModesVisitor {
+            type Value = StoredRequestModes;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("message request modes by topic and consumer group")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut modes = MessageRequestModeMap::new();
+                while let Some(key) = map.next_key::<CheetahString>()? {
+                    if key == JAVA_TABLE_FIELD {
+                        modes.extend(map.next_value::<Option<MessageRequestModeMap>>()?.unwrap_or_default());
+                    } else {
+                        modes.insert(key, map.next_value()?);
+                    }
+                }
+                Ok(StoredRequestModes(modes))
+            }
+        }
+
+        deserializer.deserialize_map(ModesVisitor)
+    }
+}
+
 impl ConfigManager for MessageRequestModeManager {
+    fn load_state(&self) -> &MetadataLoadState {
+        &self.load_state
+    }
+
     fn config_file_path(&self) -> String {
         broker_path_config_helper::get_message_request_mode_path(self.message_store_config.store_path_root_dir.as_str())
     }
@@ -172,15 +217,10 @@ impl ConfigManager for MessageRequestModeManager {
         }
     }
 
-    fn decode(&self, json_string: &str) {
-        info!("decode MessageRequestModeManager from json string:{}", json_string);
-        if json_string.is_empty() {
-            return;
-        }
-        let message_request_mode_map: HashMap<CheetahString, HashMap<CheetahString, SetMessageRequestModeRequestBody>> =
-            SerdeJsonUtils::from_json_str(json_string).expect("decode failed");
-        let mut message_request_mode_map_ = self.message_request_mode_map.lock();
-        *message_request_mode_map_ = message_request_mode_map;
+    fn decode(&self, json_string: &str) -> serde_json::Result<()> {
+        let StoredRequestModes(modes) = fastjson::from_str(json_string)?;
+        *self.message_request_mode_map.lock() = modes;
+        Ok(())
     }
 }
 
@@ -340,6 +380,7 @@ mod tests {
             ..MessageStoreConfig::default()
         });
         let manager = MessageRequestModeManager::new(Arc::clone(&config));
+        manager.load().unwrap();
         manager.persist().expect("persist empty baseline");
         let topic = CheetahString::from("test_topic");
         let consumer_group = CheetahString::from("test_group");
@@ -355,7 +396,7 @@ mod tests {
         manager.complete_supervised_persistence(&topic, &consumer_group, &unconfirmed_conclusion());
 
         let restarted = MessageRequestModeManager::new(config);
-        assert!(restarted.load());
+        restarted.load().unwrap();
         assert!(restarted.get_message_request_mode(&topic, &consumer_group).is_none());
     }
 
@@ -389,7 +430,7 @@ mod tests {
              }
          }"#;
 
-        manager.decode(json);
+        manager.decode(json).unwrap();
         let result =
             manager.get_message_request_mode(&CheetahString::from("test_topic"), &CheetahString::from("test_group"));
 

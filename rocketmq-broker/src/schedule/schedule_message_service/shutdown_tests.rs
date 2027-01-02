@@ -144,6 +144,7 @@ async fn schedule_final_persistence_keeps_closed_owner_and_real_io_failures_unhe
             .schedule_message_service_for_test()
             .unwrap()
             .clone();
+        schedule.load_state.finish_load(Ok(())).unwrap();
         schedule.offset_state.update_offset(1, 17, 1, 0);
         if closed_owner {
             parent.cancel();

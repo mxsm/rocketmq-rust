@@ -958,7 +958,11 @@ impl BrokerRuntime {
             .into_plan()
             .expect("validated Broker resources keep the metadata I/O bounds positive")
             .with_max_concurrent_writes(BROKER_METADATA_CONCURRENT_WRITES)
-            .start(&service_context.component("broker.metadata-io")),
+            // Java brokers keep the previous content of each metadata file as its backup as well.
+            .start_with_file_system(
+                &service_context.component("broker.metadata-io"),
+                Arc::new(BackupMetadataFileSystem),
+            ),
         );
         let broker_outer_api = BrokerOuterAPI::new_with_remoting_command_factory(
             Arc::new(broker_config.outbound_transport_config()),
@@ -1069,6 +1073,7 @@ impl BrokerRuntime {
             consumer_filter_manager: Some(consumer_filter_manager),
 
             consumer_order_info_manager: None,
+            message_request_mode_manager: MessageRequestModeManager::new(Arc::clone(&message_store_config)),
             message_store: None,
             broker_stats: None,
             schedule_message_service: None,

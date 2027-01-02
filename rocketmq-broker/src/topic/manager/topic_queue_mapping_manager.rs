@@ -19,6 +19,7 @@ use std::time::Duration;
 use crate::broker_error::BrokerResult as Result;
 use crate::config::broker_config::BrokerConfig;
 use crate::config::config_manager::ConfigManager;
+use crate::config::config_manager::MetadataLoadState;
 use cheetah_string::CheetahString;
 use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
@@ -26,6 +27,7 @@ use rocketmq_error::SharedError;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::body::topic_info_wrapper::topic_queue_wrapper::TopicQueueMappingSerializeWrapper;
 use rocketmq_protocol::protocol::data_version_facade::DataVersionExt;
+use rocketmq_protocol::protocol::fastjson;
 use rocketmq_protocol::protocol::header::message_operation_header::TopicRequestHeaderTrait;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
@@ -52,6 +54,7 @@ pub(crate) struct TopicQueueMappingManager {
     pub(crate) broker_config: Arc<BrokerConfig>,
     blocking_executor: BlockingExecutor,
     metadata_io: Option<MetadataIoActor>,
+    load_state: MetadataLoadState,
 }
 
 impl TopicQueueMappingManager {
@@ -70,6 +73,7 @@ impl TopicQueueMappingManager {
             broker_config,
             blocking_executor: service_context.metadata_io().clone(),
             metadata_io: None,
+            load_state: MetadataLoadState::new("topic_queue_mapping"),
         }
     }
 
@@ -84,6 +88,10 @@ impl TopicQueueMappingManager {
             }
             return;
         };
+        if let Err(error) = self.load_state.require_loaded() {
+            error!(%error, operation, "Failed to persist topic queue mapping mutation");
+            return;
+        }
         let content = self.encode_pretty(true);
         if content.is_empty() {
             return;
@@ -461,6 +469,7 @@ impl TopicQueueMappingManager {
     }
 
     pub(crate) async fn persist_current(&self) -> Result<()> {
+        self.load_state.require_loaded()?;
         let json = self.encode_pretty(true);
         if json.is_empty() {
             return Ok(());
@@ -624,6 +633,10 @@ fn topic_queue_mapping_persist_failed(
 
 //Fully implemented will be removed
 impl ConfigManager for TopicQueueMappingManager {
+    fn load_state(&self) -> &MetadataLoadState {
+        &self.load_state
+    }
+
     fn config_file_path(&self) -> String {
         get_topic_queue_mapping_path(self.broker_config.store_path_root_dir.as_str())
     }
@@ -639,11 +652,8 @@ impl ConfigManager for TopicQueueMappingManager {
         }
     }
 
-    fn decode(&self, json_string: &str) {
-        if json_string.is_empty() {
-            return;
-        }
-        let mut wrapper = serde_json::from_str::<TopicQueueMappingSerializeWrapper>(json_string).unwrap_or_default();
+    fn decode(&self, json_string: &str) -> serde_json::Result<()> {
+        let mut wrapper = fastjson::from_str::<TopicQueueMappingSerializeWrapper>(json_string)?;
         if let Some(value) = wrapper.data_version() {
             self.data_version.lock().assign_new_one(value);
         }
@@ -653,6 +663,7 @@ impl ConfigManager for TopicQueueMappingManager {
                 self.topic_queue_mapping_table.insert(key, Arc::new(value));
             }
         }
+        Ok(())
     }
 }
 
@@ -822,6 +833,7 @@ mod tests {
             store_path_root_dir: temp_dir.path().to_string_lossy().into_owned().into(),
             ..BrokerConfig::default()
         }));
+        manager.load().unwrap();
         let mut own = TopicQueueMappingDetail::default();
         own.topic_queue_mapping_info.topic = Some("static-topic".into());
         manager.update_topic_queue_mapping(own.clone(), false).unwrap();
@@ -1117,6 +1129,7 @@ mod tests {
             ..BrokerConfig::default()
         });
         let slave = TopicQueueMappingManager::new(Arc::clone(&broker_config));
+        slave.load().unwrap();
         for (topic, epoch) in [("kept", 1), ("added", 1)] {
             let mut mapping = TopicQueueMappingDetail::default();
             mapping.topic_queue_mapping_info.epoch = epoch;
@@ -1130,7 +1143,7 @@ mod tests {
         assert_same_as_master(&slave);
         slave.persist().expect("persist");
         let restarted = TopicQueueMappingManager::new(broker_config);
-        assert!(restarted.load());
+        restarted.load().unwrap();
         assert_same_as_master(&restarted);
         assert!(!synchronize(&slave));
     }

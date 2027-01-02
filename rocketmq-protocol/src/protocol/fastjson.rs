@@ -12,9 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! Reading the JSON dialect of the Java FastJSON library.
+
 use serde::de::DeserializeOwned;
 
 use crate::protocol::RemotingDeserializable;
+
+/// Decodes a JSON text whose integer object keys may be unquoted, as Java FastJSON writes them.
+///
+/// # Errors
+///
+/// Returns the error of the JSON decoder. Its line is the line of the input. In a line with
+/// unquoted keys its column also counts the two quotes that were added to each of them.
+pub fn from_str<T: DeserializeOwned>(json: &str) -> serde_json::Result<T> {
+    serde_json::from_str(json).or_else(|error| match quote_unquoted_numeric_object_keys(json) {
+        Some(quoted) => serde_json::from_str(&quoted),
+        None => Err(error),
+    })
+}
 
 pub(super) fn decode_with_numeric_keys<T: DeserializeOwned>(bytes: &[u8]) -> rocketmq_error::Result<T> {
     T::decode(bytes).or_else(|error| {
@@ -96,4 +111,38 @@ pub(super) fn quote_unquoted_numeric_object_keys(input: &str) -> Option<String> 
     let mut output = output?;
     output.push_str(&input[last_copied..]);
     Some(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    type Offsets = HashMap<String, HashMap<i32, i64>>;
+
+    #[test]
+    fn integer_keys_are_read_with_and_without_quotes() {
+        let expected = Offsets::from([("topic@group".to_owned(), HashMap::from([(0, 4211), (-1, 7)]))]);
+        for json in [
+            r#"{"topic@group": {"0": 4211, "-1": 7}}"#,
+            r#"{"topic@group": {0: 4211, -1: 7}}"#,
+            r#"{"topic@group":{0:4211,"-1":7}}"#,
+        ] {
+            assert_eq!(from_str::<Offsets>(json).unwrap(), expected, "{json}");
+        }
+    }
+
+    #[test]
+    fn errors_point_to_the_damaged_line_behind_unquoted_keys() {
+        for json in [
+            "{\n\"a\": {\n\"0\": 1,\n\"1\": \"x\"\n}\n}",
+            "{\n\"a\": {\n0: 1,\n1: \"x\"\n}\n}",
+        ] {
+            let error = from_str::<Offsets>(json).unwrap_err();
+            assert_eq!(error.line(), 4, "{json}");
+            assert!(error.is_data(), "{json}");
+        }
+        assert!(from_str::<Offsets>("{\"a\": {0: 1").unwrap_err().is_eof());
+    }
 }

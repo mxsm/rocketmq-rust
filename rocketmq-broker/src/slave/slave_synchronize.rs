@@ -226,6 +226,7 @@ impl<MS: BrokerReplicationStore> SlaveSynchronizeContext<MS> {
     where
         T: ConfigManager + Send + Sync + 'static,
     {
+        manager.load_state().require_loaded()?;
         if manager.supports_metadata_io_actor() {
             return self
                 .persist_snapshot(

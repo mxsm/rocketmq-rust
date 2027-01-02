@@ -1,0 +1,34 @@
+{
+	"dataVersion":{
+		"counter":1,
+		"stateVersion":3,
+		"timestamp":1798902725028
+	},
+	"topicQueueMappingInfoMap":{
+		"OrderStatic":{
+			"bname":"broker-a",
+			"currIdMap":{
+				0:1
+			},
+			"dirty":false,
+			"epoch":100,
+			"hostedQueues":{
+				0:[
+					{
+						"bname":"broker-a",
+						"endOffset":-1,
+						"gen":0,
+						"logicOffset":0,
+						"queueId":1,
+						"startOffset":0,
+						"timeOfEnd":-1,
+						"timeOfStart":-1
+					}
+				]
+			},
+			"scope":"__global__",
+			"topic":"OrderStatic",
+			"totalQueues":2
+		}
+	}
+}

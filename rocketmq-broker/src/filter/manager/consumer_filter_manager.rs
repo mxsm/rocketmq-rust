@@ -15,13 +15,13 @@
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::hash::Hash;
-use std::str;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::config::broker_config::BrokerConfig;
 use crate::config::config_manager::ConfigManager;
+use crate::config::config_manager::MetadataLoadState;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_filter::expression::Expression;
@@ -31,6 +31,7 @@ use rocketmq_filter::filter::FilterRegistrySnapshot;
 use rocketmq_filter::utils::bloom_filter::BloomFilter;
 use rocketmq_filter::utils::bloom_filter_data::BloomFilterData;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
+use rocketmq_protocol::protocol::fastjson;
 use rocketmq_protocol::protocol::heartbeat::subscription_data::SubscriptionData;
 use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::common::time_utils::current_millis;
@@ -125,6 +126,7 @@ pub(crate) struct ConsumerFilterManager {
     _broker_config: Arc<BrokerConfig>,
     message_store_config: Arc<MessageStoreConfig>,
     consumer_filter_wrapper: Arc<parking_lot::RwLock<ConsumerFilterWrapper>>,
+    load_state: MetadataLoadState,
     bloom_filter: Option<BloomFilter>,
     compiled_expression_cache: Arc<DashMap<ExpressionCacheKey, CachedExpressionEntry>>,
     failed_expression_cache: Arc<DashMap<ExpressionCacheKey, CachedFailureEntry>>,
@@ -188,6 +190,7 @@ impl ConsumerFilterManager {
             _broker_config: broker_config,
             message_store_config,
             consumer_filter_wrapper,
+            load_state: MetadataLoadState::new("consumer_filter"),
             bloom_filter: Some(bloom_filter),
             compiled_expression_cache: Arc::new(DashMap::new()),
             failed_expression_cache: Arc::new(DashMap::new()),
@@ -665,10 +668,8 @@ impl ConsumerFilterManager {
 }
 
 impl ConfigManager for ConsumerFilterManager {
-    fn decode0(&mut self, _key: &[u8], body: &[u8]) {
-        if let Ok(json_string) = str::from_utf8(body) {
-            self.decode(json_string);
-        }
+    fn load_state(&self) -> &MetadataLoadState {
+        &self.load_state
     }
 
     fn stop(&mut self) -> bool {
@@ -690,14 +691,8 @@ impl ConfigManager for ConsumerFilterManager {
         }
     }
 
-    fn decode(&self, json_string: &str) {
-        if json_string.is_empty() {
-            return;
-        }
-
-        let Ok(mut wrapper) = serde_json::from_str::<ConsumerFilterWrapper>(json_string) else {
-            return;
-        };
+    fn decode(&self, json_string: &str) -> serde_json::Result<()> {
+        let mut wrapper = fastjson::from_str::<ConsumerFilterWrapper>(json_string)?;
 
         let mut bloom_changed = false;
         let now = current_millis();
@@ -730,6 +725,7 @@ impl ConfigManager for ConsumerFilterManager {
         if !bloom_changed {
             *self.consumer_filter_wrapper.write() = wrapper;
         }
+        Ok(())
     }
 }
 
@@ -1424,7 +1420,7 @@ mod tests {
         let encoded = manager.encode_pretty(false);
 
         let restored = new_manager();
-        restored.decode(&encoded);
+        restored.decode(&encoded).unwrap();
         let filter_data = restored
             .get_consumer_filter_data(
                 &CheetahString::from_slice("TopicTest"),
@@ -1515,6 +1511,7 @@ mod tests {
             ..MessageStoreConfig::default()
         });
         let manager = ConsumerFilterManager::new(broker_config.clone(), message_store_config.clone()).unwrap();
+        manager.load().unwrap();
         manager.register(
             "GroupTest",
             &HashSet::from([sql_subscription("TopicTest", "color = 'blue'", 9)]),
@@ -1522,7 +1519,7 @@ mod tests {
         manager.persist().unwrap();
 
         let restored = ConsumerFilterManager::new(broker_config, message_store_config).unwrap();
-        assert!(restored.load());
+        restored.load().unwrap();
 
         let filter_data = restored
             .get_consumer_filter_data(

@@ -20,14 +20,16 @@ use serde::Serialize;
 use crate::filter::consumer_filter_data::ConsumerFilterData;
 
 #[derive(Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct ConsumerFilterWrapper {
     pub(crate) filter_data_by_topic: HashMap<String /* Topic */, FilterDataMapByTopic>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct FilterDataMapByTopic {
+    // Java brokers store the same map under the other name.
+    #[serde(alias = "groupFilterData")]
     pub(crate) filter_data_map: HashMap<String /* consumer group */, ConsumerFilterData>,
     pub(crate) topic: String,
 }

@@ -603,6 +603,7 @@ impl<MS: BrokerReplicationStore> BrokerPreOnlineContext<MS> {
     where
         T: ConfigManager + Send + Sync + 'static,
     {
+        manager.load_state().require_loaded()?;
         if manager.supports_metadata_io_actor() {
             let content = manager.encode_pretty(true);
             if content.is_empty() {

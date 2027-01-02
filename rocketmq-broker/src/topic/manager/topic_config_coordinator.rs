@@ -38,6 +38,7 @@ use tokio::sync::oneshot;
 use tokio::sync::Mutex;
 use tracing::warn;
 
+use crate::lifecycle::BrokerStartupError;
 use crate::topic::manager::topic_config_manager::TopicConfigManager;
 
 const COMMAND_CAPACITY: usize = 256;
@@ -302,14 +303,22 @@ impl TopicConfigCoordinator {
         Ok(())
     }
 
-    pub(crate) async fn load(&self) -> Result<bool> {
-        self.ensure_started().await?;
+    /// Loads the topic configuration in the blocking lane.
+    ///
+    /// # Errors
+    ///
+    /// Returns the startup error that names this component.
+    pub(crate) async fn load(&self) -> std::result::Result<(), BrokerStartupError> {
+        let component = self.manager.load_state().component();
+        let initialization_error = |error| BrokerStartupError::initialization_source(component, error);
+        self.ensure_started().await.map_err(initialization_error)?;
         let manager = Arc::clone(&self.manager);
         self.runtime_capabilities()
             .blocking
             .spawn_io("broker.topic-config.load", move || manager.load())
             .await
-            .map_err(topic_coordinator_source)
+            .map_err(|error| initialization_error(topic_coordinator_source(error)))?
+            .map_err(|error| BrokerStartupError::metadata_load(component, error))
     }
 
     #[cfg(feature = "rocksdb_store")]
@@ -392,23 +401,10 @@ impl TopicConfigCoordinator {
 
     pub(crate) async fn shutdown_until(&self, deadline: ShutdownDeadline) -> TopicConfigCoordinatorShutdownReport {
         let started = Instant::now();
-        if let Err(error) = self.ensure_started().await {
-            return TopicConfigCoordinatorShutdownReport {
-                admission_closed: false,
-                pending_at_end: self.pending_count(),
-                final_persist_succeeded: false,
-                worker_exited: false,
-                registration_quiesced: false,
-                unregister_succeeded: false,
-                blocking_still_running: 0,
-                timed_out: false,
-                elapsed: started.elapsed(),
-                detail: Some(error.to_string()),
-            };
-        }
         let mut lifecycle = self.lifecycle.lock().await;
         let Some(run) = lifecycle.run.take() else {
             lifecycle.finalized = true;
+            let blocking_still_running = self.wait_for_blocking_tasks_until(deadline).await;
             return TopicConfigCoordinatorShutdownReport {
                 admission_closed: true,
                 pending_at_end: self.pending_count(),
@@ -416,19 +412,25 @@ impl TopicConfigCoordinator {
                 worker_exited: true,
                 registration_quiesced: true,
                 unregister_succeeded: false,
-                blocking_still_running: self.blocking_still_running(),
-                timed_out: false,
+                blocking_still_running,
+                timed_out: blocking_still_running > 0,
                 elapsed: started.elapsed(),
                 detail: None,
             };
         };
 
+        // Without the stored topics there is nothing to persist. The worker ends when its queue closes.
+        let persist_final = self.manager.load_state().is_loaded();
         let (completion, receiver) = oneshot::channel();
         let mut admission = self.admission.lock().await;
         let sender = admission.take();
         let admission_closed = sender.is_some();
         let send_result = match sender {
-            Some(sender) => sender.send(TopicConfigCommand::Finalize { completion }).await,
+            Some(sender) if persist_final => sender.send(TopicConfigCommand::Finalize { completion }).await,
+            Some(sender) => {
+                drop(sender);
+                Ok(())
+            }
             None => Err(mpsc::error::SendError(TopicConfigCommand::Finalize { completion })),
         };
         drop(admission);
@@ -436,7 +438,9 @@ impl TopicConfigCoordinator {
         let mut detail = send_result
             .err()
             .map(|_| "failed to enqueue final persistence".to_string());
-        let final_persist_succeeded = if detail.is_none() {
+        let final_persist_succeeded = if !persist_final {
+            detail.is_none()
+        } else if detail.is_none() {
             match tokio::time::timeout(deadline.remaining(), receiver).await {
                 Ok(Ok(topic_config_command_report)) => match topic_config_command_report.error() {
                     Some(error) => {
@@ -636,12 +640,19 @@ mod tests {
     use tempfile::TempDir;
     use tokio::sync::oneshot;
 
+    use super::ConfigManager;
     use super::TopicConfigCoordinator;
     use super::TopicRegistrationAction;
     use crate::broker::metadata_reconciliation::MetadataWriteConclusion;
     use crate::topic::manager::topic_config_manager::TopicConfigManager;
 
     fn test_coordinator(temp_dir: &TempDir) -> (RuntimeContext, Arc<TopicConfigCoordinator>) {
+        let (runtime, coordinator) = unloaded_coordinator(temp_dir);
+        coordinator.manager().load().unwrap();
+        (runtime, coordinator)
+    }
+
+    fn unloaded_coordinator(temp_dir: &TempDir) -> (RuntimeContext, Arc<TopicConfigCoordinator>) {
         let root = temp_dir.path().to_string_lossy().to_string();
         let broker_config = BrokerConfig {
             store_path_root_dir: root.clone().into(),
@@ -663,6 +674,65 @@ mod tests {
             runtime.service_context("topic-config-coordinator"),
         ));
         (runtime, coordinator)
+    }
+
+    #[tokio::test]
+    async fn topics_that_were_not_loaded_are_never_saved() {
+        for worker_started in [false, true] {
+            let temp_dir = TempDir::new().expect("temp dir should be created");
+            let (runtime, coordinator) = unloaded_coordinator(&temp_dir);
+            if worker_started {
+                let report = coordinator.persist_and_wait().await.unwrap();
+                assert!(!report.is_ok(), "{report:?}");
+            }
+
+            let report = coordinator
+                .shutdown_until(ShutdownDeadline::after(Duration::from_secs(5)))
+                .await;
+            assert!(report.can_unregister(), "{report:?}");
+            assert!(report.detail.is_none(), "{report:?}");
+            assert!(!std::path::Path::new(&coordinator.manager().config_file_path()).exists());
+            let runtime_report = runtime.shutdown_tasks(Duration::from_secs(1)).await;
+            assert!(runtime_report.is_healthy(), "{}", runtime_report.to_json());
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_without_a_worker_waits_for_running_writes() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let (runtime, coordinator) = unloaded_coordinator(&temp_dir);
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let blocking = coordinator.runtime_capabilities().blocking.clone();
+        let write = tokio::spawn(async move {
+            blocking
+                .spawn_io("broker.topic-config.test", move || {
+                    let _ = entered_tx.send(());
+                    release_rx.recv()
+                })
+                .await
+        });
+        entered_rx.await.expect("the write should start");
+
+        let coordinator_for_shutdown = Arc::clone(&coordinator);
+        let shutdown = tokio::spawn(async move {
+            coordinator_for_shutdown
+                .shutdown_until(ShutdownDeadline::after(Duration::from_secs(5)))
+                .await
+        });
+        tokio::task::yield_now().await;
+        assert!(!shutdown.is_finished());
+        release_tx.send(()).expect("the write should still wait");
+
+        let report = shutdown.await.expect("shutdown task should join");
+        assert!(report.can_unregister(), "{report:?}");
+        write
+            .await
+            .expect("write task should join")
+            .expect("write should run")
+            .expect("write should be released");
+        let runtime_report = runtime.shutdown_tasks(Duration::from_secs(1)).await;
+        assert!(runtime_report.is_healthy(), "{}", runtime_report.to_json());
     }
 
     #[tokio::test]
@@ -763,6 +833,7 @@ mod tests {
             false,
             None,
         ));
+        manager.load().unwrap();
         let runtime = RuntimeContext::from_current("topic-config-coordinator-metadata-test");
         let actor = rocketmq_runtime::MetadataIoConfig::default()
             .into_plan()

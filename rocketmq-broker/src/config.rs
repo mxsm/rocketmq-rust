@@ -36,6 +36,7 @@ pub mod error;
 /// Compatibility layer for reading Apache RocketMQ Java `.properties`
 /// configuration into this crate's model.
 pub mod java_properties;
+mod metadata_load;
 /// The raw, unvalidated configuration as parsed from files and properties,
 /// before section validation.
 pub mod raw;

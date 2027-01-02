@@ -14,12 +14,15 @@
 
 use std::io::{self};
 use std::path::Path;
+use std::path::PathBuf;
 
+use crate::metadata_io::sync_directory;
 use crate::LocalMetadataFileSystem;
 use crate::MetadataFileSystem;
 use crate::RuntimeError;
 use crate::RuntimeOperation;
 use crate::RuntimeResult;
+use chrono::Utc;
 use parking_lot::Mutex;
 use tracing::warn;
 
@@ -56,21 +59,75 @@ pub fn string_to_file(str_content: &str, file_name: impl AsRef<Path>) -> Runtime
     let _lock = LOCK.lock();
 
     let file_path = file_name.as_ref();
-    let mut bak_file = file_path.as_os_str().to_os_string();
-    bak_file.push(".bak");
-
-    // Create a backup if the file exists
-    if file_path.exists() {
-        let previous =
-            std::fs::read(file_path).map_err(|error| RuntimeError::io(RuntimeOperation::ReadFileBackup, error))?;
-        LocalMetadataFileSystem
-            .persist_atomic(Path::new(&bak_file), &previous)
-            .map_err(metadata_io_error)?;
-    }
-
+    back_up_previous_content(file_path)?;
     LocalMetadataFileSystem
         .persist_atomic(file_path, str_content.as_bytes())
         .map_err(metadata_io_error)
+}
+
+/// Returns the path of the `.bak` file that belongs to a file.
+pub fn backup_path(file_name: impl AsRef<Path>) -> PathBuf {
+    path_with_suffix(file_name.as_ref(), ".bak")
+}
+
+fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    name.into()
+}
+
+fn back_up_previous_content(path: &Path) -> RuntimeResult<()> {
+    match std::fs::read(path) {
+        Ok(previous) => LocalMetadataFileSystem
+            .persist_atomic(&backup_path(path), &previous)
+            .map_err(metadata_io_error),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(RuntimeError::io(RuntimeOperation::ReadFileBackup, error)),
+    }
+}
+
+/// A [`MetadataFileSystem`] that keeps the previous content of each file in a
+/// sibling `.bak` file, as [`string_to_file`] does.
+///
+/// Each replacement reads the current file and writes two files. The caller
+/// serializes writes to the same file, as a [`MetadataIoActor`](crate::MetadataIoActor)
+/// does for each of its resources.
+#[derive(Debug, Default)]
+pub struct BackupMetadataFileSystem;
+
+impl MetadataFileSystem for BackupMetadataFileSystem {
+    fn persist_atomic(&self, target: &Path, bytes: &[u8]) -> RuntimeResult<()> {
+        back_up_previous_content(target)?;
+        LocalMetadataFileSystem.persist_atomic(target, bytes)
+    }
+}
+
+/// Renames a damaged file to `<name>.corrupt-<UTC time>` and returns the new path.
+///
+/// The content is kept for a later analysis or repair, and the next write to
+/// `file_name` cannot copy it over the `.bak` file. An earlier file that was
+/// set aside is never replaced. The call blocks, as [`string_to_file`] does.
+///
+/// # Errors
+///
+/// Returns an I/O-classified failure when the file cannot be renamed or the
+/// rename cannot be made durable.
+pub fn set_aside_damaged_file(file_name: impl AsRef<Path>) -> RuntimeResult<PathBuf> {
+    let _lock = LOCK.lock();
+
+    let path = file_name.as_ref();
+    let set_aside_error = |error| RuntimeError::io(RuntimeOperation::SetAsideFile, error);
+    let base = path_with_suffix(path, &format!(".corrupt-{}", Utc::now().format("%Y%m%dT%H%M%SZ")));
+    let mut target = base.clone();
+    let mut number = 1;
+    while target.try_exists().map_err(set_aside_error)? {
+        number += 1;
+        target = path_with_suffix(&base, &format!("-{number}"));
+    }
+    std::fs::rename(path, &target).map_err(set_aside_error)?;
+    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty());
+    sync_directory(parent.unwrap_or(Path::new("."))).map_err(set_aside_error)?;
+    Ok(target)
 }
 
 /// Wraps `error` as an internal metadata persistence failure.
@@ -146,6 +203,45 @@ mod tests {
         string_to_file("second", &file_path).unwrap();
         assert_eq!(std::fs::read_to_string(&file_path).unwrap(), "second");
         assert_eq!(std::fs::read_to_string(&backup_path).unwrap(), "first");
+    }
+
+    #[test]
+    fn the_backup_file_system_keeps_the_previous_content() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.json");
+
+        BackupMetadataFileSystem.persist_atomic(&path, b"first").unwrap();
+        assert!(
+            !backup_path(&path).exists(),
+            "a new file has no previous content to keep"
+        );
+
+        BackupMetadataFileSystem.persist_atomic(&path, b"second").unwrap();
+        BackupMetadataFileSystem.persist_atomic(&path, b"third").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"third");
+        assert_eq!(std::fs::read(backup_path(&path)).unwrap(), b"second");
+    }
+
+    #[test]
+    fn a_damaged_file_is_renamed_and_never_replaces_an_earlier_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.json");
+
+        let mut renamed = Vec::new();
+        for content in ["damaged 1", "damaged 2", "damaged 3"] {
+            std::fs::write(&path, content).unwrap();
+            let target = set_aside_damaged_file(&path).unwrap();
+            assert!(!path.exists());
+            let name = target.file_name().unwrap().to_str().unwrap();
+            assert!(name.starts_with("config.json.corrupt-"), "{name}");
+            renamed.push((target, content));
+        }
+        for (target, content) in renamed {
+            assert_eq!(std::fs::read_to_string(target).unwrap(), content);
+        }
+
+        let error = set_aside_damaged_file(&path).unwrap_err();
+        assert_eq!(error.operation(), RuntimeOperation::SetAsideFile);
     }
 
     #[test]

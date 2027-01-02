@@ -32,6 +32,7 @@ use std::time::Instant;
 
 use crate::config::broker_config::BrokerConfig;
 use crate::config::config_manager::ConfigManager;
+use crate::config::config_manager::MetadataLoadState;
 #[cfg(test)]
 use crate::config::error::BrokerConfigError;
 use crate::config::validated::ValidatedBrokerConfig;
@@ -51,6 +52,7 @@ use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::protocol::body::broker_body::broker_member_group::BrokerMemberGroup;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_protocol::protocol::subscription::subscription_group_config::SubscriptionGroupConfig;
+use rocketmq_runtime::common::file_utils::BackupMetadataFileSystem;
 use rocketmq_runtime::common::time_utils::compute_next_morning_time_millis;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::BlockingExecutor;
@@ -142,6 +144,7 @@ use crate::lifecycle::StartupJournal;
 use crate::lite::lite_event_dispatcher::LiteEventDispatcher;
 use crate::lite::lite_lifecycle_manager::LiteLifecycleManager;
 use crate::lite::lite_sharding::LiteShardingView;
+use crate::load_balance::message_request_mode_manager::MessageRequestModeManager;
 use crate::long_polling::notify_message_arriving_listener::NotifyMessageArrivingListener;
 use crate::long_polling::pop_deferred::service::PollingCountProvider;
 use crate::offset::manager::broadcast_offset_manager::BroadcastOffsetManager;
@@ -430,6 +433,8 @@ where
     }
 }
 
+/// Saves the table of a manager. Does nothing for a table that was not loaded, because it must not
+/// replace the stored metadata.
 async fn persist_config_manager<T>(
     manager: Arc<T>,
     resource: &'static str,
@@ -440,6 +445,9 @@ async fn persist_config_manager<T>(
 where
     T: ConfigManager + Send + Sync + 'static,
 {
+    if !manager.load_state().is_loaded() {
+        return Ok(());
+    }
     if manager.supports_metadata_io_actor() {
         if let Some(metadata_io) = metadata_io {
             let content = manager.encode_pretty(true);
@@ -757,6 +765,7 @@ pub(crate) struct BrokerRuntimeState<MS: BrokerStorePort> {
     subscription_group_manager: Option<SubscriptionGroupManager>,
     consumer_filter_manager: Option<ConsumerFilterManager>,
     consumer_order_info_manager: Option<Arc<ConsumerOrderInfoManager>>,
+    message_request_mode_manager: MessageRequestModeManager,
     message_store: Option<Arc<MS>>,
     broker_stats: Option<Arc<BrokerStats<MS>>>,
     schedule_message_service: Option<Arc<ScheduleMessageService<MS>>>,
