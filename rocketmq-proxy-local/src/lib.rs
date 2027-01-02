@@ -29,4 +29,5 @@ pub use config::LocalConfig;
 pub use local::local_components_from_config_with_service_context;
 pub use local::LocalBrokerCommandGateway;
 pub use local::LocalBrokerRemotingAdapter;
+pub use rocketmq_broker::register_error_recognizers;
 pub use service::LocalServiceManager;

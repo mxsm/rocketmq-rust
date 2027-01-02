@@ -29,6 +29,7 @@ mod config;
 mod context;
 mod dependency_health;
 mod error;
+mod error_report;
 mod grpc;
 pub mod ingress;
 #[cfg(feature = "local-mode")]
@@ -72,6 +73,7 @@ pub use dependency_health::{
 };
 pub use error::ProxyError;
 pub use error::ProxyResult;
+pub use error_report::register_error_recognizers;
 pub use grpc::server::serve as serve_grpc;
 pub use grpc::server::serve_with_ready as serve_grpc_with_ready;
 pub use grpc::server::serve_with_report as serve_grpc_with_report;

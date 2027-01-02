@@ -20,6 +20,7 @@ pub use broker_bootstrap::BrokerBootstrap;
 pub use broker_bootstrap::Builder;
 pub use broker_runtime::build_broker_telemetry_bootstrap_config;
 pub use broker_runtime::build_broker_telemetry_bootstrap_config_with_overrides;
+pub use error_report::register_error_recognizers;
 pub use lifecycle::BrokerReadiness;
 pub use lifecycle::BrokerRegistration;
 pub use lifecycle::BrokerStartupError;
@@ -36,6 +37,7 @@ pub mod proxy_facade;
 pub mod send_message_constants;
 
 pub(crate) mod broker_error;
+mod error_report;
 
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]

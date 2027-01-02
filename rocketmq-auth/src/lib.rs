@@ -127,6 +127,7 @@ pub use credential_rotation::CredentialVerification;
 pub use credential_rotation::CredentialVerificationSource;
 pub use credential_rotation::RetiringCredentialSnapshot;
 pub use credential_rotation::ValidatedCredential;
+pub use error::recognize_error;
 pub use error::AuthFailureKind;
 pub use error::AuthOperation;
 pub use error::AuthServiceError;

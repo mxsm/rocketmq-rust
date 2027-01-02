@@ -49,6 +49,15 @@
         },
         {
           "category": "stable",
+          "declaration": "pub use crate::client_error::recognize_error",
+          "identity": "rocketmq-client/src/lib.rs:pub use crate::client_error::recognize_error",
+          "owner": "client",
+          "path": "rocketmq-client/src/lib.rs",
+          "rationale": "lets a service show the errors of this crate in its log reports",
+          "removal_condition": "retain while the stable entry point remains supported"
+        },
+        {
+          "category": "stable",
           "declaration": "pub use crate::client_error::ClientError",
           "identity": "rocketmq-client/src/lib.rs:pub use crate::client_error::ClientError",
           "owner": "client",
@@ -2361,7 +2370,7 @@
           "removal_condition": "retain while the stable entry point remains supported"
         }
       ],
-      "maximum_exports": 262
+      "maximum_exports": 263
     },
     "rocketmq-model": {
       "entries": [
@@ -2940,6 +2949,15 @@
           "owner": "runtime",
           "path": "rocketmq-runtime/src/lib.rs",
           "rationale": "durable critical-task failure records and owner-visible subscriptions",
+          "removal_condition": "retain while the stable entry point remains supported"
+        },
+        {
+          "category": "stable",
+          "declaration": "pub use error::recognize_error",
+          "identity": "rocketmq-runtime/src/lib.rs:pub use error::recognize_error",
+          "owner": "runtime",
+          "path": "rocketmq-runtime/src/lib.rs",
+          "rationale": "lets a service show the errors of this crate in its log reports",
           "removal_condition": "retain while the stable entry point remains supported"
         },
         {
@@ -4284,7 +4302,7 @@
           "removal_condition": "retain while the stable entry point remains supported"
         }
       ],
-      "maximum_exports": 172
+      "maximum_exports": 173
     },
     "rocketmq-store": {
       "entries": [
@@ -7761,6 +7779,15 @@
         },
         {
           "category": "stable",
+          "declaration": "pub use crate::error::recognize_error",
+          "identity": "rocketmq-transport/src/public_api.rs:pub use crate::error::recognize_error",
+          "owner": "transport",
+          "path": "rocketmq-transport/src/public_api.rs",
+          "rationale": "lets a service show the errors of this crate in its log reports",
+          "removal_condition": "retain while the stable entry point remains supported"
+        },
+        {
+          "category": "stable",
           "declaration": "pub use crate::error::TransportError",
           "identity": "rocketmq-transport/src/public_api.rs:pub use crate::error::TransportError",
           "owner": "transport",
@@ -8435,7 +8462,7 @@
           "removal_condition": "retain while the stable entry point remains supported"
         }
       ],
-      "maximum_exports": 195
+      "maximum_exports": 196
     }
   },
   "policy": "Every deliberate export is classified; additions and count growth fail closed.",

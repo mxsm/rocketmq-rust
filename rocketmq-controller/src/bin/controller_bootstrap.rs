@@ -217,6 +217,7 @@ fn print_release_version_if_requested(component: &str) -> bool {
 }
 
 pub fn main() {
+    rocketmq_controller::register_error_recognizers();
     if let Err(source) = try_main() {
         let (stderr, exit_code) = startup_failure_output(source);
         eprintln!("{stderr}");

@@ -31,6 +31,7 @@ pub use cluster::ClusterCommandGateway;
 pub use config::ClusterConfig;
 pub use config::ClusterExecutionDiagnostics;
 pub use remoting::ClusterBrokerRemotingAdapter;
+pub use rocketmq_client_rust::recognize_error;
 pub use service::ClusterAssignmentService;
 pub use service::ClusterConsumerService;
 pub use service::ClusterMessageService;

@@ -21,6 +21,7 @@ use rocketmq_error::fields;
 use rocketmq_error::Error;
 use rocketmq_error::ErrorContext;
 use rocketmq_error::ErrorDescriptor;
+use rocketmq_error::RecognizedError;
 use rocketmq_error::SharedError;
 use rocketmq_error::ViewValueRef;
 
@@ -464,6 +465,13 @@ impl StdError for ClientError {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         Some(self.0.as_ref())
     }
+}
+
+/// Recognizes [`ClientError`] for an [`ErrorReport`](rocketmq_error::ErrorReport).
+#[must_use]
+pub fn recognize_error<'a>(error: &'a (dyn StdError + 'static)) -> Option<RecognizedError<'a>> {
+    let error = error.downcast_ref::<ClientError>()?;
+    Some(RecognizedError::Canonical(&error.0))
 }
 
 #[cfg(test)]

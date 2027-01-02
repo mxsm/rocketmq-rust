@@ -50,7 +50,7 @@ define_error_catalog! {
         recovery_hint: RecoveryHint::Never,
         backtrace: BacktracePolicy::Never,
         exposure: Exposure::Generic,
-        fields: [fields::REASON_PRESENT],
+        fields: [fields::REASON_PRESENT, fields::PATH],
         projection: {
             remoting: RemotingResponseCode::InvalidParameter,
             grpc: {

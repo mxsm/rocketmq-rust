@@ -192,8 +192,9 @@ impl MetadataIoOperation {
     }
 }
 
-fn metadata_io_failure(operation: MetadataIoOperation, _path: &Path, source: std::io::Error) -> RuntimeError {
-    RuntimeError::io(operation.runtime_operation(), source)
+#[track_caller]
+fn metadata_io_failure(operation: MetadataIoOperation, path: &Path, source: std::io::Error) -> RuntimeError {
+    RuntimeError::file_io(operation.runtime_operation(), path, source)
 }
 
 /// An immutable write request accepted by [`MetadataIoActor`].

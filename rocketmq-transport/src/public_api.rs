@@ -15,6 +15,7 @@
 //! Deliberate transport entry points.
 
 pub use crate::contract::TransportContractViolation;
+pub use crate::error::recognize_error;
 pub use crate::error::TransportError;
 
 pub use crate::admission::AdmissionClass;

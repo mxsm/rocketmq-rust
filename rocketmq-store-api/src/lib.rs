@@ -55,6 +55,7 @@ pub use checkpoint_artifact::path_to_file_uri;
 pub use checkpoint_artifact::CheckpointDirectoryDigest;
 pub use checkpoint_artifact::RELEASE_CHECKPOINT_MANIFEST_FILE;
 pub use contract::StoreContractViolation;
+pub use error::recognize_error;
 pub use error::StoreComponent;
 pub use error::StoreError;
 pub use error::StoreOperation;

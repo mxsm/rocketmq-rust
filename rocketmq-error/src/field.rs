@@ -656,6 +656,15 @@ pub mod fields {
         "Public operation classification."
     );
     define_field!(
+        PATH,
+        TextField,
+        "path",
+        ContextVisibility::Diagnostic,
+        FieldValueKind::Text,
+        Some(MAX_TEXT_FIELD_BYTES),
+        "Diagnostic path of a local file or directory."
+    );
+    define_field!(
         OPERATION_DIAGNOSTIC,
         TextField,
         "operation",
