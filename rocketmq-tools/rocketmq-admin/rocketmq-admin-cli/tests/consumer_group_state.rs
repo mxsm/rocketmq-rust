@@ -15,6 +15,7 @@
 //! Exercise both group diagnostics using the real CLI and a two-master cluster on loopback.
 
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::time::Duration;
 
 use bytes::BytesMut;
@@ -25,7 +26,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 
-async fn serve(listener: &TcpListener, total: Option<usize>, respond: impl Fn(i32) -> (i32, Value)) {
+async fn serve(listener: &TcpListener, total: Option<usize>, respond: impl Fn(&RemotingCommand) -> (i32, Value)) {
     let next = &Cell::new(0_usize);
     let respond = &respond;
     let mut sockets = FuturesUnordered::new();
@@ -38,7 +39,7 @@ async fn serve(listener: &TcpListener, total: Option<usize>, respond: impl Fn(i3
                     while socket.read_buf(&mut input).await.unwrap() != 0 {
                         while let Some(request) = RemotingCommand::decode_with_max_frame_bytes(&mut input, 65536).unwrap() {
                             assert_ne!(request.code(), 352, "reading a missing group can create it on a Java Broker");
-                            let (code, body) = respond(request.code());
+                            let (code, body) = respond(&request);
                             let mut reply = RemotingCommand::create_response_command_with_code(code)
                                 .set_opaque(request.opaque())
                                 .set_remark("private-broker-detail")
@@ -67,6 +68,7 @@ enum State {
     PartialPresent,
     NoRetryTopic,
     MissingClientRoute,
+    AllRunningInfoRequestsFail,
     Active,
     ConnectionError,
     NoCluster,
@@ -99,7 +101,7 @@ async fn run(args: [&str; 2], state: State, exit: i32) -> (String, String) {
     } else {
         "broker-b"
     };
-    let discovery = |code| match code {
+    let discovery = |request: &RemotingCommand| match request.code() {
         105 if matches!(state, State::NoRetryTopic | State::MissingClientRoute) => (17, json!({})),
         105 => (
             0,
@@ -112,11 +114,12 @@ async fn run(args: [&str; 2], state: State, exit: i32) -> (String, String) {
             json!({"clusterAddrTable":{"east":["broker-a",second_name]},
             "brokerAddrTable":{"broker-a":broker("broker-a",&first),(second_name):broker(second_name,&second)}}),
         ),
-        _ => panic!("unexpected NameServer request {code}"),
+        _ => panic!("unexpected NameServer request {}", request.code()),
     };
     let paged = matches!(state, State::LastPage | State::EmptyPage | State::RepeatedPage);
     let reads = [Cell::new(0), Cell::new(0)];
-    let reply = |index: usize, code| match code {
+    let queried_clients = RefCell::new(Vec::new());
+    let reply = |index: usize, request: &RemotingCommand| match request.code() {
         208 if state == State::Active => {
             let queue = json!({"topic":"Orders", "brokerName":"broker-a", "queueId":0}).to_string();
             let offsets = json!({"brokerOffset":10, "consumerOffset":4,"pullOffset":6,"lastTimestamp":0});
@@ -129,6 +132,19 @@ async fn run(args: [&str; 2], state: State, exit: i32) -> (String, String) {
                 "connectionSet":[{"clientId":"billing","clientAddr":"loopback","language":"RUST","version":0}]
             }),
         ),
+        203 if state == State::AllRunningInfoRequestsFail => (
+            0,
+            json!({"connectionSet":[
+                {"clientId":"billing","clientAddr":"one","language":"RUST","version":0},
+                {"clientId":"shipping","clientAddr":"two","language":"RUST","version":0}
+            ]}),
+        ),
+        307 if state == State::AllRunningInfoRequestsFail => {
+            queried_clients
+                .borrow_mut()
+                .push(request.ext_field("clientId").unwrap().to_owned());
+            (1, json!({}))
+        }
         203 if state == State::ConnectionError => (1, json!({})),
         203 => (206, json!({})),
         201 => {
@@ -150,7 +166,7 @@ async fn run(args: [&str; 2], state: State, exit: i32) -> (String, String) {
                 "dataVersion":{"stateVersion":0,"counter":1,"timestamp":1}}),
             )
         }
-        _ => panic!("unexpected Broker request {code}"),
+        _ => panic!("unexpected Broker request {}", request.code()),
     };
     let mut command = Command::new(env!("CARGO_BIN_EXE_rocketmq-admin-cli"));
     command
@@ -183,10 +199,10 @@ async fn run(args: [&str; 2], state: State, exit: i32) -> (String, String) {
     let output = tokio::select! {
         result = command.output() => result.unwrap(),
         _ = serve(&ns, None, discovery) => unreachable!(),
-        _ = serve(&first, None, |code| reply(0,code)) => unreachable!(),
-        _ = serve(&second, paged.then_some(2), |code| reply(1,code)) => unreachable!(),
-        _ = serve(&outside, None, |code| {
-            assert_eq!(code,203);
+        _ = serve(&first, None, |request| reply(0, request)) => unreachable!(),
+        _ = serve(&second, paged.then_some(2), |request| reply(1, request)) => unreachable!(),
+        _ = serve(&outside, None, |request| {
+            assert_eq!(request.code(), 203);
             (206, json!({}))
         }) => unreachable!(),
         _ = tokio::time::sleep(Duration::from_secs(15)) => panic!("CLI did not finish"),
@@ -199,12 +215,18 @@ async fn run(args: [&str; 2], state: State, exit: i32) -> (String, String) {
             | State::ConnectionError
             | State::NoCluster
             | State::OutsideCluster
+            | State::AllRunningInfoRequestsFail
             | State::MissingClientRoute => [0, 0],
             _ if paged => [1, 2],
             _ => [1, 1],
         },
         "{args:?} {state:?}"
     );
+    if state == State::AllRunningInfoRequestsFail {
+        let mut clients = queried_clients.into_inner();
+        clients.sort_unstable();
+        assert_eq!(clients, ["billing", "shipping"]);
+    }
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(!stdout.contains("private-broker-detail"));
@@ -303,6 +325,13 @@ async fn consumer_status_reports_a_missing_route_for_the_selected_client() {
     let (out, err) = run(["consumer", "consumerStatus"], State::MissingClientRoute, 66).await;
     assert!(out.is_empty());
     assert!(err.contains("route.topic.not_found"), "{err}");
+}
+
+#[tokio::test]
+async fn consumer_status_reports_when_all_running_info_requests_fail() {
+    let (out, err) = run(["consumer", "consumerStatus"], State::AllRunningInfoRequestsFail, 70).await;
+    assert!(out.is_empty());
+    assert!(err.contains("broker.operation.failed"), "{err}");
 }
 
 #[tokio::test]

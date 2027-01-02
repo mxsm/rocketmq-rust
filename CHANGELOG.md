@@ -297,6 +297,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(proxy):** Answer a gRPC `QueryAssignment` from the topic route in cluster mode, like the Java Proxy, instead of returning no queues because the Broker does not know the Proxy's consumers ([#16359](https://github.com/mxsm/rocketmq-rust/issues/16359)).
 - **docs(namesrv):** Clarify the deadline and durability behavior of `KVConfigManager::delete_kv_config`, including missing keys and timeouts after submission ([#15993](https://github.com/mxsm/rocketmq-rust/issues/15993)).
 
+- **fix(admin-core):** Report an error in `consumerStatus`, `consumer` and `startMonitoring` when every running info lookup in a connected group fails ([#16946](https://github.com/mxsm/rocketmq-rust/issues/16946)).
 - **fix(admin-core):** Honor a single start or end time when querying messages with `queryMsgByUniqueKey` ([#16928](https://github.com/mxsm/rocketmq-rust/issues/16928)).
 - **fix(admin-core):** Report the broker error when `getConsumerConfig` cannot read any configuration and at least one lookup fails ([#16861](https://github.com/mxsm/rocketmq-rust/issues/16861)).
 - **fix(admin-cli):** Report errors when `consumerStatus` or `consumer` cannot fetch runtime information for the requested client ID ([#16729](https://github.com/mxsm/rocketmq-rust/issues/16729)).
