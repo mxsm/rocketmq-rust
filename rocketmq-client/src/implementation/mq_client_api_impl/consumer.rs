@@ -23,8 +23,6 @@ use rocketmq_error::fields;
 use rocketmq_error::Error;
 use rocketmq_error::ErrorContext;
 use rocketmq_transport::api::OutboundRequestContractReason;
-use rocketmq_transport::api::OutboundRequestRejectionReason;
-use rocketmq_transport::api::OutboundRequestStage;
 
 fn pop_background_task_cancelled(actual: impl Into<String>) -> ClientError {
     ClientError::invalid_state("active client POP request", actual.into())
@@ -42,36 +40,7 @@ fn pop_background_task_spawn_failed(source: impl std::error::Error + Send + Sync
 fn consumer_request_error(operation: &'static str, input: RetryInput) -> ClientError {
     match input {
         RetryInput::Transport(error) => ClientError::from_shared(error.into_shared_error()),
-        RetryInput::Rejected(rejection) => match rejection.reason() {
-            OutboundRequestRejectionReason::DeadlineExpired => {
-                let mut context = ErrorContext::new().with_text(fields::OPERATION_DIAGNOSTIC, operation);
-                if let Some(timeout_millis) = rejection.timeout_millis() {
-                    context = context.with_u64(fields::TIMEOUT_MS, timeout_millis);
-                }
-                ClientError::from_shared(Arc::new(
-                    Error::new(&rocketmq_error::CORE_OPERATION_TIMED_OUT).with_context(context),
-                ))
-            }
-            OutboundRequestRejectionReason::ClientStopping => ClientError::not_started(),
-            OutboundRequestRejectionReason::QueueSaturated => ClientError::from_shared(Arc::new(Error::new(
-                &rocketmq_error::TRANSPORT_ADMISSION_QUEUE_SATURATED,
-            ))),
-            OutboundRequestRejectionReason::Cancelled
-            | OutboundRequestRejectionReason::SessionClosed
-            | OutboundRequestRejectionReason::EndpointUnavailable => {
-                let phase = match rejection.reason() {
-                    OutboundRequestRejectionReason::SessionClosed => "closed",
-                    _ => consumer_request_stage_phase(rejection.stage()),
-                };
-                let mut context = ErrorContext::new().with_text(fields::PHASE, phase);
-                if rejection.remote_addr_present() {
-                    context = context.with_secret_presence(fields::REMOTE_ADDR_PRESENT);
-                }
-                ClientError::from_shared(Arc::new(
-                    Error::new(&rocketmq_error::TRANSPORT_CONNECTION_FAILED).with_context(context),
-                ))
-            }
-        },
+        RetryInput::Rejected(rejection) => retry_rejection_error(operation, &rejection),
         RetryInput::Contract(contract) => match contract.reason() {
             OutboundRequestContractReason::NameServerEndpointMissing => {
                 ClientError::from_shared(Arc::new(Error::new(&rocketmq_error::TRANSPORT_CONNECTION_FAILED)))
@@ -82,15 +51,6 @@ fn consumer_request_error(operation: &'static str, input: RetryInput) -> ClientE
         RetryInput::SendStatus(_) | RetryInput::RouteUnavailable => {
             unreachable!("consumer request returned an unrelated retry input")
         }
-    }
-}
-
-const fn consumer_request_stage_phase(stage: OutboundRequestStage) -> &'static str {
-    match stage {
-        OutboundRequestStage::BeforeWrite => "before_write",
-        OutboundRequestStage::Writing => "writing",
-        OutboundRequestStage::AwaitingResponse => "awaiting_response",
-        OutboundRequestStage::ResponseReceived => "response_received",
     }
 }
 

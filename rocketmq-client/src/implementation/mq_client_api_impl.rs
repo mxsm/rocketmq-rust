@@ -467,6 +467,7 @@ pub use consumer::ConsumerClient;
 pub use producer_client::ProducerClient;
 pub use route::RouteClient;
 pub use transaction::TransactionClient;
+pub(super) use transport_error::retry_rejection_error;
 
 #[cfg(test)]
 #[path = "../../tests/implementation/mq_client_api_impl/unit.rs"]
