@@ -614,7 +614,7 @@ async fn expired_resume_cancels_without_polling_the_handler_or_writing_a_respons
 }
 
 #[tokio::test]
-async fn real_registry_guards_rollback_on_unclaimed_wrong_and_oneway_handler_outcomes() {
+async fn invalid_deferred_actions_roll_back_registration_and_release_capacity() {
     for (name, owner, one_way, take_current) in [
         ("dispatch-real-rollback-unclaimed", u64::MAX - 101, false, false),
         ("dispatch-real-rollback-wrong", u64::MAX - 102, false, true),
