@@ -33,7 +33,7 @@ async fn pre_admission_deadline_and_admission_rejection_record_one_terminal_span
     let command = request(false);
     let (session, _) = harness.request_session(&command);
 
-    let outcome = dispatcher
+    let submission_with_expired_deadline = dispatcher
         .dispatch(
             &harness.authorized,
             session,
@@ -44,7 +44,7 @@ async fn pre_admission_deadline_and_admission_rejection_record_one_terminal_span
         )
         .await
         .expect("expired request produces boundary response");
-    assert_eq!(outcome, DispatchSubmissionResult::Rejected);
+    assert_eq!(submission_with_expired_deadline, DispatchSubmissionResult::Rejected);
     let response = harness.receive().await;
     assert_eq!(ResponseCode::from(response.code()), ResponseCode::SystemError);
     assert_eq!(state.clones.load(Ordering::SeqCst), 0);
@@ -61,11 +61,11 @@ async fn pre_admission_deadline_and_admission_rejection_record_one_terminal_span
         .expect("hold the only queued permit");
     let command = request(false);
     let (session, _) = harness.request_session(&command);
-    let outcome = dispatcher
+    let submission_without_queue_capacity = dispatcher
         .dispatch(&harness.authorized, session, harness.context(None), command, 256, None)
         .await
         .expect("queue rejection produces boundary response");
-    assert_eq!(outcome, DispatchSubmissionResult::Rejected);
+    assert_eq!(submission_without_queue_capacity, DispatchSubmissionResult::Rejected);
     let response = harness.receive().await;
     assert_eq!(ResponseCode::from(response.code()), ResponseCode::SystemBusy);
     assert_eq!(state.clones.load(Ordering::SeqCst), 0);

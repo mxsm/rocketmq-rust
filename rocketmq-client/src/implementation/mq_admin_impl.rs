@@ -490,6 +490,7 @@ impl MQAdminImpl {
                 *window.end(),
                 unique_key_flag,
             )?;
+            let store_times = request_header.begin_timestamp..=request_header.end_timestamp;
             match MQClientAPIImpl::query_message(
                 &api_impl,
                 &addr,
@@ -509,6 +510,10 @@ impl MQAdminImpl {
                     index_last_update_timestamp = index_last_update_timestamp.max(timestamp);
                     if let Some(body) = body {
                         for mut msg in crate::implementation::decode_stored_batch(&body, true, true)? {
+                            // Index timestamps have second precision. Check the decoded message in milliseconds.
+                            if !store_times.contains(&msg.store_timestamp()) {
+                                continue;
+                            }
                             if admin_message_matches_query(&query_topic, &query_key, &msg, unique_key_flag) {
                                 Self::strip_namespace_from_message(&client.client_config, &mut msg);
                                 message_list.push(project(broker_data.broker_name(), msg));

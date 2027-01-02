@@ -63,7 +63,9 @@ pub struct TieredStoreConfig {
     pub consume_queue_segment_size: u64,
     pub index_file_max_hash_slot_num: u32,
     pub index_file_max_index_num: u32,
-    /// Maximum age of an active local index before publication.
+    /// Age at which an active local index becomes eligible for sealing.
+    /// Reaching the item limit or filling the hash slots can trigger earlier
+    /// sealing. Publication can finish later, after the sealed file is uploaded.
     pub index_seal_interval: Duration,
     pub message_index_enable: bool,
     /// Optional independent object copy. Local WAL retention waits for both owners.
