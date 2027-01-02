@@ -19,17 +19,15 @@
 //!
 //! # Example
 //!
-//! ```rust,ignore
-//! use rocketmq_auth::AuthenticationFactory;
-//! use rocketmq_auth::AuthConfig;
+//! ```rust,no_run
+//! use rocketmq_auth::{AuthConfig, AuthServiceResult, AuthenticationFactory};
 //!
-//! let config = AuthConfig::default();
-//!
-//! // Get cached provider instance
-//! let provider = AuthenticationFactory::get_provider(&config)?;
-//!
-//! // Create authentication context from command
-//! let context = AuthenticationFactory::new_context_from_command(&config, &command)?;
+//! async fn from_command(command: &rocketmq_protocol::RemotingCommand) -> AuthServiceResult<()> {
+//!     let config = AuthConfig::default();
+//!     let _provider = AuthenticationFactory::get_provider(&config).await?;
+//!     let _context = AuthenticationFactory::new_context_from_command(&config, command).await?;
+//!     Ok(())
+//! }
 //! ```
 
 use std::any::Any;
@@ -115,9 +113,13 @@ impl AuthenticationFactory {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
-    /// let config = AuthConfig::default();
-    /// let provider = AuthenticationFactory::get_provider(&config)?;
+    /// ```rust,no_run
+    /// use rocketmq_auth::{AuthConfig, AuthServiceResult, AuthenticationFactory};
+    ///
+    /// async fn load() -> AuthServiceResult<()> {
+    ///     let _provider = AuthenticationFactory::get_provider(&AuthConfig::default()).await?;
+    ///     Ok(())
+    /// }
     /// ```
     pub async fn get_provider(config: &AuthConfig) -> AuthServiceResult<Arc<DefaultAuthenticationProvider>> {
         if !is_blank_or_supported(

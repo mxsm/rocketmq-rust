@@ -452,7 +452,12 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
     /// Delete topic's consume queue file and unused stats.
     fn delete_topics(&self, delete_topics: Vec<&CheetahString>) -> i32;
 
-    /// Clean unused topics which not in retain topic name set.
+    /// Cleans unused topics. The local file store selects topics from its
+    /// consume queue table, excluding retained, system, and LMQ topics.
+    ///
+    /// When the `tieredstore` feature is enabled and a tiered store is present,
+    /// it also adds any unretained topic names from that store that were not
+    /// already selected (without repeating the local system and LMQ checks).
     fn clean_unused_topic(&self, retain_topics: &HashSet<String>) -> i32;
 
     /// Clean expired consume queues.
