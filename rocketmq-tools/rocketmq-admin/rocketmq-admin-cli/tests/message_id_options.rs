@@ -184,6 +184,89 @@ async fn query(
 }
 
 #[tokio::test]
+async fn query_by_key_resumes_key_and_tag_pages_with_at_signs_in_unique_ids() {
+    use rocketmq_store_rocksdb::RocksDbConfig;
+    use rocketmq_store_rocksdb::message::{IndexRocksDbRecord, MessageRocksDbStorage};
+
+    let dir = tempfile::tempdir().unwrap();
+    let storage = MessageRocksDbStorage::open(RocksDbConfig {
+        enabled: true,
+        path: dir.path().join("index"),
+        ..Default::default()
+    })
+    .unwrap()
+    .unwrap();
+    let timestamp = 3_600_123;
+    let records = [("4@b", 100), ("8@b", 200)];
+    for (id, offset) in records {
+        storage
+            .write_records_for_index(&[
+                IndexRocksDbRecord::normal_key("TopicA", "KeyA", id, timestamp, offset),
+                IndexRocksDbRecord::tag_key("TopicA", "KeyA", id, timestamp, offset),
+            ])
+            .unwrap();
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let reply = |kind: &str, cmd: RemotingCommand| {
+        if cmd.code() == 105 {
+            return response(&cmd, address, "TopicA", "TopicA", Case::Normal);
+        }
+        assert_eq!(cmd.code(), 12);
+        assert_eq!(cmd.ext_field("maxNum"), Some("1"));
+        assert_eq!(cmd.ext_field("indexType"), Some(kind));
+        let last_key = cmd.ext_field("lastKey");
+        let offsets = storage
+            .query_offsets_for_index("TopicA", kind, "KeyA", timestamp, timestamp, 1, last_key)
+            .expect("the printed cursor should be readable");
+        assert_eq!(offsets.len(), 1);
+        let (id, offset) = records.into_iter().find(|(_, offset)| *offset == offsets[0]).unwrap();
+        let mut message = StoredMessage {
+            topic: "TopicA".into(),
+            body: Some(Bytes::from_static(PAYLOAD)),
+            ..Default::default()
+        };
+        message.meta.store_host = address.into();
+        message.meta.store_timestamp = timestamp;
+        message.meta.commit_log_offset = offset;
+        message.properties.set(SystemKey::Keys, "KeyA").unwrap();
+        message.properties.set(SystemKey::Tags, "KeyA").unwrap();
+        message.properties.set(SystemKey::UniqueClientMsgId, id).unwrap();
+        let mut frame = BytesMut::new();
+        encode_frame(&message, &mut frame).unwrap();
+        let mut result = RemotingCommand::create_success_response_command().set_body(frame.freeze());
+        result
+            .add_ext_field("indexLastUpdateTimestamp", timestamp.to_string())
+            .add_ext_field("indexLastUpdatePhyoffset", "200");
+        result
+    };
+
+    for kind in ["K", "T"] {
+        let mut cursor = None;
+        for (id, offset) in records {
+            let mut cli = loopback::command(&["message", "queryMsgByKey"], &address.to_string());
+            cli.args(["-t", "TopicA", "-k", "KeyA", "-p", kind, "-m", "1"]);
+            if let Some(last_key) = cursor {
+                cli.arg("--lastKey").arg(last_key);
+            }
+            let out = tokio::select! {
+                result = cli.output() => result.unwrap(),
+                _ = loopback::serve(&listener, |cmd| reply(kind, cmd)) => unreachable!(),
+                _ = tokio::time::sleep(Duration::from_secs(25)) => panic!("queryMsgByKey timed out"),
+            };
+            assert!(out.status.success(), "{out:?}");
+            let stdout = String::from_utf8(out.stdout).unwrap();
+            let mut row = stdout.lines().nth(1).unwrap().split_whitespace();
+            assert_eq!(row.next().unwrap(), build_message_id_cheetah(address, offset).as_str());
+            let printed = row.next_back().unwrap();
+            assert_eq!(printed, format!("3600000@TopicA@{kind}@KeyA@{id}@{offset}"));
+            cursor = Some(printed.to_owned());
+        }
+    }
+}
+
+#[tokio::test]
 async fn body_format_decodes_the_queried_bytes_and_cluster_limits_the_source() {
     let (output, requests) = run(&["-c", "east", "-f", "ISO-8859-1"], "Orders", 0).await;
     assert!(output.contains("café"));
