@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use cheetah_string::CheetahString;
@@ -27,6 +28,7 @@ use rocketmq_protocol::protocol::auth_write_scope::AUTH_WRITE_SCOPE;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_transport::api::RemotingRequest;
+use rocketmq_transport::api::RequestSummary;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -36,6 +38,7 @@ use super::WriteFence;
 use crate::auth::auth_admin_service::AuthAdminService;
 use crate::processor::admin_broker_processor::is_auth_write;
 use crate::processor::admin_broker_processor::process_auth_write;
+use crate::processor::admin_broker_processor::replicated_change_failure_response;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -127,6 +130,7 @@ impl AuthSync {
             write.source.to_string(),
             format!("{relay_channel}/auth/{}", fence.revision),
         );
+        let summary = RequestSummary::new(write.code, Some(SocketAddr::new(write.source, 0)), false);
         let mut command = write.command()?;
         // The internal signer proves group origin only. The original signed command
         // must independently authenticate and authorize against the master's ACLs.
@@ -149,9 +153,11 @@ impl AuthSync {
         );
         service.sync = Some(self.clone());
         service.forwarded = Some(fence);
-        let response = process_auth_write(Arc::new(service), RequestCode::from(command.code()), &mut command)
-            .await
-            .ok()??;
+        let response =
+            match process_auth_write(Arc::new(service), RequestCode::from(command.code()), &mut command).await {
+                Ok(response) => response?,
+                Err(error) => replicated_change_failure_response(summary, &error),
+            };
         Some(response.code())
     }
 }

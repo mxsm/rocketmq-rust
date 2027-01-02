@@ -41,10 +41,12 @@ use rocketmq_security_api::IngressDecision;
 use rocketmq_security_api::LayerFailureKind;
 use rocketmq_security_api::LayerRequirement;
 use rocketmq_transport::api::error_response;
+use rocketmq_transport::api::failed_request_response;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RemotingResponse;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::RequestSummary;
 use rocketmq_transport::api::ResponseAction;
 use rocketmq_transport::api::ResponseDeliveryEvent;
 use rocketmq_transport::api::ResponseObservation;
@@ -208,10 +210,11 @@ impl NameServerRequestProcessor {
     pub(crate) async fn process_command(
         &mut self,
         auth_context: Option<&RemotingAuthContext>,
-        original_code: i32,
+        summary: RequestSummary,
         request: &mut RemotingCommand,
         broker_session: Option<crate::route::types::BrokerSession>,
     ) -> crate::NameServerResult<Option<RemotingCommand>> {
+        let original_code = summary.code();
         let request_started = Instant::now();
         let _in_flight_guard = self
             .inner
@@ -227,10 +230,9 @@ impl NameServerRequestProcessor {
                 self.inner
                     .metrics
                     .record_security_event(NameServerSecurityEvent::AuthDenied);
-                let view = PublicErrorView::try_new(error.descriptor(), error.context())
-                    .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-                return Ok(Some(error_response(
-                    view,
+                return Ok(Some(failed_request_response(
+                    summary,
+                    &error,
                     RemotingErrorTarget::Reply {
                         factory: &self.inner.command_factory,
                         opaque: request.opaque(),
@@ -259,14 +261,6 @@ impl NameServerRequestProcessor {
             combine_layered_authorization(Ok(IngressDecision::AllowToContinue), detailed_requirement, || detailed,),
             Ok(AuthorizationDecision::Allow)
         ) {
-            tracing::warn!(
-                remote_endpoint = %auth_context
-                    .and_then(RemotingAuthContext::source_ip)
-                    .unwrap_or("embedded"),
-                request_class = request_class.as_str(),
-                reason_code = "protocol-auth-denied",
-                "NameServer request denied"
-            );
             let error = crate::namesrv_error::permission_denied("authorize");
             self.inner
                 .metrics
@@ -277,10 +271,9 @@ impl NameServerRequestProcessor {
                 request_started.elapsed(),
                 0,
             );
-            let view = PublicErrorView::try_new(error.descriptor(), error.context())
-                .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-            return Ok(Some(error_response(
-                view,
+            return Ok(Some(failed_request_response(
+                summary,
+                &error,
                 RemotingErrorTarget::Reply {
                     factory: &self.inner.command_factory,
                     opaque: request.opaque(),
@@ -439,7 +432,8 @@ impl RequestProcessor for NameServerRequestProcessor {
         } else {
             None
         };
-        let original_code = request.original_identity().original_code();
+        let summary = RequestSummary::from(&*request);
+        let original_code = summary.code();
         let broker_session = if matches!(
             RequestCode::from(original_code),
             RequestCode::RegisterBroker | RequestCode::BrokerHeartbeat
@@ -449,12 +443,7 @@ impl RequestProcessor for NameServerRequestProcessor {
             None
         };
         let response = self
-            .process_command(
-                auth_context.as_ref(),
-                original_code,
-                request.command_mut(),
-                broker_session,
-            )
+            .process_command(auth_context.as_ref(), summary, request.command_mut(), broker_session)
             .await?;
         try_into_reply_action(response)
     }
@@ -541,6 +530,10 @@ mod tests {
     use rocketmq_runtime::RuntimeContext;
 
     use super::*;
+
+    fn summary(code: i32) -> RequestSummary {
+        RequestSummary::new(code, None, false)
+    }
 
     fn route_request(opaque: i32) -> RemotingCommand {
         let mut request = RemotingCommand::create_request_command(
@@ -630,7 +623,7 @@ mod tests {
             RemotingCommand::create_remoting_command(RequestCode::RegisterBroker.to_i32()).set_opaque(0x5a5a);
 
         let response = processor
-            .process_command(Some(&auth_context()), request.code(), &mut request, None)
+            .process_command(Some(&auth_context()), summary(request.code()), &mut request, None)
             .await
             .expect("authorization denial should be encoded as a response")
             .expect("authorization denial should return a command");
@@ -665,7 +658,7 @@ mod tests {
         let response = processor
             .process_command(
                 Some(&auth_context()),
-                RequestCode::RegisterBroker.to_i32(),
+                summary(RequestCode::RegisterBroker.to_i32()),
                 &mut request,
                 None,
             )
@@ -689,7 +682,7 @@ mod tests {
         let mut request = route_request(0x5a5b);
 
         let response = processor
-            .process_command(Some(&auth_context()), request.code(), &mut request, None)
+            .process_command(Some(&auth_context()), summary(request.code()), &mut request, None)
             .await
             .expect("required abstention should produce a response")
             .expect("required abstention should return a command");
@@ -710,7 +703,7 @@ mod tests {
         let mut request = route_request(0x5a5c);
 
         let response = processor
-            .process_command(Some(&auth_context()), request.code(), &mut request, None)
+            .process_command(Some(&auth_context()), summary(request.code()), &mut request, None)
             .await
             .expect("optional abstention should reach the route handler")
             .expect("route handler should return a command");
@@ -736,7 +729,7 @@ mod tests {
         let mut request = route_request(0x5a60);
 
         let response = processor
-            .process_command(None, request.code(), &mut request, None)
+            .process_command(None, summary(request.code()), &mut request, None)
             .await
             .expect("a request without authorization should reach the route handler")
             .expect("route handler should return a command");
@@ -777,7 +770,7 @@ mod tests {
         let mut request = route_request(0x5a61);
 
         let response = processor
-            .process_command(None, request.code(), &mut request, None)
+            .process_command(None, summary(request.code()), &mut request, None)
             .await
             .expect("a missing context should produce a response")
             .expect("a missing context should return a command");
@@ -801,7 +794,7 @@ mod tests {
         let response = processor
             .process_command(
                 Some(&auth_context()),
-                RequestCode::GetRouteinfoByTopic.to_i32(),
+                summary(RequestCode::GetRouteinfoByTopic.to_i32()),
                 &mut request,
                 None,
             )
@@ -845,7 +838,7 @@ mod tests {
         let allowed = allowed_processor
             .process_command(
                 Some(&auth_context()),
-                allowed_request.code(),
+                summary(allowed_request.code()),
                 &mut allowed_request,
                 None,
             )
@@ -874,7 +867,12 @@ mod tests {
         );
         let mut denied_request = route_request(0x5a5e);
         let denied = denied_processor
-            .process_command(Some(&auth_context()), denied_request.code(), &mut denied_request, None)
+            .process_command(
+                Some(&auth_context()),
+                summary(denied_request.code()),
+                &mut denied_request,
+                None,
+            )
             .await
             .expect("detailed denial should produce a response")
             .expect("detailed denial should return a command");

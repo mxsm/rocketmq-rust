@@ -32,6 +32,7 @@ use rocketmq_error::CORE_SERIALIZATION_FAILED;
 use rocketmq_error::PROTOCOL_BODY_INVALID;
 use rocketmq_error::PROTOCOL_HEADER_INVALID;
 
+#[track_caller]
 pub(crate) fn consensus_failed(operation: &'static str, source: impl StdError + Send + Sync + 'static) -> Error {
     Error::caused_by(&CONTROLLER_CONSENSUS_FAILED, source).with_context(
         ErrorContext::new()
@@ -40,6 +41,7 @@ pub(crate) fn consensus_failed(operation: &'static str, source: impl StdError + 
     )
 }
 
+#[track_caller]
 pub(crate) fn consensus_timed_out(operation: &'static str, timeout_ms: u64) -> Error {
     Error::new(&CONTROLLER_CONSENSUS_TIMED_OUT).with_context(
         ErrorContext::new()
@@ -48,6 +50,7 @@ pub(crate) fn consensus_timed_out(operation: &'static str, timeout_ms: u64) -> E
     )
 }
 
+#[track_caller]
 pub(crate) fn request_invalid(operation: &'static str) -> Error {
     Error::new(&CONTROLLER_REQUEST_INVALID).with_context(
         ErrorContext::new()
@@ -56,6 +59,7 @@ pub(crate) fn request_invalid(operation: &'static str) -> Error {
     )
 }
 
+#[track_caller]
 pub(crate) fn request_invalid_by(operation: &'static str, source: impl StdError + Send + Sync + 'static) -> Error {
     Error::caused_by(&CONTROLLER_REQUEST_INVALID, source).with_context(
         ErrorContext::new()
@@ -65,6 +69,7 @@ pub(crate) fn request_invalid_by(operation: &'static str, source: impl StdError 
     )
 }
 
+#[track_caller]
 pub(crate) fn configuration_invalid(key: &'static str) -> Error {
     Error::new(&CONTROLLER_CONFIGURATION_INVALID).with_context(
         ErrorContext::new()
@@ -73,6 +78,7 @@ pub(crate) fn configuration_invalid(key: &'static str) -> Error {
     )
 }
 
+#[track_caller]
 pub(crate) fn configuration_invalid_by(key: &'static str, source: impl StdError + Send + Sync + 'static) -> Error {
     Error::caused_by(&CONTROLLER_CONFIGURATION_INVALID, source).with_context(
         ErrorContext::new()
@@ -82,6 +88,7 @@ pub(crate) fn configuration_invalid_by(key: &'static str, source: impl StdError 
     )
 }
 
+#[track_caller]
 pub(crate) fn not_initialized(component: &'static str) -> Error {
     Error::new(&CONTROLLER_LIFECYCLE_NOT_INITIALIZED).with_context(
         ErrorContext::new()
@@ -90,11 +97,13 @@ pub(crate) fn not_initialized(component: &'static str) -> Error {
     )
 }
 
+#[track_caller]
 pub(crate) fn controller_internal(operation: &'static str) -> Error {
     Error::new(&CONTROLLER_INTERNAL_FAILURE)
         .with_context(ErrorContext::new().with_text(fields::OPERATION_DIAGNOSTIC, operation))
 }
 
+#[track_caller]
 pub(crate) fn controller_internal_by(operation: &'static str, source: impl StdError + Send + Sync + 'static) -> Error {
     Error::caused_by(&CONTROLLER_INTERNAL_FAILURE, source).with_context(
         ErrorContext::new()
@@ -103,6 +112,7 @@ pub(crate) fn controller_internal_by(operation: &'static str, source: impl StdEr
     )
 }
 
+#[track_caller]
 pub(crate) fn request_header_invalid(operation: &'static str) -> Error {
     Error::new(&PROTOCOL_HEADER_INVALID).with_context(
         ErrorContext::new()
@@ -111,6 +121,7 @@ pub(crate) fn request_header_invalid(operation: &'static str) -> Error {
     )
 }
 
+#[track_caller]
 pub(crate) fn request_header_invalid_by(
     operation: &'static str,
     source: impl StdError + Send + Sync + 'static,
@@ -122,6 +133,7 @@ pub(crate) fn request_header_invalid_by(
     )
 }
 
+#[track_caller]
 pub(crate) fn request_body_invalid(operation: &'static str) -> Error {
     Error::new(&PROTOCOL_BODY_INVALID).with_context(
         ErrorContext::new()
@@ -130,6 +142,7 @@ pub(crate) fn request_body_invalid(operation: &'static str) -> Error {
     )
 }
 
+#[track_caller]
 pub(crate) fn request_body_invalid_by(operation: &'static str, source: impl StdError + Send + Sync + 'static) -> Error {
     Error::caused_by(&PROTOCOL_BODY_INVALID, source).with_context(
         ErrorContext::new()
@@ -139,20 +152,24 @@ pub(crate) fn request_body_invalid_by(operation: &'static str, source: impl StdE
     )
 }
 
+#[track_caller]
 pub(crate) fn authentication_failed() -> Error {
     Error::new(&AUTH_CREDENTIALS_INVALID)
         .with_context(ErrorContext::new().with_secret_presence(fields::CREDENTIALS_PRESENT))
 }
 
+#[track_caller]
 pub(crate) fn permission_denied(operation: &'static str) -> Error {
     Error::new(&AUTH_PERMISSION_DENIED).with_context(ErrorContext::new().with_text(fields::OPERATION, operation))
 }
 
+#[track_caller]
 pub(crate) fn auth_operation_failed(operation: &'static str) -> Error {
     Error::new(&AUTH_OPERATION_FAILED)
         .with_context(ErrorContext::new().with_text(fields::OPERATION_DIAGNOSTIC, operation))
 }
 
+#[track_caller]
 pub(crate) fn message_too_large(actual: usize, limit: usize) -> Error {
     Error::new(&BROKER_MESSAGE_TOO_LARGE).with_context(
         ErrorContext::new()
@@ -161,6 +178,7 @@ pub(crate) fn message_too_large(actual: usize, limit: usize) -> Error {
     )
 }
 
+#[track_caller]
 pub(crate) fn serialization_failed(
     operation: &'static str,
     format: &'static str,
@@ -174,6 +192,7 @@ pub(crate) fn serialization_failed(
     )
 }
 
+#[track_caller]
 pub(crate) fn serialization_invalid(operation: &'static str, format: &'static str) -> Error {
     Error::new(&CORE_SERIALIZATION_FAILED).with_context(
         ErrorContext::new()
@@ -183,6 +202,7 @@ pub(crate) fn serialization_invalid(operation: &'static str, format: &'static st
     )
 }
 
+#[track_caller]
 pub(crate) fn io_failed(operation: &'static str, source: impl StdError + Send + Sync + 'static) -> Error {
     Error::caused_by(&CORE_IO_FAILED, source).with_context(
         ErrorContext::new()

@@ -74,9 +74,7 @@ where
             .decode_command_custom_header::<PopLiteMessageRequestHeader>()
         {
             Ok(header) => header,
-            Err(_) => {
-                return self.invalid_reply(request.original_identity().original_opaque());
-            }
+            Err(error) => return Err(crate::broker_error::invalid_argument_source(error)),
         };
         if let Some((code, remark)) = self.pre_check(&request_header) {
             return command_outcome(self.response_with_code(request.command(), code, remark));

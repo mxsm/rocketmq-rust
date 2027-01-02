@@ -105,18 +105,12 @@ impl<MS: BrokerStorePort> ClientManageProcessor<MS> {
         &self,
         request: &mut RemotingRequest,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
-        let original_opaque = request.original_identity().original_opaque();
         let session_id = request.session().id();
         let remote_address = trusted_remote_address(request)?;
         let result = self
             .process_session_command(session_id, remote_address, request.command_mut())
             .await;
-        immediate_outcome_from_command_result(
-            &self.command_factory,
-            result,
-            original_opaque,
-            "client manager returned no response",
-        )
+        immediate_outcome_from_command_result(result, "client manager returned no response")
     }
 }
 

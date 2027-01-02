@@ -14,7 +14,6 @@
 
 use std::sync::Arc;
 
-use rocketmq_error::SharedError;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::body::acl_info::AclInfo;
@@ -58,27 +57,11 @@ impl UpdateAclRequestHandler {
                     .set_remark("Request body is empty"),
             ));
         };
-        let acl_info = match AclInfo::decode(body) {
-            Ok(acl_info) => acl_info,
-            Err(error) => {
-                return Ok(Some(map_error_response(
-                    response,
-                    super::auth_admin_body_decode_error("decode acl body", error),
-                )));
-            }
-        };
-        let acl = match AclConverter::convert_acl_info(&acl_info, request_header.subject.as_str()) {
-            Ok(acl) => acl,
-            Err(error) => return Ok(Some(map_error_response(response, error))),
-        };
+        let acl_info =
+            AclInfo::decode(body).map_err(|error| super::auth_admin_body_decode_error("decode acl body", error))?;
+        let acl = AclConverter::convert_acl_info(&acl_info, request_header.subject.as_str())?;
 
-        match self.auth_admin_service.update_acl(acl).await {
-            Ok(()) => Ok(Some(RemotingCommand::create_success_response_command())),
-            Err(error) => Ok(Some(map_error_response(response, error))),
-        }
+        self.auth_admin_service.update_acl(acl).await?;
+        Ok(Some(RemotingCommand::create_success_response_command()))
     }
-}
-
-fn map_error_response(response: RemotingCommand, error: SharedError) -> RemotingCommand {
-    super::map_auth_admin_error_response(response, error)
 }

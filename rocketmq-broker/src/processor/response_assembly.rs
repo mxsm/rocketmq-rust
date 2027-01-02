@@ -21,17 +21,13 @@ use std::sync::Arc;
 
 use crate::broker_error::BrokerResult as Result;
 use bytes::Bytes;
-use rocketmq_error::PublicErrorView;
 use rocketmq_error::SharedError;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
-use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_store::FileRangeTransferHandle;
 use rocketmq_store::SelectMappedBufferResult;
-use rocketmq_transport::api::error_response;
 use rocketmq_transport::api::FileRegion;
 use rocketmq_transport::api::FileRegionLease;
 use rocketmq_transport::api::FileRegionSequence;
-use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingResponse;
 use rocketmq_transport::api::ResponseAction;
 use rocketmq_transport::api::TransportContractViolation;
@@ -151,29 +147,15 @@ impl BrokerResponseParts {
     }
 }
 
-/// Converts an ordinary Broker leaf result into its immediate outcome while preserving the
-/// Broker-owned wire factory for typed request-header failures.
+/// Converts an ordinary Broker leaf result into its immediate outcome. The dispatcher answers the
+/// errors, so that each failed request is logged once.
 pub(crate) fn immediate_outcome_from_command_result(
-    command_factory: &RemotingCommandFactory,
     result: Result<Option<RemotingCommand>>,
-    original_opaque: i32,
     missing_response: &'static str,
 ) -> Result<ResponseAction> {
     let command = match result {
         Ok(Some(command)) => command,
         Ok(None) => return Err(crate::broker_error::invariant_violated(missing_response)),
-        Err(error) if error.descriptor() == &rocketmq_error::PROTOCOL_HEADER_INVALID => {
-            let context = error.context();
-            let view = PublicErrorView::try_new(error.descriptor(), context)
-                .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-            error_response(
-                view,
-                RemotingErrorTarget::Reply {
-                    factory: command_factory,
-                    opaque: original_opaque,
-                },
-            )
-        }
         Err(error) => return Err(error),
     };
     BrokerResponseParts::from_command(command)?.into_response_action()

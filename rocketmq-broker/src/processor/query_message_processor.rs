@@ -239,31 +239,13 @@ where
             Some(_) => RemotingAuthContext::from_request(request).ok(),
             None => None,
         };
-        match self
-            .process_command(
-                request.command_mut(),
-                auth_context.as_ref(),
-                original.original_code(),
-                original.original_opaque(),
-            )
-            .await
-        {
-            Ok(outcome) => Ok(outcome),
-            Err(error) if error.descriptor() == &rocketmq_error::PROTOCOL_HEADER_INVALID => {
-                let context = error.context();
-                let view = PublicErrorView::try_new(error.descriptor(), context)
-                    .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-                BrokerResponseParts::from_command(remoting_error_response(
-                    view,
-                    RemotingErrorTarget::Reply {
-                        factory: &self.command_factory,
-                        opaque: original.original_opaque(),
-                    },
-                ))?
-                .into_response_action()
-            }
-            Err(error) => Err(error),
-        }
+        self.process_command(
+            request.command_mut(),
+            auth_context.as_ref(),
+            original.original_code(),
+            original.original_opaque(),
+        )
+        .await
     }
 }
 

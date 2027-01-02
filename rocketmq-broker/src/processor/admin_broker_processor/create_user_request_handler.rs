@@ -15,7 +15,6 @@
 use std::sync::Arc;
 
 use rocketmq_auth::UserType;
-use rocketmq_error::SharedError;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::body::user_info::UserInfo;
@@ -60,15 +59,8 @@ impl CreateUserRequestHandler {
             ));
         };
 
-        let mut user_info: UserInfo = match UserInfo::decode(body) {
-            Ok(user_info) => user_info,
-            Err(error) => {
-                return Ok(Some(map_error_response(
-                    response,
-                    super::auth_admin_body_decode_error("decode user body", error),
-                )));
-            }
-        };
+        let mut user_info: UserInfo =
+            UserInfo::decode(body).map_err(|error| super::auth_admin_body_decode_error("decode user body", error))?;
         user_info.username = Some(request_header.username);
         let user = UserConverter::convert_user(&user_info);
 
@@ -80,10 +72,8 @@ impl CreateUserRequestHandler {
             ));
         }
 
-        match self.auth_admin_service.create_user(user).await {
-            Ok(()) => Ok(Some(RemotingCommand::create_success_response_command())),
-            Err(error) => Ok(Some(map_error_response(response, error))),
-        }
+        self.auth_admin_service.create_user(user).await?;
+        Ok(Some(RemotingCommand::create_success_response_command()))
     }
 
     async fn is_not_super_user_login(&self, request: &RemotingCommand) -> crate::broker_error::BrokerResult<bool> {
@@ -93,8 +83,4 @@ impl CreateUserRequestHandler {
 
         Ok(!self.auth_admin_service.is_super_user(access_key.as_str()).await?)
     }
-}
-
-fn map_error_response(response: RemotingCommand, error: SharedError) -> RemotingCommand {
-    super::map_auth_admin_error_response(response, error)
 }

@@ -120,39 +120,23 @@ fn command_conversion_extracts_the_body_before_response_validation() {
 }
 
 #[test]
-fn immediate_leaf_mapper_turns_only_typed_header_failures_into_replies() {
-    let header_error = crate::broker_error::request_header_error("malformed leaf header");
-    let expected_response_code = header_error.descriptor().projection().remoting().code.as_i32();
-    let outcome = immediate_outcome_from_command_result(
-        &rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory(),
-        Err(header_error),
-        9845,
-        "ordinary leaf returned no response",
-    )
-    .expect("typed request-header failures should become a Broker reply");
-    let ResponseAction::Reply(response) = outcome else {
-        panic!("ordinary leaf error mapping must produce one reply")
-    };
-    assert_eq!(response.response_code(), expected_response_code);
-
-    let non_header = crate::broker_error::invalid_argument("business failure");
-    let result = immediate_outcome_from_command_result(
-        &rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory(),
-        Err(non_header),
-        9845,
-        "ordinary leaf returned no response",
-    );
-    assert!(result.is_err(), "non-header errors remain visible to the dispatcher");
+fn immediate_leaf_mapper_leaves_failures_to_the_dispatcher() {
+    for error in [
+        crate::broker_error::request_header_error("malformed leaf header"),
+        crate::broker_error::invalid_argument("business failure"),
+    ] {
+        let descriptor = error.descriptor();
+        let result = immediate_outcome_from_command_result(Err(error), "ordinary leaf returned no response");
+        let Err(returned) = result else {
+            panic!("the dispatcher answers and logs a failure")
+        };
+        assert_eq!(returned.descriptor(), descriptor);
+    }
 }
 
 #[test]
 fn immediate_leaf_mapper_rejects_missing_response_semantics() {
-    let result = immediate_outcome_from_command_result(
-        &rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory(),
-        Ok(None),
-        9845,
-        "ordinary leaf returned no response",
-    );
+    let result = immediate_outcome_from_command_result(Ok(None), "ordinary leaf returned no response");
 
     assert!(result.is_err());
 }

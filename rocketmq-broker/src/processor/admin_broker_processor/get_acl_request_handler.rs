@@ -14,7 +14,6 @@
 
 use std::sync::Arc;
 
-use rocketmq_error::SharedError;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::header::get_acl_request_header::GetAclRequestHeader;
@@ -49,18 +48,13 @@ impl GetAclRequestHandler {
             ));
         }
 
-        match self.auth_admin_service.get_acl(request_header.subject.as_str()).await {
-            Ok(Some(acl_info)) => Ok(Some(
+        match self.auth_admin_service.get_acl(request_header.subject.as_str()).await? {
+            Some(acl_info) => Ok(Some(
                 RemotingCommand::create_success_response_command().set_body(acl_info.encode()?),
             )),
-            Ok(None) => Ok(Some(RemotingCommand::create_success_response_command())),
-            Err(error) => Ok(Some(map_error_response(response, error))),
+            None => Ok(Some(RemotingCommand::create_success_response_command())),
         }
     }
-}
-
-fn map_error_response(response: RemotingCommand, error: SharedError) -> RemotingCommand {
-    super::map_auth_admin_error_response(response, error)
 }
 
 #[cfg(test)]
@@ -111,6 +105,13 @@ mod tests {
             .expect("time should move forward")
             .as_millis();
         std::env::temp_dir().join(format!("rocketmq-rust-admin-acl-{label}-{millis}"))
+    }
+
+    fn failure_code(request: RequestCode, error: &rocketmq_error::SharedError) -> ResponseCode {
+        let request = rocketmq_transport::api::RequestSummary::new(request.to_i32(), None, false);
+        ResponseCode::from(
+            crate::processor::admin_broker_processor::replicated_change_failure_response(request, error).code(),
+        )
     }
 
     async fn new_test_runtime(label: &str) -> BrokerRuntime {
@@ -282,13 +283,13 @@ mod tests {
         )
         .set_body(b"{not-json".to_vec());
         create_user_request.make_custom_header_to_net();
-        let create_user_response = create_user_handler
+        let error = create_user_handler
             .create_user(RequestCode::AuthCreateUser, &mut create_user_request)
             .await
-            .expect("malformed user body should return a response")
-            .expect("malformed user body should return a response");
+            .err()
+            .expect("a malformed body must fail");
         assert_eq!(
-            ResponseCode::from(create_user_response.code()),
+            failure_code(RequestCode::AuthCreateUser, &error),
             ResponseCode::InvalidParameter
         );
 
@@ -300,13 +301,13 @@ mod tests {
         )
         .set_body(b"{not-json".to_vec());
         update_user_request.make_custom_header_to_net();
-        let update_user_response = update_user_handler
+        let error = update_user_handler
             .update_user(RequestCode::AuthUpdateUser, &mut update_user_request)
             .await
-            .expect("malformed update user body should return a response")
-            .expect("malformed update user body should return a response");
+            .err()
+            .expect("a malformed body must fail");
         assert_eq!(
-            ResponseCode::from(update_user_response.code()),
+            failure_code(RequestCode::AuthUpdateUser, &error),
             ResponseCode::InvalidParameter
         );
 
@@ -318,13 +319,13 @@ mod tests {
         )
         .set_body(b"{not-json".to_vec());
         create_acl_request.make_custom_header_to_net();
-        let create_acl_response = create_acl_handler
+        let error = create_acl_handler
             .create_acl(RequestCode::AuthCreateAcl, &mut create_acl_request)
             .await
-            .expect("malformed acl body should return a response")
-            .expect("malformed acl body should return a response");
+            .err()
+            .expect("a malformed body must fail");
         assert_eq!(
-            ResponseCode::from(create_acl_response.code()),
+            failure_code(RequestCode::AuthCreateAcl, &error),
             ResponseCode::InvalidParameter
         );
 
@@ -336,13 +337,13 @@ mod tests {
         )
         .set_body(b"{not-json".to_vec());
         update_acl_request.make_custom_header_to_net();
-        let update_acl_response = update_acl_handler
+        let error = update_acl_handler
             .update_acl(RequestCode::AuthUpdateAcl, &mut update_acl_request)
             .await
-            .expect("malformed update acl body should return a response")
-            .expect("malformed update acl body should return a response");
+            .err()
+            .expect("a malformed body must fail");
         assert_eq!(
-            ResponseCode::from(update_acl_response.code()),
+            failure_code(RequestCode::AuthUpdateAcl, &error),
             ResponseCode::InvalidParameter
         );
 

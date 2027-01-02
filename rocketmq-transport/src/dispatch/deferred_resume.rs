@@ -644,6 +644,7 @@ where
         marker,
         ..
     } = parts;
+    let request = responder.request_summary();
     let mut responder = Some(responder);
     let mut marker = Some(marker);
     if let Some(stop) = stop_view.current_before_resume() {
@@ -718,11 +719,9 @@ where
             result
         }
         ResumeHandlerCompletion::Completed(Err(error)) => {
-            let context = error.context();
-            let view = rocketmq_error::PublicErrorView::try_new(error.descriptor(), context)
-                .unwrap_or_else(|_| rocketmq_error::PublicErrorView::descriptor_only(error.descriptor()));
-            let command = crate::error_response::error_response(
-                view,
+            let command = crate::failed_request::failed_request_response(
+                request,
+                &error,
                 crate::error_response::RemotingErrorTarget::Fresh(
                     &rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory(),
                 ),

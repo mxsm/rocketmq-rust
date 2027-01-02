@@ -927,16 +927,9 @@ where
         use crate::long_polling::pull_deferred::PullDeferredRegisterError;
 
         match error {
-            PullDeferredRegisterError::RegistryIdentityExhausted => {
-                BrokerResponseParts::command(remoting_error_response(
-                    PublicErrorView::descriptor_only(&rocketmq_error::CORE_INTERNAL_FAILURE),
-                    RemotingErrorTarget::Reply {
-                        factory: &self.context.command_factory,
-                        opaque,
-                    },
-                ))?
-                .into_response_action()
-            }
+            PullDeferredRegisterError::RegistryIdentityExhausted => Err(crate::broker_error::invariant_violated(
+                "the identities of deferred Pull requests are used up",
+            )),
             PullDeferredRegisterError::RegistryContract(violation) => Err(crate::broker_error::internal(
                 "register deferred Pull request",
                 violation,

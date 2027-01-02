@@ -93,15 +93,9 @@ impl<MS: BrokerStorePort> ConsumerManageProcessor<MS> {
         &self,
         request: &mut RemotingRequest,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
-        let original_opaque = request.original_identity().original_opaque();
         let request_source = trusted_request_source(request)?;
         let result = self.process_command(request_source, request.command_mut()).await;
-        immediate_outcome_from_command_result(
-            &self.command_factory,
-            result,
-            original_opaque,
-            "consumer manager returned no response",
-        )
+        immediate_outcome_from_command_result(result, "consumer manager returned no response")
     }
 }
 

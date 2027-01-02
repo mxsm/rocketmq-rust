@@ -14,7 +14,6 @@
 
 use std::sync::Arc;
 
-use rocketmq_error::SharedError;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::protocol::header::list_acl_request_header::ListAclRequestHeader;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
@@ -38,26 +37,20 @@ impl ListAclRequestHandler {
         request: &mut RemotingCommand,
     ) -> crate::broker_error::BrokerResult<Option<RemotingCommand>> {
         let request_header = request.decode_command_custom_header::<ListAclRequestHeader>()?;
-        let response = RemotingCommand::create_java_default_error_response_command();
 
-        match self
+        let acls = self
             .auth_admin_service
             .list_acls(
                 non_empty(request_header.subject_filter.as_str()),
                 non_empty(request_header.resource_filter.as_str()),
             )
-            .await
-        {
-            Ok(acls) => {
-                let success = RemotingCommand::create_success_response_command();
-                Ok(Some(if acls.is_empty() {
-                    success
-                } else {
-                    success.set_body(acls.encode()?)
-                }))
-            }
-            Err(error) => Ok(Some(map_error_response(response, error))),
-        }
+            .await?;
+        let success = RemotingCommand::create_success_response_command();
+        Ok(Some(if acls.is_empty() {
+            success
+        } else {
+            success.set_body(acls.encode()?)
+        }))
     }
 }
 
@@ -67,8 +60,4 @@ fn non_empty(value: &str) -> Option<&str> {
     } else {
         Some(value)
     }
-}
-
-fn map_error_response(response: RemotingCommand, error: SharedError) -> RemotingCommand {
-    super::map_auth_admin_error_response(response, error)
 }

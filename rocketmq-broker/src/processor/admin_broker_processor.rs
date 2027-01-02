@@ -41,27 +41,26 @@ use crate::processor::admin_broker_processor::update_broker_ha_handler::UpdateBr
 use crate::processor::admin_broker_processor::update_cold_data_flow_ctr_group_config::UpdateColdDataFlowCtrGroupConfigRequestHandler;
 use crate::processor::admin_broker_processor::update_global_white_addrs_config_request_handler::UpdateGlobalWhiteAddrsConfigRequestHandler;
 use crate::processor::admin_broker_processor::update_user_request_handler::UpdateUserRequestHandler;
-use rocketmq_error::PublicErrorView;
+use rocketmq_error::Error;
 use rocketmq_error::SharedError;
-use rocketmq_error::PROTOCOL_REQUEST_UNSUPPORTED;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::protocol::auth_write_scope::{AuthWriteScope, AUTH_WRITE_SCOPE, DIRECT_ONLY, LOCAL_ONLY};
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_store::BrokerAdminStore;
-use rocketmq_transport::api::error_response;
+use rocketmq_transport::api::failed_request_response;
 use rocketmq_transport::api::EmbeddedCaller;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestOrigin;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::RequestSummary;
 use rocketmq_transport::api::ResponseAction;
 use rocketmq_transport::api::SessionView;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tracing::warn;
 
 use crate::processor::response_assembly::immediate_outcome_from_command_result;
 
@@ -134,25 +133,19 @@ impl<MS: BrokerAdminStore> AdminBrokerProcessor<MS> {
     where
         MS: 'static,
     {
-        let original_opaque = request.original_identity().original_opaque();
         let metadata = AdminRequestMetadata::try_from_request(request)?;
         let request_code = RequestCode::from(request.original_identity().original_code());
+        let summary = RequestSummary::from(&*request);
         let operation = self.process_request_inner(&metadata, request_code, request.command_mut());
-        let result = match self.auth_admin_service.sync.as_ref() {
-            Some(sync) if replicates_topic_change(request_code) => match sync.mutate_topic(Box::pin(operation)).await {
-                Err(error) if error.descriptor() == &rocketmq_error::CORE_OPERATION_TIMED_OUT => Ok(Some(
-                    map_auth_admin_error_response(RemotingCommand::create_java_default_error_response_command(), error),
-                )),
-                other => other,
-            },
-            _ => operation.await,
+        let (result, replicated) = match self.auth_admin_service.sync.as_ref() {
+            Some(sync) if replicates_topic_change(request_code) => (sync.mutate_topic(Box::pin(operation)).await, true),
+            _ => (operation.await, is_auth_admin_request(request_code)),
         };
-        immediate_outcome_from_command_result(
-            &self.command_factory,
-            result,
-            original_opaque,
-            "Admin Broker processor returned no response",
-        )
+        let result = match result {
+            Err(error) if replicated => Ok(Some(replicated_change_failure_response(summary, &error))),
+            result => result,
+        };
+        immediate_outcome_from_command_result(result, "Admin Broker processor returned no response")
     }
 }
 
@@ -679,7 +672,7 @@ impl<MS: BrokerAdminStore> AdminBrokerProcessor<MS> {
             }
             RequestCode::UpdateAndCreateAclConfig
             | RequestCode::DeleteAclConfig
-            | RequestCode::GetBrokerClusterAclInfo => Ok(get_legacy_acl_cmd_response(request_code)),
+            | RequestCode::GetBrokerClusterAclInfo => Err(crate::broker_error::request_unsupported()),
             RequestCode::UpdateGlobalWhiteAddrsConfig => {
                 self.update_global_white_addrs_config_request_handler
                     .update_global_white_addrs_config(request_code, request)
@@ -758,7 +751,7 @@ impl<MS: BrokerAdminStore> AdminBrokerProcessor<MS> {
                     .switch_timer_engine(request_code, request)
                     .await
             }
-            _ => Ok(get_unknown_cmd_response(request_code)),
+            _ => Err(crate::broker_error::request_unsupported()),
         }
     }
 }
@@ -773,6 +766,18 @@ pub(crate) fn is_auth_write(code: RequestCode) -> bool {
             | RequestCode::AuthUpdateAcl
             | RequestCode::AuthDeleteAcl
     )
+}
+
+fn is_auth_admin_request(code: RequestCode) -> bool {
+    is_auth_write(code)
+        || matches!(
+            code,
+            RequestCode::AuthGetUser
+                | RequestCode::AuthListUsers
+                | RequestCode::AuthGetAcl
+                | RequestCode::AuthListAcl
+                | RequestCode::UpdateGlobalWhiteAddrsConfig
+        )
 }
 
 // Direct and replica-relayed commands must execute the same header, body and Super-user checks.
@@ -813,32 +818,6 @@ pub(crate) async fn process_auth_write(
     Ok(result)
 }
 
-fn get_unknown_cmd_response(request_code: RequestCode) -> Option<RemotingCommand> {
-    warn!(
-        "request type {:?}-{} not supported",
-        request_code,
-        request_code.to_i32()
-    );
-    let command_factory = application_remoting_command_factory();
-    Some(error_response(
-        PublicErrorView::descriptor_only(&PROTOCOL_REQUEST_UNSUPPORTED),
-        RemotingErrorTarget::Fresh(&command_factory),
-    ))
-}
-
-fn get_legacy_acl_cmd_response(request_code: RequestCode) -> Option<RemotingCommand> {
-    warn!(
-        "legacy acl request type {:?}-{} is deprecated",
-        request_code,
-        request_code.to_i32()
-    );
-    let command_factory = application_remoting_command_factory();
-    Some(error_response(
-        PublicErrorView::descriptor_only(&PROTOCOL_REQUEST_UNSUPPORTED),
-        RemotingErrorTarget::Fresh(&command_factory),
-    ))
-}
-
 fn replicates_topic_change(code: RequestCode) -> bool {
     matches!(
         code,
@@ -852,12 +831,15 @@ fn replicates_topic_change(code: RequestCode) -> bool {
     )
 }
 
-fn map_auth_admin_error_response(response: RemotingCommand, error: SharedError) -> RemotingCommand {
-    let view = PublicErrorView::try_new(error.descriptor(), error.context())
-        .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-    let mut response = error_response(view, RemotingErrorTarget::Existing(response));
-    // A timed-out auth operation may already have persisted on the master. Generic
-    // SystemBusy would classify it as a definitive failure in the Admin client.
+/// Answers a user, ACL or topic request that failed and logs the cause.
+pub(crate) fn replicated_change_failure_response(request: RequestSummary, error: &Error) -> RemotingCommand {
+    let mut response = failed_request_response(
+        request,
+        error,
+        RemotingErrorTarget::Fresh(&application_remoting_command_factory()),
+    );
+    // A timed-out operation may already have persisted on the master. Generic SystemBusy would
+    // classify it as a definitive failure in the Admin client.
     if error.descriptor() == &rocketmq_error::CORE_OPERATION_TIMED_OUT {
         response.set_code_mut(rocketmq_protocol::code::response_code::ResponseCode::RpcTimeOut.to_i32());
     }
@@ -872,19 +854,17 @@ fn auth_admin_body_decode_error(operation: &'static str, error: rocketmq_error::
 mod tests {
     use std::net::SocketAddr;
 
-    use super::get_legacy_acl_cmd_response;
-    use super::map_auth_admin_error_response;
+    use super::replicated_change_failure_response;
     use super::trusted_admin_metadata;
     use super::AdminOriginFact;
     use super::AdminRequestCaller;
     use super::AdminSessionFact;
-    use bytes::Bytes;
     use rocketmq_auth::AuthFailureKind;
     use rocketmq_auth::AuthOperation;
     use rocketmq_auth::AuthServiceError;
     use rocketmq_protocol::code::request_code::RequestCode;
     use rocketmq_protocol::code::response_code::ResponseCode;
-    use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
+    use rocketmq_transport::api::RequestSummary;
 
     #[test]
     fn admin_write_fences_only_topic_configuration_mutations() {
@@ -981,39 +961,23 @@ mod tests {
         }
     }
 
-    #[test]
-    fn legacy_acl_responses_are_explicitly_deprecated() {
-        let response = get_legacy_acl_cmd_response(RequestCode::UpdateAndCreateAclConfig)
-            .expect("legacy acl response should exist");
-
-        assert_eq!(
-            ResponseCode::from(response.code()),
-            ResponseCode::RequestCodeNotSupported
-        );
-        assert_eq!(
-            response.remark().map(|remark| remark.as_str()),
-            Some("Protocol request is unsupported")
-        );
+    fn failure(error: rocketmq_error::SharedError) -> rocketmq_protocol::protocol::remoting_command::RemotingCommand {
+        let request = RequestSummary::new(RequestCode::AuthUpdateUser.to_i32(), None, false);
+        replicated_change_failure_response(request, &error)
     }
 
     #[test]
     fn auth_replication_timeout_retains_the_uncertain_outcome_on_the_wire() {
-        let response = map_auth_admin_error_response(
-            RemotingCommand::create_java_default_error_response_command(),
-            crate::broker_error::timeout("auth_replication", 2000),
-        );
+        let response = failure(crate::broker_error::timeout("auth_replication", 2000));
         assert_eq!(ResponseCode::from(response.code()), ResponseCode::RpcTimeOut);
     }
 
     #[test]
     fn auth_admin_error_response_maps_auth_and_config_errors_consistently() {
-        let response = map_auth_admin_error_response(
-            RemotingCommand::create_java_default_error_response_command(),
-            crate::broker_error::auth_service_error(AuthServiceError::new(
-                AuthOperation::ManageMetadata,
-                AuthFailureKind::NotFound,
-            )),
-        );
+        let response = failure(crate::broker_error::auth_service_error(AuthServiceError::new(
+            AuthOperation::ManageMetadata,
+            AuthFailureKind::NotFound,
+        )));
         assert_eq!(ResponseCode::from(response.code()), ResponseCode::UserNotExist);
         assert_eq!(
             response.remark().map(|remark| remark.as_str()),
@@ -1021,53 +985,32 @@ mod tests {
         );
         assert!(!response.remark().is_some_and(|remark| remark.contains("alice")));
 
-        let mut existing = RemotingCommand::create_java_default_error_response_command()
-            .set_opaque(704)
-            .set_version(321)
-            .set_flag(0x24)
-            .set_body(Bytes::from_static(b"preserved-body"));
-        existing.add_ext_field("preserved-key", "preserved-value");
-        let response =
-            map_auth_admin_error_response(existing, crate::broker_error::authentication_failed("bad credentials"));
+        let response = failure(crate::broker_error::authentication_failed("bad credentials"));
         assert_eq!(ResponseCode::from(response.code()), ResponseCode::NoPermission);
         assert_eq!(
             response.remark().map(|remark| remark.as_str()),
             Some("Authentication credentials are invalid")
         );
-        assert_eq!(response.opaque(), 704);
-        assert_eq!(response.version(), 321);
-        assert_eq!(response.flag(), 0x24);
-        assert_eq!(response.body(), Some(&Bytes::from_static(b"preserved-body")));
-        assert_eq!(
-            response
-                .ext_fields()
-                .and_then(|fields| fields.get("preserved-key"))
-                .map(|value| value.as_str()),
-            Some("preserved-value")
-        );
 
-        let response = map_auth_admin_error_response(
-            RemotingCommand::create_java_default_error_response_command(),
-            crate::broker_error::configuration_invalid("auth.authorization"),
-        );
+        let response = failure(crate::broker_error::configuration_invalid("auth.authorization"));
         assert_eq!(ResponseCode::from(response.code()), ResponseCode::InvalidParameter);
 
-        let response = map_auth_admin_error_response(
-            RemotingCommand::create_java_default_error_response_command(),
-            crate::broker_error::auth_configuration_invalid("auth.authorization", "provider not ready"),
-        );
+        let response = failure(crate::broker_error::auth_configuration_invalid(
+            "auth.authorization",
+            "provider not ready",
+        ));
         assert_eq!(ResponseCode::from(response.code()), ResponseCode::InvalidParameter);
 
-        let response = map_auth_admin_error_response(
-            RemotingCommand::create_java_default_error_response_command(),
-            crate::broker_error::auth_reload_failed("conf/plain_acl.yml", "watcher task failed"),
-        );
+        let response = failure(crate::broker_error::auth_reload_failed(
+            "conf/plain_acl.yml",
+            "watcher task failed",
+        ));
         assert_eq!(ResponseCode::from(response.code()), ResponseCode::SystemError);
 
-        let response = map_auth_admin_error_response(
-            RemotingCommand::create_java_default_error_response_command(),
-            crate::broker_error::request_body_invalid("decode", "malformed auth admin body"),
-        );
+        let response = failure(crate::broker_error::request_body_invalid(
+            "decode",
+            "malformed auth admin body",
+        ));
         assert_eq!(ResponseCode::from(response.code()), ResponseCode::InvalidParameter);
     }
 }

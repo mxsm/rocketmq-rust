@@ -14,7 +14,6 @@
 
 use std::sync::Arc;
 
-use rocketmq_error::SharedError;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::header::update_global_white_addrs_config_request_header::UpdateGlobalWhiteAddrsConfigRequestHeader;
@@ -57,14 +56,10 @@ impl UpdateGlobalWhiteAddrsConfigRequestHandler {
             ));
         }
 
-        match self
-            .auth_admin_service
+        self.auth_admin_service
             .update_global_white_remote_addresses(global_white_addrs)
-            .await
-        {
-            Ok(_) => Ok(Some(RemotingCommand::create_success_response_command())),
-            Err(error) => Ok(Some(map_error_response(response, error))),
-        }
+            .await?;
+        Ok(Some(RemotingCommand::create_success_response_command()))
     }
 
     async fn is_not_super_user_login(&self, request: &RemotingCommand) -> crate::broker_error::BrokerResult<bool> {
@@ -83,10 +78,6 @@ fn parse_global_white_addrs(value: &str) -> Vec<String> {
         .filter(|address| !address.is_empty())
         .map(ToOwned::to_owned)
         .collect()
-}
-
-fn map_error_response(response: RemotingCommand, error: SharedError) -> RemotingCommand {
-    super::map_auth_admin_error_response(response, error)
 }
 
 #[cfg(test)]

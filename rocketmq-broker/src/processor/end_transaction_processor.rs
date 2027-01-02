@@ -201,9 +201,7 @@ where
             Err(error) => Err(error),
         };
         crate::processor::response_assembly::immediate_outcome_from_command_result(
-            &command_factory,
             result,
-            opaque,
             "EndTransactionProcessor command dispatch completed without a response",
         )
     }

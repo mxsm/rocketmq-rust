@@ -15,7 +15,6 @@
 use std::sync::Arc;
 
 use rocketmq_auth::UserType;
-use rocketmq_error::SharedError;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::header::delete_user_request_header::DeleteUserRequestHeader;
@@ -67,14 +66,10 @@ impl DeleteUserRequestHandler {
             ));
         }
 
-        match self
-            .auth_admin_service
+        self.auth_admin_service
             .delete_user(request_header.username.as_str())
-            .await
-        {
-            Ok(()) => Ok(Some(RemotingCommand::create_success_response_command())),
-            Err(error) => Ok(Some(map_error_response(response, error))),
-        }
+            .await?;
+        Ok(Some(RemotingCommand::create_success_response_command()))
     }
 
     async fn is_not_super_user_login(&self, request: &RemotingCommand) -> crate::broker_error::BrokerResult<bool> {
@@ -84,8 +79,4 @@ impl DeleteUserRequestHandler {
 
         Ok(!self.auth_admin_service.is_super_user(access_key.as_str()).await?)
     }
-}
-
-fn map_error_response(response: RemotingCommand, error: SharedError) -> RemotingCommand {
-    super::map_auth_admin_error_response(response, error)
 }

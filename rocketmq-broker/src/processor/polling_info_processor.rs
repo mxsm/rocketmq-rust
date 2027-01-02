@@ -118,14 +118,10 @@ impl PollingInfoProcessor {
         &self,
         request: &mut RemotingRequest,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
-        let original_opaque = request.original_identity().original_opaque();
-        let command_factory = self.command_factory;
         let peer_label = request_peer_label(request.origin());
         let result = self.process_command(&peer_label, request.command_mut()).await;
         crate::processor::response_assembly::immediate_outcome_from_command_result(
-            &command_factory,
             result,
-            original_opaque,
             "PollingInfoProcessor command dispatch completed without a response",
         )
     }

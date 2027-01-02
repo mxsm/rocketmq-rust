@@ -156,6 +156,12 @@ pub struct StoreError {
 }
 
 impl StoreError {
+    /// Returns the canonical error that this storage error wraps.
+    #[must_use]
+    pub const fn canonical(&self) -> &CanonicalError {
+        &self.error
+    }
+
     /// Creates a storage error with catalog-owned identity.
     ///
     /// Callers select one of the twelve `STORAGE_*` descriptors exported by

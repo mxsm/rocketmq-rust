@@ -208,3 +208,5 @@ pub use rocketmq_protocol::protocol::RemotingSerializable;
 
 pub use crate::error_response::error_response;
 pub use crate::error_response::RemotingErrorTarget;
+pub use crate::failed_request::failed_request_response;
+pub use crate::failed_request::RequestSummary;

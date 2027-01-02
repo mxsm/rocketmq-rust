@@ -323,7 +323,6 @@ impl RequestProcessor for MaintenanceRequestProcessor {
 
 impl MaintenanceRequestProcessor {
     pub(crate) async fn process_shared(&self, request: &mut RemotingRequest) -> Result<ResponseAction> {
-        let original_opaque = request.original_identity().original_opaque();
         let original_code = request.original_identity().original_code();
         let result = match self.authorize_request(request, original_code).await {
             Ok(grant) => self
@@ -332,12 +331,7 @@ impl MaintenanceRequestProcessor {
                 .map(Some),
             Err(error) => Err(error),
         };
-        immediate_outcome_from_command_result(
-            &self.command_factory,
-            result,
-            original_opaque,
-            "maintenance processor returned no response",
-        )
+        immediate_outcome_from_command_result(result, "maintenance processor returned no response")
     }
 }
 

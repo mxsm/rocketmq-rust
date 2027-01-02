@@ -717,16 +717,16 @@ impl DefaultRequestProcessor {
             return Ok(create_namesrv_config_success_response(&self.command_factory, None));
         }
 
-        let result = match self.name_server_runtime_handle.get_all_configs_format_string() {
-            Ok(content) => create_namesrv_config_success_response(&self.command_factory, Some(content.into_bytes())),
-            Err(source) => {
-                let error = crate::namesrv_error::io("encode-namesrv-configuration", std::io::Error::other(source));
-                let view = PublicErrorView::try_new(error.descriptor(), error.context())
-                    .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-                error_response(view, RemotingErrorTarget::Fresh(&self.command_factory))
-            }
-        };
-        Ok(result)
+        let content = self
+            .name_server_runtime_handle
+            .get_all_configs_format_string()
+            .map_err(|source| {
+                crate::namesrv_error::io("encode-namesrv-configuration", std::io::Error::other(source))
+            })?;
+        Ok(create_namesrv_config_success_response(
+            &self.command_factory,
+            Some(content.into_bytes()),
+        ))
     }
 }
 

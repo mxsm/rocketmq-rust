@@ -42,10 +42,12 @@ use rocketmq_store::StatsType;
 use rocketmq_store_api::MessageAppender;
 use rocketmq_store_api::StoreError;
 use rocketmq_transport::api::error_response as remoting_error_response;
+use rocketmq_transport::api::failed_request_response;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestControlView;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::RequestSummary;
 use rocketmq_transport::api::ResponseAction;
 use rocketmq_transport::api::ServerRequestCommand;
 use rocketmq_transport::api::ServerRequestResult;
@@ -308,32 +310,15 @@ where
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let original = request.original_identity();
         let inbound_peer = crate::processor::born_host::trusted_born_host(request.origin())?;
-        let result = self
-            .process_request(
-                inbound_peer,
-                request.control().clone(),
-                original.original_code(),
-                original.original_opaque(),
-                request.command_mut(),
-            )
-            .await;
-        match result {
-            Ok(outcome) => Ok(outcome),
-            Err(error) if error.descriptor() == &rocketmq_error::PROTOCOL_HEADER_INVALID => {
-                let context = error.context();
-                let view = PublicErrorView::try_new(error.descriptor(), context)
-                    .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-                BrokerResponseParts::from_command(remoting_error_response(
-                    view,
-                    RemotingErrorTarget::Reply {
-                        factory: &self.inner.context.command_factory,
-                        opaque: original.original_opaque(),
-                    },
-                ))?
-                .into_response_action()
-            }
-            Err(error) => Err(error),
-        }
+        let summary = RequestSummary::from(&*request);
+        self.process_request(
+            inbound_peer,
+            request.control().clone(),
+            summary,
+            original.original_opaque(),
+            request.command_mut(),
+        )
+        .await
     }
 }
 
@@ -362,15 +347,15 @@ where
         &self,
         inbound_peer: SocketAddr,
         control: RequestControlView,
-        original_code: i32,
+        summary: RequestSummary,
         original_opaque: i32,
         request: &mut RemotingCommand,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
-        let request_code = RequestCode::from(original_code);
+        let request_code = RequestCode::from(summary.code());
         debug!("ReplyMessageProcessor received request code: {:?}", request_code);
         match request_code {
             RequestCode::SendReplyMessage | RequestCode::SendReplyMessageV2 => {
-                self.process_reply_message(inbound_peer, control, original_opaque, request)
+                self.process_reply_message(inbound_peer, control, summary, original_opaque, request)
                     .await
             }
             _ => BrokerResponseParts::from_command(remoting_error_response(
@@ -388,6 +373,7 @@ where
         &self,
         inbound_peer: SocketAddr,
         control: RequestControlView,
+        summary: RequestSummary,
         original_opaque: i32,
         request: &mut RemotingCommand,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
@@ -533,10 +519,7 @@ where
                 (response, StoreHookCompletion::BeforeReply)
             }
             Err(error) => {
-                let view = error
-                    .public_view()
-                    .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-                response = remoting_error_response(view, RemotingErrorTarget::Existing(response));
+                response = failed_request_response(summary, error.canonical(), RemotingErrorTarget::Existing(response));
                 processor
                     .inner
                     .execute_send_message_hook_after(Some(&mut response), &mut send_message_context);

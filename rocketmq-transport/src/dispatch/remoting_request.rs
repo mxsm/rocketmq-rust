@@ -31,6 +31,7 @@ use super::RequestMeta;
 use super::RequestOrigin;
 use super::ResponseAction;
 use crate::contract::TransportContractViolation;
+use crate::failed_request::client_address;
 use crate::session_view::SessionView;
 
 mod builder;
@@ -183,7 +184,12 @@ impl RemotingRequest {
     /// Returns a source-free outcome for one-way, unsupported transport,
     /// duplicate-take, or completed-outcome state.
     pub fn take_deferred_responder(&mut self) -> DeferredResponderTakeResult {
-        self.inline_response.take_deferred_responder(self.original)
+        match self.inline_response.take_deferred_responder(self.original) {
+            DeferredResponderTakeResult::Taken(responder) => {
+                DeferredResponderTakeResult::Taken(responder.with_peer(client_address(&self.origin)))
+            }
+            other => other,
+        }
     }
 
     /// Returns the owned command as it currently stands.

@@ -7815,6 +7815,24 @@
         },
         {
           "category": "stable",
+          "declaration": "pub use crate::failed_request::RequestSummary",
+          "identity": "rocketmq-transport/src/public_api.rs:pub use crate::failed_request::RequestSummary",
+          "owner": "transport",
+          "path": "rocketmq-transport/src/public_api.rs",
+          "rationale": "request facts that the log line of a failed request shows",
+          "removal_condition": "retain while server boundaries answer failed requests themselves"
+        },
+        {
+          "category": "stable",
+          "declaration": "pub use crate::failed_request::failed_request_response",
+          "identity": "rocketmq-transport/src/public_api.rs:pub use crate::failed_request::failed_request_response",
+          "owner": "transport",
+          "path": "rocketmq-transport/src/public_api.rs",
+          "rationale": "answers a failed request and logs its cause exactly once",
+          "removal_condition": "retain while server boundaries answer failed requests themselves"
+        },
+        {
+          "category": "stable",
           "declaration": "pub use crate::file_region::FileRegion",
           "identity": "rocketmq-transport/src/public_api.rs:pub use crate::file_region::FileRegion",
           "owner": "transport",
@@ -8462,7 +8480,7 @@
           "removal_condition": "retain while the stable entry point remains supported"
         }
       ],
-      "maximum_exports": 196
+      "maximum_exports": 198
     }
   },
   "policy": "Every deliberate export is classified; additions and count growth fail closed.",

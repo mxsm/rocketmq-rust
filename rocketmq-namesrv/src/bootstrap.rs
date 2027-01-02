@@ -2868,9 +2868,9 @@ mod tests {
             harness.channel().remote_address().ip().to_string(),
             harness.channel().channel_id().to_owned(),
         );
-        let original_code = request.code();
+        let summary = rocketmq_transport::api::RequestSummary::new(request.code(), None, false);
         processor
-            .process_command(Some(&auth_context), original_code, request, broker_session)
+            .process_command(Some(&auth_context), summary, request, broker_session)
             .await
             .expect("request processing should succeed")
             .expect("processor should always return a response")

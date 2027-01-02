@@ -16,7 +16,6 @@
 
 use std::time::Duration;
 
-use rocketmq_error::PublicErrorView;
 use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory;
 
 use crate::contract::TransportContractViolation;
@@ -32,6 +31,9 @@ use crate::dispatch::ResponseAction;
 use crate::dispatch::ResponseBodyKind;
 use crate::dispatch::ResponseCompletionResult;
 use crate::dispatch::ResponseOperationalFailure;
+use crate::error_response::RemotingErrorTarget;
+use crate::failed_request::failed_request_response;
+use crate::failed_request::RequestSummary;
 use crate::request_ordering::RequestOrdering;
 use crate::runtime::processor::RejectRequestDecision;
 use crate::runtime::processor::RequestProcessor;
@@ -76,12 +78,10 @@ where
         match processed {
             Ok(Ok(handler_action)) => Ok(InternalProcessorCandidate::success(handler_action)),
             Ok(Err(error)) => {
-                let context = error.context();
-                let view = PublicErrorView::try_new(error.descriptor(), context)
-                    .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-                let command = crate::error_response::error_response(
-                    view,
-                    crate::error_response::RemotingErrorTarget::Fresh(&application_remoting_command_factory()),
+                let command = failed_request_response(
+                    RequestSummary::from(&*request),
+                    &error,
+                    RemotingErrorTarget::Fresh(&application_remoting_command_factory()),
                 );
                 Ok(InternalProcessorCandidate::failure(
                     ResponseAction::Reply(RemotingResponse::command(command)?),
