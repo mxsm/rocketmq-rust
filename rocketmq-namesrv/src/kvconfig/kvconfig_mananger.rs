@@ -159,11 +159,13 @@ impl KVConfigManager {
         self.mutation_service().map(|_| ())
     }
 
-    /// Gets a reference to the Namesrv configuration.
+    /// Returns a shared `Arc` to the current NameServer configuration.
+    /// Later updates leave this snapshot unchanged. Call again to read
+    /// the latest configuration.
     ///
-    /// # Returns
+    /// # Panics
     ///
-    /// A reference to the Namesrv configuration.
+    /// Panics if the NameServer runtime has already been dropped.
     #[inline]
     pub fn get_namesrv_config(&self) -> Arc<NamesrvConfig> {
         self.name_server_runtime_handle.name_server_config()

@@ -2563,6 +2563,33 @@ mod tests {
         drop(request_processor);
     }
 
+    #[tokio::test]
+    async fn kvconfig_manager_returns_independent_namesrv_config_snapshot() {
+        let (config, _root) = isolated_namesrv_config(NamesrvConfig::default());
+        let bootstrap = build_bootstrap_with_config(config);
+        let runtime = bootstrap.runtime_inner();
+        let kvconfig_manager = runtime.kvconfig_manager();
+
+        let old = kvconfig_manager.get_namesrv_config();
+        let original = old.enable_topic_list;
+        runtime
+            .update_name_server_config(HashMap::from([(
+                CheetahString::from_static_str("enableTopicList"),
+                CheetahString::from_string((!original).to_string()),
+            )]))
+            .expect("dynamic configuration update should succeed");
+
+        assert_eq!(old.enable_topic_list, original);
+        assert_eq!(kvconfig_manager.get_namesrv_config().enable_topic_list, !original);
+
+        drop(runtime);
+        drop(bootstrap);
+
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| kvconfig_manager.get_namesrv_config()));
+        assert!(panic.is_err());
+        assert_eq!(old.enable_topic_list, original);
+    }
+
     #[test]
     fn namesrv_startup_failed_uses_service_descriptor() {
         let error = namesrv_startup_failed("spawn test service", std::io::Error::other("task group closed"));
