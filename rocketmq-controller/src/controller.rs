@@ -194,28 +194,14 @@ pub trait Controller: Send + Sync {
     /// in an inconsistent state, requiring external intervention.
     async fn shutdown(&mut self) -> ControllerResult<()>;
 
-    /// Start scheduling controller events
+    /// Enables the OpenRaft scan for inactive brokers.
     ///
-    /// Called when this controller becomes the Raft/DLedger leader. Begins
-    /// executing periodic tasks such as:
-    /// - Broker health checks
-    /// - Inactive broker cleanup
-    /// - Metadata synchronization
+    /// The controller manager calls this method when the local node becomes
+    /// leader. If scheduling is already enabled or the node is unavailable,
+    /// the call succeeds without adding a task.
     ///
-    /// # Leadership Semantics
-    ///
-    /// - Only the leader should execute scheduled tasks
-    /// - Followers should ignore scheduling
-    /// - Called automatically on leader election
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// // Called by Raft state machine on leadership change
-    /// if raft.is_leader() {
-    ///     controller.start_scheduling().await?;
-    /// }
-    /// ```
+    /// The task runs with a fixed delay. It scans only while the local node
+    /// is leader and the configured wait after the first heartbeat has elapsed.
     async fn start_scheduling(&self) -> ControllerResult<()>;
 
     /// Stop scheduling controller events
