@@ -54,13 +54,13 @@ use rocketmq_store_api::WriteLeaseToken;
 use crate::controller::replicas_manager::BrokerReplicaRole;
 use crate::failover::escape_bridge::MessageStoreUnavailable;
 
-/// Immutable failover policy generation published by the broker composition root.
 /// What a new master reports of its CommitLog, for a replica that joins it.
 pub(crate) struct MasterLog {
     pub(crate) epochs: EpochLog,
     pub(crate) end_offset: i64,
 }
 
+/// Immutable failover policy generation published by the broker composition root.
 #[derive(Clone, Debug)]
 pub(crate) struct EscapeBridgePolicy {
     pub(crate) broker_name: CheetahString,
