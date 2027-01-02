@@ -141,6 +141,25 @@ impl TopicQueueMappingManager {
 }
 
 impl TopicQueueMappingManager {
+    /// Tells whether `mapping` names this Broker, as every mapping that it serves has to.
+    pub(crate) fn is_own_mapping(&self, mapping: &TopicQueueMappingDetail) -> bool {
+        mapping.topic_queue_mapping_info.bname.as_ref() == Some(self.broker_config.broker_name())
+    }
+
+    /// Reports a stored or replicated mapping that no request can use.
+    ///
+    /// It stays in the table: without it, the topic would accept messages like any other topic.
+    fn warn_about_foreign_mapping(&self, topic: &CheetahString, mapping: &TopicQueueMappingDetail) {
+        if !self.is_own_mapping(mapping) {
+            warn!(
+                %topic,
+                mapping_broker_name = mapping.topic_queue_mapping_info.bname.as_deref().unwrap_or_default(),
+                broker_name = %self.broker_config.broker_name(),
+                "The static topic mapping does not name this Broker. Requests for the topic get NOT_LEADER_FOR_QUEUE"
+            );
+        }
+    }
+
     pub(crate) fn build_topic_queue_mapping_context(
         &self,
         request_header: &impl TopicRequestHeaderTrait,
@@ -167,13 +186,9 @@ impl TopicQueueMappingManager {
         }
         let mapping_detail = tqmd.unwrap();
 
-        assert_eq!(
-            mapping_detail.topic_queue_mapping_info.bname.clone().unwrap(),
-            self.broker_config.broker_name().clone()
-        );
-
-        // If not find mappingItem, it encounters some errors
-        if global_id < 0 && !select_one_when_miss {
+        // If not find mappingItem, it encounters some errors. The same goes for a mapping of another
+        // Broker. The callers answer NOT_LEADER_FOR_QUEUE when there is no leader item.
+        if !self.is_own_mapping(&mapping_detail) || (global_id < 0 && !select_one_when_miss) {
             return TopicQueueMappingContext {
                 topic: topic.clone(),
                 global_id: Some(global_id),
@@ -238,6 +253,11 @@ impl TopicQueueMappingManager {
     /// Unless `force` is set, the new mapping has to be a successor of the current one: its epoch may
     /// not go back and the items already published for a queue may not change. Queues that the new
     /// mapping leaves out keep their current items, so an incomplete request never drops them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error and changes nothing when the mapping names another Broker, `force` or not, when
+    /// it is no successor, or when the offsets of its items contradict each other.
     pub fn update_topic_queue_mapping(
         &self,
         mut topic_queue_mapping_detail: TopicQueueMappingDetail,
@@ -254,6 +274,11 @@ impl TopicQueueMappingManager {
 
         if topic_queue_mapping_detail.topic_queue_mapping_info.bname.is_none() {
             topic_queue_mapping_detail.topic_queue_mapping_info.bname = Some(self.broker_config.broker_name().clone());
+        }
+        if !self.is_own_mapping(&topic_queue_mapping_detail) {
+            return Err(crate::broker_error::invalid_argument(
+                "The static topic mapping names another Broker",
+            ));
         }
         for items in topic_queue_mapping_detail
             .hosted_queues
@@ -489,6 +514,7 @@ impl TopicQueueMappingManager {
         self.topic_queue_mapping_table
             .retain(|topic, _| mappings.contains_key(topic));
         for (topic, mapping) in mappings {
+            self.warn_about_foreign_mapping(&topic, &mapping);
             self.topic_queue_mapping_table.insert(topic, Arc::new(mapping));
         }
         data_version.assign_new_one(master_version);
@@ -623,6 +649,7 @@ impl ConfigManager for TopicQueueMappingManager {
         }
         if let Some(map) = wrapper.take_topic_queue_mapping_info_map() {
             for (key, value) in map {
+                self.warn_about_foreign_mapping(&key, &value);
                 self.topic_queue_mapping_table.insert(key, Arc::new(value));
             }
         }
@@ -733,7 +760,9 @@ mod tests {
 
     #[test]
     fn update_topic_queue_mapping_only_accepts_successors_unless_forced() {
-        let manager = TopicQueueMappingManager::new(Arc::new(BrokerConfig::default()));
+        let broker_config = Arc::new(BrokerConfig::default());
+        let broker_name = broker_config.broker_name().clone();
+        let manager = TopicQueueMappingManager::new(broker_config);
         let item = |gen, logic_offset| LogicQueueMappingItem {
             gen,
             bname: Some("broker-a".into()),
@@ -744,7 +773,7 @@ mod tests {
         let detail = |epoch, hosted_queues: Vec<(i32, Vec<LogicQueueMappingItem>)>| {
             let mut detail = TopicQueueMappingDetail::default();
             detail.topic_queue_mapping_info.topic = Some("static-topic".into());
-            detail.topic_queue_mapping_info.bname = Some("broker-a".into());
+            detail.topic_queue_mapping_info.bname = Some(broker_name.clone());
             detail.topic_queue_mapping_info.epoch = epoch;
             detail.hosted_queues = Some(hosted_queues.into_iter().collect());
             detail
@@ -784,6 +813,44 @@ mod tests {
             .expect("a forced mapping should be accepted");
         assert_eq!(hosted()[&0], vec![item(0, 100)]);
         assert_eq!(hosted()[&1], vec![item(0, 0)]);
+    }
+
+    #[test]
+    fn a_mapping_of_another_broker_is_not_installed() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let manager = TopicQueueMappingManager::new(Arc::new(BrokerConfig {
+            store_path_root_dir: temp_dir.path().to_string_lossy().into_owned().into(),
+            ..BrokerConfig::default()
+        }));
+        let mut own = TopicQueueMappingDetail::default();
+        own.topic_queue_mapping_info.topic = Some("static-topic".into());
+        manager.update_topic_queue_mapping(own.clone(), false).unwrap();
+        let file = manager.config_file_path();
+        let stored = std::fs::read(&file).expect("the first mapping is stored");
+        let version = manager.data_version();
+
+        for topic in ["static-topic", "new-topic"] {
+            let mut foreign = own.clone();
+            foreign.topic_queue_mapping_info.topic = Some(topic.into());
+            foreign.topic_queue_mapping_info.bname = Some("another-broker".into());
+            foreign.topic_queue_mapping_info.epoch = 9;
+            for force in [false, true] {
+                let error = manager.update_topic_queue_mapping(foreign.clone(), force).unwrap_err();
+                assert_eq!(error.descriptor(), &rocketmq_error::CORE_ARGUMENT_INVALID);
+            }
+        }
+
+        assert_eq!(manager.topic_queue_mapping_table.len(), 1);
+        assert_eq!(
+            manager
+                .get_topic_queue_mapping("static-topic")
+                .unwrap()
+                .topic_queue_mapping_info
+                .epoch,
+            0
+        );
+        assert!(manager.data_version() == version);
+        assert_eq!(std::fs::read(&file).unwrap(), stored);
     }
 
     #[test]

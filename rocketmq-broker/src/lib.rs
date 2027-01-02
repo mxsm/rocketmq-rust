@@ -751,7 +751,8 @@ pub mod bench_support {
                 manager: crate::filter::manager::consumer_filter_manager::ConsumerFilterManager::new(
                     Arc::new(BrokerConfig::default()),
                     Arc::new(MessageStoreConfig::default()),
-                ),
+                )
+                .expect("the default filter settings are in range"),
             }
         }
 

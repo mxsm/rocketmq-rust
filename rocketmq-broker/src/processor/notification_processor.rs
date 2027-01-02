@@ -155,10 +155,13 @@ pub fn run_notification_filter_probe(
     if max_scan == 0 {
         return Err(CheetahString::from_static_str("max scan must be greater than zero"));
     }
-    let filters = Arc::new(ConsumerFilterManager::new(
-        Arc::new(BrokerConfig::default()),
-        Arc::new(rocketmq_store::MessageStoreConfig::default()),
-    ));
+    let filters = Arc::new(
+        ConsumerFilterManager::new(
+            Arc::new(BrokerConfig::default()),
+            Arc::new(rocketmq_store::MessageStoreConfig::default()),
+        )
+        .expect("the default filter settings are in range"),
+    );
     let header = NotificationRequestHeader {
         consumer_group: CheetahString::from_static_str("notification-probe-group"),
         topic: CheetahString::from_static_str("notification-probe-topic"),

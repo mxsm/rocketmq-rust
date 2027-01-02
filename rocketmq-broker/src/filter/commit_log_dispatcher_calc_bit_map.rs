@@ -121,7 +121,8 @@ mod tests {
             enable_calc_filter_bit_map: true,
             ..BrokerConfig::default()
         });
-        let manager = ConsumerFilterManager::new(broker_config.clone(), Arc::new(MessageStoreConfig::default()));
+        let manager =
+            ConsumerFilterManager::new(broker_config.clone(), Arc::new(MessageStoreConfig::default())).unwrap();
         let subscriptions = HashSet::from([SubscriptionData {
             topic: CheetahString::from_slice("TopicTest"),
             sub_string: CheetahString::from_slice("color = 'blue'"),

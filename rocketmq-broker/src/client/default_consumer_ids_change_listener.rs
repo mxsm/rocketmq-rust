@@ -73,7 +73,8 @@ mod tests {
         let manager = ConsumerFilterManager::new(
             Arc::new(BrokerConfig::default()),
             Arc::new(MessageStoreConfig::default()),
-        );
+        )
+        .unwrap();
         let listener = DefaultConsumerIdsChangeListener::new(manager.clone());
         let subscriptions = HashSet::from([SubscriptionData {
             topic: CheetahString::from_slice("TopicTest"),

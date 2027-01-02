@@ -140,7 +140,16 @@ pub(crate) struct ConsumerFilterManager {
 }
 
 impl ConsumerFilterManager {
-    pub fn new(broker_config: Arc<BrokerConfig>, message_store_config: Arc<MessageStoreConfig>) -> Self {
+    /// Creates a manager for SQL92 expressions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `max_error_rate_of_bloom_filter` is outside 1 to 99 or
+    /// `expect_consumer_num_use_filter` is below 1.
+    pub fn new(
+        broker_config: Arc<BrokerConfig>,
+        message_store_config: Arc<MessageStoreConfig>,
+    ) -> rocketmq_error::Result<Self> {
         Self::with_registry(broker_config, message_store_config, FilterRegistrySnapshot::sql92())
     }
 
@@ -148,7 +157,7 @@ impl ConsumerFilterManager {
         broker_config: Arc<BrokerConfig>,
         message_store_config: Arc<MessageStoreConfig>,
         registry: Arc<FilterRegistrySnapshot>,
-    ) -> Self {
+    ) -> rocketmq_error::Result<Self> {
         Self::new_with_cache_capacity(
             broker_config,
             message_store_config,
@@ -166,16 +175,15 @@ impl ConsumerFilterManager {
         compiled_expression_cache_max_entries: usize,
         failed_expression_cache_max_entries: usize,
         bloom_filter_data_cache_max_entries: usize,
-    ) -> Self {
+    ) -> rocketmq_error::Result<Self> {
         let consumer_filter_wrapper = Arc::new(parking_lot::RwLock::new(ConsumerFilterWrapper::default()));
         let bloom_filter = BloomFilter::create_by_fn(
             broker_config.max_error_rate_of_bloom_filter,
             broker_config.expect_consumer_num_use_filter,
-        )
-        .unwrap();
+        )?;
         let broker_config_mut = Arc::make_mut(&mut broker_config);
         broker_config_mut.bit_map_length_consume_queue_ext = bloom_filter.m();
-        ConsumerFilterManager {
+        Ok(ConsumerFilterManager {
             registry,
             _broker_config: broker_config,
             message_store_config,
@@ -192,7 +200,7 @@ impl ConsumerFilterManager {
             bloom_filter_data_cache_max_entries,
             cache_sequence: Arc::new(AtomicU64::new(0)),
             stats: Arc::new(ConsumerFilterManagerStats::default()),
-        }
+        })
     }
 
     pub fn resolve(
@@ -750,6 +758,7 @@ mod tests {
             Arc::new(BrokerConfig::default()),
             Arc::new(MessageStoreConfig::default()),
         )
+        .unwrap()
     }
 
     fn new_manager_with_registry(registry: Arc<FilterRegistrySnapshot>) -> ConsumerFilterManager {
@@ -758,6 +767,31 @@ mod tests {
             Arc::new(MessageStoreConfig::default()),
             registry,
         )
+        .unwrap()
+    }
+
+    #[test]
+    fn settings_out_of_range_are_an_error_instead_of_a_panic() {
+        let create = |error_rate, consumers| {
+            let broker_config = BrokerConfig {
+                max_error_rate_of_bloom_filter: error_rate,
+                expect_consumer_num_use_filter: consumers,
+                ..BrokerConfig::default()
+            };
+            ConsumerFilterManager::new(Arc::new(broker_config), Arc::new(MessageStoreConfig::default()))
+                .map(drop)
+                .map_err(|error| error.descriptor())
+        };
+        // Everything that the configuration checks let through.
+        for error_rate in 1..=99 {
+            assert_eq!(create(error_rate, 1), Ok(()), "{error_rate}");
+        }
+        for (error_rate, consumers) in [(0, 32), (100, 32), (20, 0), (20, -1)] {
+            assert_eq!(
+                create(error_rate, consumers),
+                Err(&rocketmq_error::PROTOCOL_FILTER_INVALID)
+            );
+        }
     }
 
     fn temp_test_root(label: &str) -> PathBuf {
@@ -1137,7 +1171,8 @@ mod tests {
             2,
             1,
             2,
-        );
+        )
+        .unwrap();
         let _ = manager.resolve(
             CheetahString::from_slice("TopicTest"),
             CheetahString::from_slice("GroupTest"),
@@ -1212,7 +1247,8 @@ mod tests {
             2,
             2,
             1,
-        );
+        )
+        .unwrap();
         let _ = manager.resolve(
             CheetahString::from_slice("TopicA"),
             CheetahString::from_slice("GroupA"),
@@ -1295,7 +1331,8 @@ mod tests {
             2,
             2,
             2,
-        );
+        )
+        .unwrap();
 
         let _ = manager.resolve(
             CheetahString::from_slice("TopicTest"),
@@ -1349,7 +1386,8 @@ mod tests {
             2,
             1,
             2,
-        );
+        )
+        .unwrap();
 
         let _ = manager.resolve(
             CheetahString::from_slice("TopicTest"),
@@ -1476,14 +1514,14 @@ mod tests {
             store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
             ..MessageStoreConfig::default()
         });
-        let manager = ConsumerFilterManager::new(broker_config.clone(), message_store_config.clone());
+        let manager = ConsumerFilterManager::new(broker_config.clone(), message_store_config.clone()).unwrap();
         manager.register(
             "GroupTest",
             &HashSet::from([sql_subscription("TopicTest", "color = 'blue'", 9)]),
         );
         manager.persist().unwrap();
 
-        let restored = ConsumerFilterManager::new(broker_config, message_store_config);
+        let restored = ConsumerFilterManager::new(broker_config, message_store_config).unwrap();
         assert!(restored.load());
 
         let filter_data = restored

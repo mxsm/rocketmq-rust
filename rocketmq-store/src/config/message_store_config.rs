@@ -16,7 +16,6 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
-use std::sync::LazyLock;
 
 use cheetah_string::CheetahString;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
@@ -38,8 +37,6 @@ use crate::base::store_enum::StoreType;
 use crate::config::flush_disk_type::FlushDiskType;
 use crate::queue::single_consume_queue::CQ_STORE_UNIT_SIZE;
 
-static USER_HOME: LazyLock<PathBuf> = LazyLock::new(|| dirs::home_dir().unwrap());
-
 pub const LOCAL_FILE_CONSUME_QUEUE_RECOVERY_PARALLELISM_SAFETY_CAP: usize = 8;
 
 /// Default value functions for Serde deserialization
@@ -47,7 +44,13 @@ mod defaults {
     use super::*;
 
     pub fn store_path_root_dir() -> CheetahString {
-        USER_HOME.clone().join("store").to_string_lossy().to_string().into()
+        store_path_root_dir_in(dirs::home_dir())
+    }
+
+    /// Empty without a home directory. The Broker then asks for `storePathRootDir`.
+    pub(super) fn store_path_root_dir_in(home: Option<PathBuf>) -> CheetahString {
+        home.map(|home| home.join("store").to_string_lossy().into_owned().into())
+            .unwrap_or_default()
     }
 
     pub fn mapped_file_size_commit_log() -> usize {
@@ -1521,9 +1524,8 @@ pub struct MessageStoreConfig {
 
 impl Default for MessageStoreConfig {
     fn default() -> Self {
-        let store_path_root_dir = USER_HOME.clone().join("store").to_string_lossy().to_string();
         Self {
-            store_path_root_dir: store_path_root_dir.into(),
+            store_path_root_dir: defaults::store_path_root_dir(),
             store_path_commit_log: None,
             store_path_dledger_commit_log: None,
             store_path_epoch_file: None,
@@ -2771,6 +2773,16 @@ mod tests {
     use super::MessageStoreConfig;
     use super::RecoveryMode;
     use super::LOCAL_FILE_CONSUME_QUEUE_RECOVERY_PARALLELISM_SAFETY_CAP;
+
+    #[test]
+    fn store_root_has_a_default_only_with_a_home_directory() {
+        let home = std::path::PathBuf::from("home");
+        assert_eq!(
+            super::defaults::store_path_root_dir_in(Some(home.clone())).as_str(),
+            home.join("store").to_string_lossy()
+        );
+        assert!(super::defaults::store_path_root_dir_in(None).is_empty());
+    }
 
     #[test]
     fn default_max_checksum_range_matches_java_default() {

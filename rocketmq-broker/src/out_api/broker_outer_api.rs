@@ -323,11 +323,12 @@ impl BrokerOuterAPI {
                         .await
                 }
             });
-            for value in futures::future::join_all(futures).await {
+            let results = futures::future::join_all(futures).await;
+            for (namesrv_addr, value) in name_server_address_list.iter().zip(results) {
                 match value {
                     Ok(Some(result)) => register_broker_result_list.push(result),
                     Ok(None) => {}
-                    Err(error) => error!(%error, "Register broker to name remoting_server failed"),
+                    Err(error) => error!(%namesrv_addr, %error, "Register broker to name remoting_server failed"),
                 }
             }
         }
@@ -381,7 +382,8 @@ impl BrokerOuterAPI {
                         result.master_addr = header.master_addr.unwrap_or(CheetahString::empty());
                     }
                     if let Some(body) = response.body() {
-                        result.kv_table = SerdeJsonUtils::from_json_bytes::<KVTable>(body.as_ref()).unwrap();
+                        result.kv_table = SerdeJsonUtils::from_json_bytes::<KVTable>(body.as_ref())
+                            .map_err(crate::broker_error::from_canonical)?;
                     }
                     Ok(Some(result))
                 }
@@ -603,19 +605,18 @@ impl BrokerOuterAPI {
         match result {
             Ok(OutboundRequestResult::Response(response)) => {
                 if ResponseCode::from(response.code()) == ResponseCode::Success {
-                    let lock_batch_response_body = LockBatchResponseBody::decode(response.get_body().unwrap()).unwrap();
-                    Ok(lock_batch_response_body.lock_ok_mq_set)
+                    let body = response.body().ok_or_else(|| {
+                        crate::broker_error::response_process_failed("lock_batch_mq", "the response has no body")
+                    })?;
+                    LockBatchResponseBody::decode(body)
+                        .map(|response_body| response_body.lock_ok_mq_set)
+                        .map_err(crate::broker_error::from_canonical)
                 } else {
                     Err(crate::broker_error::broker_operation_failed_with_address(
                         "lock_batch_mq",
                         response.code(),
-                        response
-                            .remark()
-                            .cloned()
-                            .unwrap_or(CheetahString::empty())
-                            .serialize_json()
-                            .expect("to json failed"),
-                        Some("".to_string()),
+                        response.remark().cloned().unwrap_or_default(),
+                        Some(addr.to_string()),
                     ))
                 }
             }
@@ -650,7 +651,7 @@ impl BrokerOuterAPI {
                         "unlock_batch_mq",
                         response.code(),
                         response.remark().cloned().unwrap_or(CheetahString::empty()).to_string(),
-                        Some("".to_string()),
+                        Some(addr.to_string()),
                     ))
                 }
             }
@@ -1990,6 +1991,154 @@ mod tests {
         );
         assert_eq!(older, static_route);
         assert!(api.shutdown_with_report(Duration::from_secs(5)).await.is_healthy());
+    }
+
+    /// Runs `calls` against a peer that answers the requests with `replies`, one after the other.
+    async fn with_scripted_peer<T>(
+        replies: Vec<rocketmq_protocol::RemotingCommand>,
+        calls: impl AsyncFnOnce(&BrokerOuterAPI, CheetahString) -> T,
+    ) -> T {
+        use std::time::Duration;
+
+        use rocketmq_transport::test_support::Connection;
+
+        let runtime = rocketmq_runtime::RuntimeContext::from_current("scripted-peer");
+        let mut api = BrokerOuterAPI::new(
+            Arc::new(TransportClientConfig::default()),
+            runtime.service_context("broker-outer-api"),
+            TransportTelemetry::noop(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = CheetahString::from(listener.local_addr().unwrap().to_string());
+        api.update_name_server_address_list(address.clone()).await;
+        api.start().await;
+        let peer = async {
+            let mut connection = Connection::new(listener.accept().await.unwrap().0);
+            for reply in replies {
+                let request = connection.receive_command().await.unwrap().unwrap();
+                connection
+                    .send_command(reply.set_opaque(request.opaque()))
+                    .await
+                    .unwrap();
+            }
+            connection
+        };
+        let (result, _connection) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(calls(&api, address), peer)
+        })
+        .await
+        .unwrap();
+        assert!(api.shutdown_with_report(Duration::from_secs(5)).await.is_healthy());
+        result
+    }
+
+    fn success_reply(body: Option<&'static str>) -> rocketmq_protocol::RemotingCommand {
+        let reply = rocketmq_protocol::RemotingCommand::create_response_command_with_code(ResponseCode::Success);
+        match body {
+            Some(body) => reply.set_body(body),
+            None => reply,
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_registration_response_only_fails_that_attempt() {
+        let replies = [
+            Some(r#"{"table":{"key":"value"}}"#),
+            Some(r#"{"table":5}"#),
+            Some("not json"),
+            None,
+        ]
+        .map(success_reply)
+        .to_vec();
+        let registered = with_scripted_peer(replies, async |api, _| {
+            let mut registered: Vec<Vec<usize>> = Vec::new();
+            for _ in 0..4 {
+                let results = api
+                    .register_broker_all(
+                        "cluster-a".into(),
+                        "127.0.0.1:10911".into(),
+                        "broker-a".into(),
+                        0,
+                        "127.0.0.1:10912".into(),
+                        TopicConfigAndMappingSerializeWrapper::default(),
+                        Vec::new(),
+                        false,
+                        5_000,
+                        false,
+                        false,
+                        None,
+                        BrokerIdentity::default(),
+                    )
+                    .await;
+                registered.push(results.iter().map(|result| result.kv_table.table.len()).collect());
+            }
+            registered
+        })
+        .await;
+
+        assert_eq!(registered, [vec![1], vec![], vec![], vec![0]]);
+    }
+
+    #[tokio::test]
+    async fn malformed_registration_response_keeps_the_decoding_error() {
+        let error = with_scripted_peer(vec![success_reply(Some(r#"{"table":5}"#))], async |api, address| {
+            let header = RegisterBrokerRequestHeader {
+                broker_name: "broker-a".into(),
+                broker_addr: "127.0.0.1:10911".into(),
+                cluster_name: "cluster-a".into(),
+                ha_server_addr: "127.0.0.1:10912".into(),
+                ..Default::default()
+            };
+            api.register_broker(&address, false, 5_000, header, Vec::new())
+                .await
+                .expect_err("the body is no KV table")
+        })
+        .await;
+
+        assert_eq!(error.descriptor(), &rocketmq_error::CORE_SERIALIZATION_FAILED);
+        assert!(std::error::Error::source(error.as_ref()).is_some_and(|source| source.is::<serde_json::Error>()));
+    }
+
+    #[tokio::test]
+    async fn batch_lock_reports_a_missing_or_malformed_response_body() {
+        let replies = vec![
+            success_reply(Some(
+                r#"{"lockOKMQSet":[{"topic":"topic-a","brokerName":"broker-a","queueId":3}]}"#,
+            )),
+            success_reply(None),
+            success_reply(Some("[")),
+            rocketmq_protocol::RemotingCommand::create_response_command_with_code(ResponseCode::SystemError),
+        ];
+        let (address, mut results) = with_scripted_peer(replies, async |api, address| {
+            let mut results = Vec::new();
+            for _ in 0..4 {
+                results.push(
+                    api.lock_batch_mq_async(&address, bytes::Bytes::from_static(b"{}"), 5_000)
+                        .await,
+                );
+            }
+            (address, results.into_iter())
+        })
+        .await;
+
+        assert_eq!(
+            results.next().unwrap().unwrap(),
+            HashSet::from([MessageQueue::from_parts("topic-a", "broker-a", 3)])
+        );
+        let errors: Vec<_> = results.map(Result::unwrap_err).collect();
+        let descriptors: Vec<_> = errors.iter().map(|error| error.descriptor()).collect();
+        assert_eq!(
+            descriptors,
+            [
+                &rocketmq_error::PROTOCOL_RESPONSE_FAILED,
+                &rocketmq_error::CORE_SERIALIZATION_FAILED,
+                &rocketmq_error::BROKER_OPERATION_FAILED,
+            ]
+        );
+        let view = errors[2].diagnostic_view().expect("a valid diagnostic context");
+        assert!(view
+            .fields()
+            .any(|field| field.value() == rocketmq_error::ViewValueRef::Text(address.as_str())));
     }
 
     #[test]
