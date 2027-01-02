@@ -584,7 +584,7 @@ async fn expired_resume_cancels_without_polling_the_handler_or_writing_a_respons
     let handler_called = Arc::new(AtomicBool::new(false));
     tokio::time::advance(Duration::from_secs(5)).await;
     let called = Arc::clone(&handler_called);
-    let outcome = claimed
+    let resume_result_after_deadline = claimed
         .resume(DeferredResumeRetainedSize::default(), move |_, _| {
             called.store(true, Ordering::SeqCst);
             async move {
@@ -594,7 +594,7 @@ async fn expired_resume_cancels_without_polling_the_handler_or_writing_a_respons
         })
         .await
         .expect("owner deadline is a normal resume outcome");
-    assert!(matches!(outcome, DeferredResumeResult::Cancelled));
+    assert!(matches!(resume_result_after_deadline, DeferredResumeResult::Cancelled));
     assert!(!handler_called.load(Ordering::SeqCst));
     assert_eq!(registry.test_index_counts(), (0, 0, 0));
     assert_eq!(registry.test_claim_marker_count(), 0);
