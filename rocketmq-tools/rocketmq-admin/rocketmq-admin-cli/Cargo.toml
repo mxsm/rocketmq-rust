@@ -67,6 +67,8 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+rocketmq-store-rocksdb.workspace = true
+tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(unix)'.dependencies]

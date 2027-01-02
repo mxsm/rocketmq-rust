@@ -272,29 +272,36 @@ impl IndexRocksDbKey {
         Ok(prefix)
     }
 
-    /// Converts Java's textual six-field index cursor into the persisted RocksDB key.
+    /// Converts Java's textual index cursor into the persisted RocksDB key.
     pub fn from_java_cursor(operation: StoreOperation, cursor: &str) -> Result<Vec<u8>, StoreError> {
-        let fields: Vec<&str> = cursor.split(INDEX_KEY_SPLIT).collect();
-        if fields.len() != 6 {
+        let (hour, rest) = cursor
+            .split_once(INDEX_KEY_SPLIT)
+            .ok_or_else(|| codec_corrupted(operation))?;
+        let (middle, offset) = rest
+            .rsplit_once(INDEX_KEY_SPLIT)
+            .ok_or_else(|| codec_corrupted(operation))?;
+        // The index stores topic, type, key and unique ID verbatim. An ID may itself contain '@'.
+        if middle.splitn(4, INDEX_KEY_SPLIT).count() < 4 {
             return Err(codec_corrupted(operation));
         }
-        let store_time_hour = fields[0]
+        let store_time_hour = hour
             .parse::<i64>()
             .map_err(|source| state_corrupted_source(operation, source))?;
         if store_time_hour <= 0 || store_time_hour % MILLIS_FOR_HOUR != 0 {
             return Err(codec_corrupted(operation));
         }
-        let offset_py = fields[5]
+        let offset_py = offset
             .parse::<i64>()
             .map_err(|source| state_corrupted_source(operation, source))?;
         if offset_py < 0 {
             return Err(codec_corrupted(operation));
         }
 
-        let middle = format!("@{}@{}@{}@{}@", fields[1], fields[2], fields[3], fields[4]);
-        let mut encoded = Vec::with_capacity(16 + middle.len());
+        let mut encoded = Vec::with_capacity(16 + middle.len() + 2);
         encoded.extend_from_slice(&store_time_hour.to_be_bytes());
+        encoded.extend_from_slice(INDEX_KEY_SPLIT.as_bytes());
         encoded.extend_from_slice(middle.as_bytes());
+        encoded.extend_from_slice(INDEX_KEY_SPLIT.as_bytes());
         encoded.extend_from_slice(&offset_py.to_be_bytes());
         Ok(encoded)
     }

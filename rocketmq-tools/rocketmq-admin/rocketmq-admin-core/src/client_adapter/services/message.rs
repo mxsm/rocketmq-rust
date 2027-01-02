@@ -308,6 +308,29 @@ pub struct QueryMessageByKeyRow {
     pub index_key: Option<String>,
 }
 
+impl QueryMessageByKeyRow {
+    fn from_message(request: &QueryMessageByKeyRequest, message: &StoredMessage) -> Self {
+        // The K/T index uses the producer's UNIQ_KEY. The displayed message ID is the physical address.
+        let index_key = (!request.key_type.is_empty()).then(|| {
+            format!(
+                "{}@{}@{}@{}@{}@{}",
+                deal_time_to_hour_stamps(message.store_timestamp()),
+                request.topic,
+                request.key_type,
+                request.msg_key,
+                message.client_msg_id(),
+                message.meta.commit_log_offset
+            )
+        });
+        Self {
+            message_id: message.offset_msg_id().as_str().into(),
+            queue_id: message.queue_id(),
+            queue_offset: message.queue_offset(),
+            index_key,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueryMessageByKeyResult {
     pub rows: Vec<QueryMessageByKeyRow>,
@@ -1211,29 +1234,7 @@ impl MessageService {
         let rows = query_result
             .message_list()
             .iter()
-            .map(|message| {
-                let index_key = if !request.key_type.is_empty() {
-                    let store_timestamp = deal_time_to_hour_stamps(message.store_timestamp());
-                    Some(format!(
-                        "{}@{}@{}@{}@{}@{}",
-                        store_timestamp,
-                        request.topic,
-                        request.key_type,
-                        request.msg_key,
-                        message.offset_msg_id(),
-                        message.meta.commit_log_offset
-                    ))
-                } else {
-                    None
-                };
-
-                QueryMessageByKeyRow {
-                    message_id: message.offset_msg_id().as_str().into(),
-                    queue_id: message.queue_id(),
-                    queue_offset: message.queue_offset(),
-                    index_key,
-                }
-            })
+            .map(|message| QueryMessageByKeyRow::from_message(request, message))
             .collect();
 
         Ok(QueryMessageByKeyResult { rows })
@@ -2132,6 +2133,21 @@ mod tests {
 
         assert_eq!(request.key_type(), "T");
         assert_eq!(request.last_key(), Some("cursor-1"));
+    }
+
+    #[test]
+    fn query_key_cursor_uses_the_client_id_and_keeps_the_physical_id_for_display() {
+        use rocketmq_model::message::SystemKey;
+
+        let request = QueryMessageByKeyRequest::try_new("TopicA", "KeyA", None, None, 1, None, None, None).unwrap();
+        let mut message = StoredMessage::default();
+        message.meta.store_timestamp = 3_600_123;
+        message.meta.commit_log_offset = 100;
+        message.properties.set(SystemKey::UniqueClientMsgId, "UniqA").unwrap();
+
+        let row = QueryMessageByKeyRow::from_message(&request, &message);
+        assert_eq!(row.index_key.as_deref(), Some("3600000@TopicA@K@KeyA@UniqA@100"));
+        assert_eq!(row.message_id.as_str(), message.offset_msg_id().as_str());
     }
 
     #[test]
