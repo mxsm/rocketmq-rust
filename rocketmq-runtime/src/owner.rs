@@ -314,7 +314,11 @@ impl Drop for RuntimeOwner {
 }
 
 impl RuntimeOwner {
-    /// Cancels and joins all owned tasks using an existing absolute deadline.
+    /// Requests cancellation and waits for tracked tasks and consume listeners
+    /// using the same absolute deadline.
+    ///
+    /// A running listener can outlive the deadline. Check the returned report's
+    /// `blocking_still_running` count for unfinished blocking work.
     ///
     /// This keeps nested lifecycle owners on the caller's single shutdown
     /// budget without consuming or destroying the owned Tokio runtime.

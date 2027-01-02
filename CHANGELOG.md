@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **docs(tieredstore):** Clarify that `TieredStoreConfig::index_seal_interval` is the age when an active index becomes eligible for sealing, that the item limit or hash slots can seal earlier, and that publication can finish later ([#16911](https://github.com/mxsm/rocketmq-rust/issues/16911)).
+- **refactor(transport):** Name the expired request submission in the dispatch boundary test, so the zero deadline case is distinct from the queue limit case ([#16900](https://github.com/mxsm/rocketmq-rust/issues/16900)).
 - **docs(controller):** Clarify when `Controller::start_scheduling` adds the OpenRaft task and when it scans for inactive brokers ([#16852](https://github.com/mxsm/rocketmq-rust/issues/16852)).
 - **docs(error):** Clarify when `Sensitive<T>` redacts formatted output and how to borrow or recover the original value ([#16886](https://github.com/mxsm/rocketmq-rust/issues/16886)).
 - **docs(runtime):** Explain that `BudgetedQueue::push_until` immediately rejects an item that cannot fit its class limits in the queue or an ancestor budget, excluding control reserves for data items ([#16877](https://github.com/mxsm/rocketmq-rust/issues/16877)).
@@ -286,11 +287,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(proxy):** Answer a gRPC `QueryAssignment` from the topic route in cluster mode, like the Java Proxy, instead of returning no queues because the Broker does not know the Proxy's consumers ([#16359](https://github.com/mxsm/rocketmq-rust/issues/16359)).
 - **docs(namesrv):** Clarify the deadline and durability behavior of `KVConfigManager::delete_kv_config`, including missing keys and timeouts after submission ([#15993](https://github.com/mxsm/rocketmq-rust/issues/15993)).
 
+- **fix(admin-core):** Honor a single start or end time when querying messages with `queryMsgByUniqueKey` ([#16928](https://github.com/mxsm/rocketmq-rust/issues/16928)).
 - **fix(admin-core):** Report the broker error when `getConsumerConfig` cannot read any configuration and at least one lookup fails ([#16861](https://github.com/mxsm/rocketmq-rust/issues/16861)).
 - **fix(admin-cli):** Report errors when `consumerStatus` or `consumer` cannot fetch runtime information for the requested client ID ([#16729](https://github.com/mxsm/rocketmq-rust/issues/16729)).
 - **fix(admin-cli):** Exclude messages at or after the requested end time from the last batch printed by `printMsg` and `printMsgByQueue`, including tag counts ([#16810](https://github.com/mxsm/rocketmq-rust/issues/16810)).
 - **fix(admin-cli):** Continue `printMsgByQueue` after a filtered batch so later matches are printed and counted ([#16548](https://github.com/mxsm/rocketmq-rust/issues/16548)).
 - **fix(admin-cli):** Read a `consumeMessage` begin or end timestamp without milliseconds (`yyyy-MM-dd#HH:mm:ss`) in the local time zone, like the form with milliseconds, instead of UTC ([#16018](https://github.com/mxsm/rocketmq-rust/issues/16018)).
+- **fix(client):** Exclude messages outside the requested store time window from SDK key queries, including matches in the same second ([#16924](https://github.com/mxsm/rocketmq-rust/issues/16924)).
 - **fix(client):** Exclude messages stored outside the requested time range from Admin key, tag and unique ID query results ([#16839](https://github.com/mxsm/rocketmq-rust/issues/16839)).
 - **fix(client):** Filter admin key, unique ID and tag query results by topic and the requested field when Broker index entries collide ([#16754](https://github.com/mxsm/rocketmq-rust/issues/16754)).
 - **fix(client):** Report the first broker error when every broker queried by the admin key or unique key lookup fails ([#16584](https://github.com/mxsm/rocketmq-rust/issues/16584)).

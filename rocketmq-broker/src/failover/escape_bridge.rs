@@ -79,45 +79,13 @@ pub(crate) enum EscapeDispatchError {
     Send(#[from] rocketmq_error::SharedError),
 }
 
-///### RocketMQ's EscapeBridge for Dead Letter Queue (DLQ) Mechanism
+/// Provides access to the local message store and remote failover brokers.
 ///
-/// In the context of message passing within RocketMQ, the `EscapeBridge` primarily handles the Dead
-/// Letter Queue (DLQ) mechanism. When messages fail to be successfully consumed by a consumer after
-/// multiple attempts, these messages are designated as "dead letters"—messages that cannot be
-/// processed normally. To prevent such messages from indefinitely blocking the consumer's
-/// processing flow, RocketMQ provides functionality to transfer these messages to a special queue
-/// known as the dead letter queue.
-///
-/// The `EscapeBridge` acts as a bridge in this process, responsible for moving messages that have
-/// failed consumption from their original queue into the DLQ. This action helps maintain system
-/// health and prevents the entire consumption process from being obstructed by a few problematic
-/// messages. Additionally, it provides developers with an opportunity to analyze and address these
-/// abnormal messages at a later time.
-///
-/// #### Functions of EscapeBridge
-///
-/// - **Isolation of Problematic Messages:** Moves messages that cannot be consumed into the DLQ to
-///   ensure they do not continue to affect normal consumption processes.
-/// - **Preservation of Message Data:** Even if a message is considered unconsumable, its content is
-///   preserved, allowing for subsequent diagnosis or specialized handling.
-/// - **Support for Retry Logic:** For messages that may have failed due to transient issues, retry
-///   logic can be applied by requeueing or specially processing messages in the DLQ, enabling
-///   another attempt at consumption.
-///
-/// Through this approach, RocketMQ enhances the reliability and stability of the messaging system.
-/// It also equips developers with better tools for managing and troubleshooting issues in message
-/// transmission.
-///
-/// #### Conclusion
-///
-/// RocketMQ's `EscapeBridge` plays a critical role in maintaining the robustness of the messaging
-/// system by effectively handling messages that cannot be processed. By isolating problematic
-/// messages, preserving their data, and supporting retry mechanisms, it ensures that the overall
-/// consumption process remains healthy and unobstructed. Developers gain valuable insights into
-/// message failures, aiding in the diagnosis and resolution of potential issues.
-///
-/// **Note:** The specific configuration and usage methods may vary depending on the version of
-/// RocketMQ. Please refer to the official documentation for the most accurate information.
+/// `put_message` attempts a local write when the broker role is not `Slave`
+/// and the local store is writable. Otherwise it can forward the
+/// message to another broker selected from the topic route if the failover
+/// policy permits remote escape, or return `ServiceNotAvailable` when
+/// forwarding is not authorized.
 pub(crate) struct EscapeBridge<MS> {
     inner_producer_group_name: CheetahString,
     inner_consumer_group_name: CheetahString,
