@@ -591,7 +591,9 @@ pub struct RuntimeDiagnosticsViewV2 {
     /// Bounded retained-metadata state, absent when the caller owns no actor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<RuntimeMetadataSectionV2>,
-    /// The most recent shutdown result, absent until shutdown was attempted.
+    /// Summary of the shutdown report supplied by the caller in [`RuntimeDiagnosticsInputs::shutdown`].
+    /// Without a report, this field is `None` and is omitted from the serialized view,
+    /// even if the caller has already attempted shutdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shutdown: Option<RuntimeShutdownSectionV2>,
     /// Bounded task details, empty unless a detail list was requested.
