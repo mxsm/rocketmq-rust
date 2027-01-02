@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(runtime):** Clarify that `RuntimeDiagnosticsViewV2::shutdown` summarizes a caller-supplied report and is omitted from serialized output when no report is supplied ([#16922](https://github.com/mxsm/rocketmq-rust/issues/16922)).
 - **docs(controller):** Clarify when `Controller::start_scheduling` adds the OpenRaft task and when it scans for inactive brokers ([#16852](https://github.com/mxsm/rocketmq-rust/issues/16852)).
 - **docs(error):** Clarify when `Sensitive<T>` redacts formatted output and how to borrow or recover the original value ([#16886](https://github.com/mxsm/rocketmq-rust/issues/16886)).
 - **docs(runtime):** Explain that `BudgetedQueue::push_until` immediately rejects an item that cannot fit its class limits in the queue or an ancestor budget, excluding control reserves for data items ([#16877](https://github.com/mxsm/rocketmq-rust/issues/16877)).
