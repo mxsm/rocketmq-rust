@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **docs(store):** Explain that `MessageStoreEngine::execute_delete_files_manually` requests later CommitLog cleanup and does not guarantee that any file was removed ([#16897](https://github.com/mxsm/rocketmq-rust/issues/16897)).
 - **docs(controller):** Clarify when `Controller::start_scheduling` adds the OpenRaft task and when it scans for inactive brokers ([#16852](https://github.com/mxsm/rocketmq-rust/issues/16852)).
 - **docs(error):** Clarify when `Sensitive<T>` redacts formatted output and how to borrow or recover the original value ([#16886](https://github.com/mxsm/rocketmq-rust/issues/16886)).
 - **docs(runtime):** Explain that `BudgetedQueue::push_until` immediately rejects an item that cannot fit its class limits in the queue or an ancestor budget, excluding control reserves for data items ([#16877](https://github.com/mxsm/rocketmq-rust/issues/16877)).

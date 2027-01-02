@@ -431,7 +431,10 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
         data_length: i32,
     ) -> Result<bool, StoreError>;
 
-    /// Execute file deletion manually.
+    /// Requests manual CommitLog cleanup.
+    /// The local file store resets the number of requested cleanup passes.
+    /// Each later pass consumes one request while any remain.
+    /// Returning from this method does not guarantee any file was removed.
     fn execute_delete_files_manually(&self);
 
     /// Update HA master address.
