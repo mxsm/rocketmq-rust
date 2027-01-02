@@ -69,8 +69,8 @@ use crate::writer_runtime::WriterEnqueueResult;
 use crate::writer_runtime::WriterLanes;
 use crate::writer_runtime::WriterQueueConfig;
 
-fn expect_writer_enqueued(outcome: WriterEnqueueResult) {
-    match outcome {
+fn expect_writer_enqueued(writer_enqueue_result: WriterEnqueueResult) {
+    match writer_enqueue_result {
         WriterEnqueueResult::Enqueued => {}
         WriterEnqueueResult::Full(write) | WriterEnqueueResult::Closed(write) => {
             drop(write);
